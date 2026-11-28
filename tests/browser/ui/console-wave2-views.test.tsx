@@ -858,9 +858,9 @@ describe('Console UI Wave 2 Views (LogsView, PromptsView, CacheStorageView, Pipe
             expect(updatedListItem!.textContent).toContain('on:generation_error');
             expect(updatedListItem!.textContent).toContain('on:output_updated');
 
-            // Switch to "仅事件" filter -> only tr_vars remains visible
+            // Switch to "仅特定动作触发" filter -> only tr_vars remains visible
             const eventsOnlyRadio = shadowRoot.querySelector(
-                '[role="radiogroup"][aria-label="触发管线筛选视图"] [role="radio"][data-value="events_only"]',
+                '[role="radiogroup"][aria-label="自动任务筛选视图"] [role="radio"][data-value="events_only"]',
             ) as HTMLButtonElement | null;
             expect(eventsOnlyRadio).toBeTruthy();
             eventsOnlyRadio!.click();
@@ -870,9 +870,9 @@ describe('Console UI Wave 2 Views (LogsView, PromptsView, CacheStorageView, Pipe
             expect(filteredItems).toHaveLength(1);
             expect(filteredItems[0].getAttribute('data-pipeline-rule-id')).toBe('tr_vars');
 
-            // Switch to "按事件分组" -> renders groups for generation_error & output_updated
+            // Switch to "按触发动作分类" -> renders groups for generation_error & output_updated
             const byEventRadio = shadowRoot.querySelector(
-                '[role="radiogroup"][aria-label="触发管线筛选视图"] [role="radio"][data-value="by_event"]',
+                '[role="radiogroup"][aria-label="自动任务筛选视图"] [role="radio"][data-value="by_event"]',
             ) as HTMLButtonElement | null;
             expect(byEventRadio).toBeTruthy();
             byEventRadio!.click();
@@ -888,16 +888,16 @@ describe('Console UI Wave 2 Views (LogsView, PromptsView, CacheStorageView, Pipe
             assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:pipeline:by-event`);
             assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:pipeline:by-event`);
 
-            // Switch back to "全部泳道" -> all 4 swimlanes remain intact
+            // Switch back to "按执行时机" -> all 4 swimlanes remain intact
             const allRadio = shadowRoot.querySelector(
-                '[role="radiogroup"][aria-label="触发管线筛选视图"] [role="radio"][data-value="all"]',
+                '[role="radiogroup"][aria-label="自动任务筛选视图"] [role="radio"][data-value="all"]',
             ) as HTMLButtonElement;
             allRadio.click();
             await settleLayout(4);
-            expect(shadowRoot.textContent).toContain('Phase 1: Before Turn');
-            expect(shadowRoot.textContent).toContain('Phase 2: Main Turn');
-            expect(shadowRoot.textContent).toContain('Phase 3: After Turn');
-            expect(shadowRoot.textContent).toContain('Phase 4: Maintenance');
+            expect(shadowRoot.textContent).toContain('1. 生成回复前');
+            expect(shadowRoot.textContent).toContain('2. 生成主回复时');
+            expect(shadowRoot.textContent).toContain('3. 生成回复后');
+            expect(shadowRoot.textContent).toContain('4. 历史过长整理时');
         }
     });
 });

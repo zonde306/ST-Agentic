@@ -3,11 +3,16 @@ import {
     FOLDED_OUTPUT_PREFIX,
     TrajectoryStore,
     WatermarkCompactor,
+    cleanMessageForChunkArchive,
     estimateRequestTokens,
+    formatTurnsAsChunkMarkdown,
     groupLayer1Turns,
+    stripTransientPromptTags,
 } from '@/core/context';
 import { TailRadar } from '@/core/lore';
-import type { CanonicalMessage, RawLoreEntry, TriggerRule } from '@/core/types';
+import { RegexPipeline } from '@/core/regex';
+import { createBuiltinToolRegistry, createToolExecutionContext } from '@/core/tools';
+import type { CanonicalMessage, RawLoreEntry, RegexRule, TriggerRule } from '@/core/types';
 import { VirtualFileSystem } from '@/core/vfs';
 import { MemoryHostBridge } from '../../mocks';
 
@@ -183,10 +188,13 @@ describe('WatermarkCompactor', () => {
         expect(result.foldedToolResultCount).toBe(2); // tc_1 (read_file >400) + tc_2a (search_files >400)
         expect(result.estimatedTokensAfter).toBeLessThanOrEqual(tokensBefore - 500);
 
-        // Verify chunk written via HistoryMount contains Turn 0 intact
+        // Verify chunk written via HistoryMount contains ONLY clean Turn 0 chat messages (NO tool call/result payloads!)
         const chunkText = await vfs.readFile('/history/chunk-001.md');
         expect(chunkText).toContain('查一下银莲花结社');
-        expect(chunkText).toContain('银莲花结社早期情报正文');
+        expect(chunkText).toContain('已查阅银莲花档案。');
+        expect(chunkText).not.toContain('银莲花结社早期情报正文');
+        expect(chunkText).not.toContain('ToolCall');
+        expect(chunkText).not.toContain('Tool Result');
         expect(summarizeSpy).toHaveBeenCalledTimes(1);
         expect(await vfs.readFile('/history/summary.md')).toContain('摘要：已调查银莲花档案');
 
@@ -597,5 +605,407 @@ describe('WatermarkCompactor', () => {
         expect(loreBridgeRes.mode).toBe('bridge');
         expect(loreBridgeSpy).not.toHaveBeenCalled();
         expect(loreBridgeRes.referencedSummaryPaths).toEqual(['/memory/outline.md', '/memory/summary.md']);
+    });
+
+    it('archives ONLY clean chat messages: strips Layer 2 transient XML tags, excludes tool calls/results & planning chatter, reconstructs /output.md narrative, and skips empty turns', async () => {
+        const bridge = new MemoryHostBridge();
+        bridge.pushMessage({ id: 0, name: 'Player', isUser: true, mes: '打开石盒' });
+        bridge.pushMessage({ id: 1, name: 'Narrator', isUser: false, mes: '宿主回退正文：石盒缓缓开启。', swipeId: 0 });
+        const vfs = new VirtualFileSystem({ bridge });
+        const store = new TrajectoryStore();
+        const compactor = new WatermarkCompactor({ vfs, bridge });
+
+        // Turn 0: main_turn with injected Layer 2 XML blocks, numbered read_file tool output,
+        // intermediate planning chatter, /output.md write + append + failed edit + succeeded edit, and short step_brief
+        store.appendTurn(
+            [
+                {
+                    role: 'user',
+                    name: '沈默',
+                    content: [
+                        '我推开听竹小筑的木门。',
+                        '<turn-brief>\n上一轮状态摘要：雾气渐浓\n</turn-brief>',
+                        '<lore-hint>\n- [未读] /lorebooks/world/bamboo-1.md\n</lore-hint>',
+                        '<side-hint>\n- /side/rumors/dock.md\n</side-hint>',
+                        '<side-brief>\n支线提示：林晚在暗处观察\n</side-brief>',
+                        '<dynamic-reminders>\n保持第二人称描写\n</dynamic-reminders>',
+                        '<workspace-notice>\n工作区提示\n</workspace-notice>',
+                        '<workspace-instructions-notice>\n阅读 AGENTS.md\n</workspace-instructions-notice>',
+                    ].join('\n\n'),
+                },
+                {
+                    role: 'assistant',
+                    content: '让我先读取世界书并构思本轮叙事计划……',
+                    toolCalls: [
+                        { id: 'c_read', name: 'read_file', arguments: '{"path":"/lorebooks/world/bamboo-1.md"}' },
+                    ],
+                },
+                {
+                    role: 'tool',
+                    toolCallId: 'c_read',
+                    toolName: 'read_file',
+                    content: [
+                        '[File: /lorebooks/world/bamboo-1.md | lines 1-3 of 3 | 120 B]',
+                        '1| 听竹小筑位于灰港东侧。',
+                        '2| 门扉刻有银莲花纹样。',
+                        '3| 内部藏有机关密室。',
+                    ].join('\n'),
+                },
+                {
+                    role: 'assistant',
+                    content: '正在写入 /output.md 正文。',
+                    toolCalls: [
+                        {
+                            id: 'c_write',
+                            name: 'write_file',
+                            arguments: JSON.stringify({
+                                path: '/output.md',
+                                content: '竹影摇曳，推门刹那寒风拂过石阶。',
+                            }),
+                        },
+                        {
+                            id: 'c_append',
+                            name: 'append_file',
+                            arguments: JSON.stringify({
+                                path: '/output.md',
+                                content: '\n石桌中央放着一封未拆的火漆旧信。',
+                            }),
+                        },
+                        {
+                            id: 'c_bad_edit',
+                            name: 'edit_file',
+                            arguments: JSON.stringify({
+                                path: '/output.md',
+                                search: '不存在的句子',
+                                replace: '不应被替换',
+                            }),
+                        },
+                        {
+                            id: 'c_good_edit',
+                            name: 'edit_file',
+                            arguments: JSON.stringify({
+                                path: '/output.md',
+                                search: '火漆旧信',
+                                replace: '银莲花火漆密信',
+                            }),
+                        },
+                    ],
+                },
+                { role: 'tool', toolCallId: 'c_write', toolName: 'write_file', content: '{"ok":true}' },
+                { role: 'tool', toolCallId: 'c_append', toolName: 'append_file', content: '{"ok":true}' },
+                { role: 'tool', toolCallId: 'c_bad_edit', toolName: 'edit_file', content: '{"ok":false,"code":"NOT_FOUND"}' },
+                { role: 'tool', toolCallId: 'c_good_edit', toolName: 'edit_file', content: '{"ok":true}' },
+                { role: 'assistant', name: '银莲花剧场', content: '已完成本章正文写入并推进场景。' },
+            ],
+            'main',
+        );
+
+        // Turn 1: reply_view tools + empty user after tag stripping -> assistant reply still preserved cleanly
+        store.appendTurn(
+            [
+                { role: 'user', content: '<lore-hint>only transient hint</lore-hint>' },
+                {
+                    role: 'assistant',
+                    content: '',
+                    toolCalls: [
+                        { id: 'c_rv1', name: 'replace_reply_view', arguments: JSON.stringify({ text: '第一段视口正文。' }) },
+                        { id: 'c_rv2', name: 'append_reply_view', arguments: JSON.stringify({ text: '第二段追加正文。' }) },
+                    ],
+                },
+                { role: 'tool', toolCallId: 'c_rv1', toolName: 'replace_reply_view', content: '{"ok":true}' },
+                { role: 'tool', toolCallId: 'c_rv2', toolName: 'append_reply_view', content: '{"ok":true}' },
+                { role: 'assistant', content: 'step_brief: 已更新回复视口' },
+            ],
+            'main',
+        );
+
+        // Turn 2: completely empty after stripping transient hints & tool-only chatter -> skipped completely
+        store.appendTurn(
+            [
+                { role: 'user', content: '<dynamic-reminders>只含提醒</dynamic-reminders>' },
+                {
+                    role: 'assistant',
+                    content: '仅内部调用工具无正文',
+                    toolCalls: [{ id: 'c_only', name: 'list_dir', arguments: '{"path":"/"}' }],
+                },
+                { role: 'tool', toolCallId: 'c_only', toolName: 'list_dir', content: '[]' },
+            ],
+            'main',
+        );
+
+        // Turn 3 (retained recent turn)
+        store.appendTurn(
+            [
+                { role: 'user', content: '继续探索密室。' },
+                { role: 'assistant', content: '你沿着石阶向下走去。' },
+            ],
+            'main',
+        );
+
+        const summarizedInputs: string[] = [];
+        const res = await compactor.compact(store, {
+            agentId: 'main',
+            force: true,
+            watermark: { high: 100, low: 50 },
+            minArchiveTurns: 3,
+            minRetainedTurns: 1,
+            summarizeChunk: async (chunkInput) => {
+                summarizedInputs.push(chunkInput);
+                return '前情摘要：推开听竹小筑发现银莲花火漆密信。';
+            },
+        });
+
+        expect(res.compacted).toBe(true);
+        expect(res.archivedTurnCount).toBe(3);
+
+        const chunk = await vfs.readFile('/history/chunk-001.md');
+        // Contains clean user input and reconstructed /output.md + reply_view narrative
+        expect(chunk).toContain('我推开听竹小筑的木门。');
+        expect(chunk).toContain('竹影摇曳，推门刹那寒风拂过石阶。');
+        expect(chunk).toContain('石桌中央放着一封未拆的银莲花火漆密信。');
+        expect(chunk).toContain('第一段视口正文。\n第二段追加正文。');
+        expect(chunk).toContain('- Turns: 2'); // Turn 2 was empty after stripping -> skipped!
+        expect(chunk).toContain('- Messages: 3');
+
+        // Excludes ALL tool outputs, tool calls, transient XML blocks, planning chatter, step_brief, and line prefixes
+        expect(chunk).not.toContain('<turn-brief>');
+        expect(chunk).not.toContain('<lore-hint>');
+        expect(chunk).not.toContain('<side-hint>');
+        expect(chunk).not.toContain('<side-brief>');
+        expect(chunk).not.toContain('<dynamic-reminders>');
+        expect(chunk).not.toContain('<workspace-notice>');
+        expect(chunk).not.toContain('<workspace-instructions-notice>');
+        expect(chunk).not.toContain('让我先读取世界书');
+        expect(chunk).not.toContain('正在写入 /output.md');
+        expect(chunk).not.toContain('已完成本章正文写入');
+        expect(chunk).not.toContain('step_brief:');
+        expect(chunk).not.toContain('听竹小筑位于灰港东侧');
+        expect(chunk).not.toContain('ToolCall');
+        expect(chunk).not.toContain('Tool Result');
+        expect(chunk).not.toContain('不应被替换');
+        expect(chunk).not.toMatch(/^\d+\|\s/m);
+
+        // Summarizer also received only the clean chunk markdown
+        expect(summarizedInputs).toHaveLength(1);
+        expect(summarizedInputs[0]).toBe(chunk);
+
+        // End-to-end single line-number verification via read_history, read_file, and search_history!
+        const registry = createBuiltinToolRegistry();
+        const ctx = createToolExecutionContext({
+            bridge,
+            vfs,
+            target: { messageId: 1, swipeId: 0 },
+            permissions: { read: ['/**'], write: [] },
+        });
+
+        const readHistRes = await registry.executeToolCall('read_history', { chunk: 'chunk-001.md' }, ctx);
+        expect(readHistRes.ok).toBe(true);
+        const histBodyLines = readHistRes.output.split('\n').slice(1);
+        expect(histBodyLines.length).toBeGreaterThan(3);
+        for (const line of histBodyLines) {
+            expect(line).toMatch(/^\d+\| /);
+            expect(line).not.toMatch(/^\d+\|[ \t]+\d+\|/);
+        }
+
+        const readFileRes = await registry.executeToolCall('read_file', { path: '/history/chunk-001.md' }, ctx);
+        expect(readFileRes.ok).toBe(true);
+        const fileBodyLines = readFileRes.output.split('\n').slice(1);
+        for (const line of fileBodyLines) {
+            expect(line).toMatch(/^\d+\| /);
+            expect(line).not.toMatch(/^\d+\|[ \t]+\d+\|/);
+        }
+
+        const grepRes = JSON.parse(
+            (await registry.executeToolCall('search_history', { query: '银莲花火漆密信', mode: 'grep' }, ctx)).output,
+        );
+        expect(grepRes.ok).toBe(true);
+        const chunkHit = (grepRes.results as Array<{ path: string; context?: string[] }>).find(
+            (hit) => hit.path === '/history/chunk-001.md',
+        );
+        expect(chunkHit).toBeDefined();
+        for (const ctxLine of chunkHit?.context ?? []) {
+            expect(ctxLine).not.toMatch(/^[ >]\d+\|[ \t]+\d+\|/);
+        }
+    });
+
+    it('falls back to host chat message via checkpoint when incremental /output.md edit cannot replay from empty base', async () => {
+        const bridge = new MemoryHostBridge();
+        bridge.pushMessage({ id: 0, name: 'User', isUser: true, mes: '修改段落' });
+        bridge.pushMessage({
+            id: 1,
+            name: 'Assistant',
+            isUser: false,
+            mes: '这是宿主中完整的最终叙事文本。',
+            swipeId: 0,
+        });
+        const vfs = new VirtualFileSystem({ bridge });
+        const store = new TrajectoryStore();
+        const compactor = new WatermarkCompactor({ vfs, bridge });
+
+        store.appendTurn(
+            [
+                { role: 'user', content: '润色一下回复' },
+                {
+                    role: 'assistant',
+                    content: '',
+                    toolCalls: [
+                        {
+                            id: 'c_inc_edit',
+                            name: 'edit_file',
+                            arguments: JSON.stringify({
+                                path: '/output.md',
+                                search: '旧句子',
+                                replace: '新句子',
+                            }),
+                        },
+                    ],
+                },
+                { role: 'tool', toolCallId: 'c_inc_edit', toolName: 'edit_file', content: '{"ok":true}' },
+                { role: 'assistant', content: '已润色完毕' },
+            ],
+            'main',
+        );
+        store.recordCheckpoint({ messageId: 1, swipeId: 0 }, 'main');
+
+        store.appendTurn(
+            [
+                { role: 'user', content: '下一轮' },
+                { role: 'assistant', content: '下一轮回复' },
+            ],
+            'main',
+        );
+
+        const res = await compactor.compact(store, {
+            agentId: 'main',
+            force: true,
+            minArchiveTurns: 1,
+            minRetainedTurns: 1,
+        });
+        expect(res.compacted).toBe(true);
+        const chunk = await vfs.readFile('/history/chunk-001.md');
+        expect(chunk).toContain('这是宿主中完整的最终叙事文本。');
+        expect(chunk).not.toContain('已润色完毕');
+    });
+
+    it('applies compact-stage regex rules (single-stage, multi-stage, RegexPipeline, sender-aware) before archiving and summarizing', async () => {
+        const bridge = new MemoryHostBridge();
+        const vfs = new VirtualFileSystem({ bridge });
+        const store = new TrajectoryStore();
+
+        const rules: RegexRule[] = [
+            {
+                id: 'r_compact_status',
+                name: '归档过滤状态面板',
+                pattern: '/<status-panel>[\\s\\S]*?<\\/status-panel>/g',
+                replace: '',
+                stage: 'display',
+                stages: ['display', 'compact'],
+                applyToUser: false,
+                applyToAssistant: true,
+                enabled: true,
+            },
+            {
+                id: 'r_compact_ooc',
+                name: '归档过滤用户OOC',
+                pattern: '/\\[OOC:[^\\]]*\\]/g',
+                replace: '',
+                stage: 'compact',
+                applyToUser: true,
+                applyToAssistant: false,
+                enabled: true,
+            },
+            {
+                id: 'r_display_only',
+                name: '仅展示阶段规则',
+                pattern: '/KEEP_IN_ARCHIVE/g',
+                replace: 'MUST_NOT_REPLACE',
+                stage: 'display',
+                applyToUser: true,
+                applyToAssistant: true,
+                enabled: true,
+            },
+        ];
+
+        const compactor = new WatermarkCompactor({ vfs, bridge, regex: rules });
+
+        store.appendTurn(
+            [
+                { role: 'user', content: '我走进酒馆。[OOC: 慢节奏] KEEP_IN_ARCHIVE' },
+                {
+                    role: 'assistant',
+                    content: '酒保抬起头。[OOC: 助手里不删] KEEP_IN_ARCHIVE<status-panel>HP: 100</status-panel>',
+                },
+            ],
+            'main',
+        );
+        store.appendTurn(
+            [
+                { role: 'user', content: '第二轮用户' },
+                { role: 'assistant', content: '第二轮助手' },
+            ],
+            'main',
+        );
+
+        let summarizerSaw = '';
+        const res = await compactor.compact(store, {
+            agentId: 'main',
+            force: true,
+            minArchiveTurns: 1,
+            minRetainedTurns: 1,
+            summarizeChunk: async (chunkText) => {
+                summarizerSaw = chunkText;
+                return '干净摘要';
+            },
+        });
+
+        expect(res.compacted).toBe(true);
+        const chunk = await vfs.readFile('/history/chunk-001.md');
+        expect(chunk).toContain('我走进酒馆。 KEEP_IN_ARCHIVE');
+        expect(chunk).not.toContain('[OOC: 慢节奏]');
+        // Assistant message keeps [OOC: ...] (applyToAssistant: false on r_compact_ooc), strips <status-panel>
+        expect(chunk).toContain('[OOC: 助手里不删]');
+        expect(chunk).not.toContain('<status-panel>');
+        expect(chunk).not.toContain('HP: 100');
+        // display-only rule did NOT run during compact stage
+        expect(chunk).not.toContain('MUST_NOT_REPLACE');
+        expect(summarizerSaw).toBe(chunk);
+
+        // Also verify options.regex override with RegexPipeline & deterministic fallback summary
+        const pipeline = new RegexPipeline([
+            {
+                id: 'r_pipe',
+                name: '管道过滤',
+                pattern: '/SECRET_TOKEN/g',
+                replace: '[REDACTED]',
+                stage: 'compact',
+                applyToUser: true,
+                applyToAssistant: true,
+                enabled: true,
+            },
+        ]);
+        const formatted = formatTurnsAsChunkMarkdown(
+            2,
+            [
+                {
+                    index: 0,
+                    messages: [
+                        { role: 'user', content: '携带 SECRET_TOKEN<lore-hint>hint</lore-hint>' },
+                        { role: 'assistant', content: '收到 SECRET_TOKEN。' },
+                    ],
+                },
+            ],
+            { regex: pipeline },
+        );
+        expect(formatted).toContain('携带 [REDACTED]');
+        expect(formatted).toContain('收到 [REDACTED]。');
+        expect(formatted).not.toContain('SECRET_TOKEN');
+        expect(formatted).not.toContain('<lore-hint>');
+
+        // Verify exported clean helpers directly
+        expect(stripTransientPromptTags('你好\n\n<workspace-notice>x</workspace-notice>\n\n世界')).toBe('你好\n\n世界');
+        expect(cleanMessageForChunkArchive('携带 SECRET_TOKEN\n<side-brief>b</side-brief>', {
+            sender: 'user',
+            regex: pipeline,
+        })).toBe('携带 [REDACTED]');
     });
 });

@@ -39,6 +39,7 @@ import { TraceLogger } from '@/core/logger';
 import {
     buildLoreVfsPath,
     LoreReadEvaluator,
+    LoreTimedEffectTracker,
     TailRadar,
     WIClassifier,
 } from '@/core/lore';
@@ -437,6 +438,7 @@ export interface RuntimeServicesDeps {
     contextAssembler?: ContextAssembler;
     sideGenService?: SideGenService;
     watermarkCompactor: WatermarkCompactor;
+    regexPipeline?: RegexPipeline;
     transport: FetchLLMTransport;
     barrierCoordinator: BarrierCoordinator;
     orchestrator: PipelineOrchestrator;
@@ -525,6 +527,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
         contextAssembler,
         sideGenService,
         watermarkCompactor,
+        regexPipeline,
         transport,
         barrierCoordinator,
         orchestrator,
@@ -625,7 +628,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
         const activePreset = resolveActivePreset(settings);
         const items: FileOverrideItem[] = [];
 
-        // 1. Native 3-scope Variables (/state/variables.json, /state/chat_variables.json, /state/global_variables.json)
+        // 1. Native 3-scope Variables (/state/variables.json, /chat/variables.json, /global/variables.json)
         let varsContent = '{}';
         try {
             varsContent = await vfs.readFile('/state/variables.json', { target });
@@ -669,14 +672,14 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
 
         const chatVars = bridge.readChatVariables();
         const chatVarsContent = await vfs
-            .readFile('/state/chat_variables.json', { target })
+            .readFile('/chat/variables.json', { target })
             .catch(() => JSON.stringify(chatVars, null, 2));
         items.push({
             id: `variables:${CHAT_VARIABLES_DOC_KEY}`,
             category: 'variables',
             storageScope: 'chat_base',
             namespace: DATA_NAMESPACES.VARIABLES,
-            path: '/state/chat_variables.json',
+            path: '/chat/variables.json',
             key: CHAT_VARIABLES_DOC_KEY,
             target,
             layerLabel: '聊天变量 (ST chat_metadata.variables)',
@@ -689,14 +692,14 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
 
         const globalVars = bridge.readGlobalVariables();
         const globalVarsContent = await vfs
-            .readFile('/state/global_variables.json', { target })
+            .readFile('/global/variables.json', { target })
             .catch(() => JSON.stringify(globalVars, null, 2));
         items.push({
             id: `variables:${GLOBAL_VARIABLES_DOC_KEY}`,
             category: 'variables',
             storageScope: 'global',
             namespace: DATA_NAMESPACES.VARIABLES,
-            path: '/state/global_variables.json',
+            path: '/global/variables.json',
             key: GLOBAL_VARIABLES_DOC_KEY,
             target,
             layerLabel: '全局变量 (ST extension_settings.variables.global)',
@@ -774,7 +777,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             for (const rawKey of globalKeys) {
                 const content = globalFiles[rawKey];
                 const cleanKey = rawKey.replace(/^\/+/, '');
-                if (!cleanKey || typeof content !== 'string') {
+                if (!cleanKey || cleanKey === 'variables.json' || typeof content !== 'string') {
                     continue;
                 }
                 items.push({
@@ -1043,19 +1046,27 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
 
             const normalizedPath = normalizeVfsPath(input.path || `/${input.key || ''}`);
             const resolveVariablePath = (): string | null => {
+                if (normalizedPath === '/state/variables.json') {
+                    return '/state/variables.json';
+                }
                 if (
-                    normalizedPath === '/state/variables.json'
+                    normalizedPath === '/chat/variables.json'
                     || normalizedPath === '/state/chat_variables.json'
+                ) {
+                    return '/chat/variables.json';
+                }
+                if (
+                    normalizedPath === '/global/variables.json'
                     || normalizedPath === '/state/global_variables.json'
                 ) {
-                    return normalizedPath;
+                    return '/global/variables.json';
                 }
                 if (input.namespace === DATA_NAMESPACES.VARIABLES) {
                     if (input.key === CHAT_VARIABLES_DOC_KEY) {
-                        return '/state/chat_variables.json';
+                        return '/chat/variables.json';
                     }
                     if (input.key === GLOBAL_VARIABLES_DOC_KEY) {
-                        return '/state/global_variables.json';
+                        return '/global/variables.json';
                     }
                     return '/state/variables.json';
                 }
@@ -1074,28 +1085,62 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 if (matched) {
                     return matched;
                 }
+                const variableKey =
+                    variablePath === '/global/variables.json'
+                        ? GLOBAL_VARIABLES_DOC_KEY
+                        : variablePath === '/chat/variables.json'
+                            ? CHAT_VARIABLES_DOC_KEY
+                            : VARIABLES_DOC_KEY;
                 return {
-                    id: `variables:${variablePath.slice('/state/'.length)}`,
+                    id: `variables:${variableKey}`,
                     category: 'variables',
                     storageScope:
-                        variablePath === '/state/global_variables.json'
+                        variablePath === '/global/variables.json'
                             ? 'global'
-                            : variablePath === '/state/chat_variables.json'
+                            : variablePath === '/chat/variables.json'
                                 ? 'chat_base'
                                 : 'chat_branch',
                     namespace: DATA_NAMESPACES.VARIABLES,
                     path: variablePath,
-                    key: variablePath.slice('/state/'.length),
+                    key: variableKey,
                     target,
                     layerLabel:
-                        variablePath === '/state/global_variables.json'
+                        variablePath === '/global/variables.json'
                             ? '全局变量 (ST extension_settings.variables.global)'
-                            : variablePath === '/state/chat_variables.json'
+                            : variablePath === '/chat/variables.json'
                                 ? '聊天变量 (ST chat_metadata.variables)'
                                 : formatLayerLabel(target.messageId, target.swipeId),
                     source: 'ui-edit',
                     content: input.content,
                     overridden: true,
+                    writable: true,
+                };
+            }
+
+            const isChatMetaPath =
+                normalizedPath === '/chat/authors_note.md'
+                || normalizedPath === '/chat/character/system_prompt.md'
+                || normalizedPath === '/chat/character/scenario.md'
+                || normalizedPath === '/chat/character/example_dialogue.md';
+            if (isChatMetaPath) {
+                await vfs.writeFile(normalizedPath, input.content, {
+                    target,
+                    staged: false,
+                    source: 'ui-edit',
+                });
+                await saveMetadata();
+                return {
+                    id: `chat:${normalizedPath.slice('/chat/'.length)}`,
+                    category: 'workspace',
+                    storageScope: 'chat_base',
+                    namespace: DATA_NAMESPACES.FILES,
+                    path: normalizedPath,
+                    key: normalizedPath.slice('/chat/'.length),
+                    target,
+                    layerLabel: '当前聊天设置 (/chat/*)',
+                    source: 'ui-edit',
+                    content: input.content,
+                    overridden: input.content.trim().length > 0,
                     writable: true,
                 };
             }
@@ -1357,18 +1402,37 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             const normalizedPath = normalizeVfsPath(input.path || `/${input.key || ''}`);
             const variableDeletePath =
                 normalizedPath === '/state/variables.json'
-                || normalizedPath === '/state/chat_variables.json'
-                || normalizedPath === '/state/global_variables.json'
-                    ? normalizedPath
-                    : input.namespace === DATA_NAMESPACES.VARIABLES
-                        ? input.key === CHAT_VARIABLES_DOC_KEY
-                            ? '/state/chat_variables.json'
-                            : input.key === GLOBAL_VARIABLES_DOC_KEY
-                                ? '/state/global_variables.json'
-                                : '/state/variables.json'
-                        : null;
+                    ? '/state/variables.json'
+                    : normalizedPath === '/chat/variables.json'
+                      || normalizedPath === '/state/chat_variables.json'
+                        ? '/chat/variables.json'
+                        : normalizedPath === '/global/variables.json'
+                          || normalizedPath === '/state/global_variables.json'
+                            ? '/global/variables.json'
+                            : input.namespace === DATA_NAMESPACES.VARIABLES
+                                ? input.key === CHAT_VARIABLES_DOC_KEY
+                                    ? '/chat/variables.json'
+                                    : input.key === GLOBAL_VARIABLES_DOC_KEY
+                                        ? '/global/variables.json'
+                                        : '/state/variables.json'
+                                : null;
             if (variableDeletePath) {
                 await vfs.deleteFile(variableDeletePath, {
+                    target,
+                    staged: false,
+                    source: 'ui-delete',
+                });
+                await saveMetadata();
+                return;
+            }
+
+            if (
+                normalizedPath === '/chat/authors_note.md'
+                || normalizedPath === '/chat/character/system_prompt.md'
+                || normalizedPath === '/chat/character/scenario.md'
+                || normalizedPath === '/chat/character/example_dialogue.md'
+            ) {
+                await vfs.deleteFile(normalizedPath, {
                     target,
                     staged: false,
                     source: 'ui-delete',
@@ -1519,11 +1583,13 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 ? 'bridge'
                 : 'fallback';
 
+            const compactRegex = regexPipeline ?? activePreset.regexRules;
             await watermarkCompactor.compact(trajectoryStore, {
                 agentId,
                 watermark: agent?.watermark,
                 triggers: activePreset.triggers,
                 loreEntries,
+                regex: compactRegex,
                 force: true,
             });
             trajectoryStore.saveToHost(bridge);
@@ -1577,11 +1643,13 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
         async previewColdCompaction(keepDepth?: number): Promise<CompactionReport> {
             const settings = getSettings();
             const resolvedKeepDepth = keepDepth ?? settings.storage.keepDepth;
+            const compactRegex = regexPipeline ?? resolveActivePreset(settings).regexRules;
             const report = dataCompactor.compactColdLayers({
                 dryRun: true,
                 keepDepth: resolvedKeepDepth,
                 includeLegacy: settings.storage.pruneLegacy,
                 pruneColdScratch: true,
+                regex: compactRegex,
             });
             const coldEnd = Math.max(0, bridge.getChat().length - resolvedKeepDepth);
             const sim = new TrajectoryStore();
@@ -1600,11 +1668,13 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
         async runColdCompaction(keepDepth?: number): Promise<CompactionReport> {
             const settings = getSettings();
             const resolvedKeepDepth = keepDepth ?? settings.storage.keepDepth;
+            const compactRegex = regexPipeline ?? resolveActivePreset(settings).regexRules;
             const report = dataCompactor.compactColdLayers({
                 dryRun: false,
                 keepDepth: resolvedKeepDepth,
                 includeLegacy: settings.storage.pruneLegacy,
                 pruneColdScratch: true,
+                regex: compactRegex,
             });
             const coldEnd = Math.max(0, bridge.getChat().length - resolvedKeepDepth);
             const trajectoryBytesBefore = trajectoryStore.estimateBytes();
@@ -2493,7 +2563,10 @@ jQuery(async () => {
             applyLoreReadRegex: (text) =>
                 regexPipeline.run(text, { stage: 'lore_read', sender: 'lore' }),
         });
-        const tailRadar = new TailRadar(loreReadEvaluator);
+        const loreTimedEffects = new LoreTimedEffectTracker();
+        const tailRadar = new TailRadar(loreReadEvaluator, {
+            timedEffectTracker: loreTimedEffects,
+        });
         const classifier = new WIClassifier();
         const decoratorCompiler = new DecoratorCompiler();
         const vfs = new VirtualFileSystem({
@@ -2584,7 +2657,11 @@ jQuery(async () => {
         hydrateTrajectoryStore(trajectoryStore, TrajectoryStore.loadFromHost(bridge));
 
         const contextAssembler = new ContextAssembler();
-        const watermarkCompactor = new WatermarkCompactor({ vfs, bridge });
+        const watermarkCompactor = new WatermarkCompactor({
+            vfs,
+            bridge,
+            regex: regexPipeline,
+        });
         const resolveConnectionById = (connectionId: string): ApiConnection | undefined =>
             currentSettings.connections[connectionId]
             ?? currentSettings.connections[currentSettings.currentConnectionId];
@@ -2790,6 +2867,7 @@ jQuery(async () => {
             regexPipeline,
             loreReadEvaluator,
             tailRadar,
+            loreTimedEffects,
             traceLogger,
             sandbox,
             sideGen: sideGenApi,
@@ -2813,6 +2891,7 @@ jQuery(async () => {
             classifier,
             loreReadEvaluator,
             tailRadar,
+            loreTimedEffects,
             regexPipeline,
             sandbox,
             sideGen: sideGenApi,
@@ -2924,6 +3003,7 @@ jQuery(async () => {
             contextAssembler,
             sideGenService,
             watermarkCompactor,
+            regexPipeline,
             transport,
             barrierCoordinator,
             orchestrator,
@@ -3033,6 +3113,7 @@ jQuery(async () => {
                     keepDepth,
                     includeLegacy: currentSettings.storage.pruneLegacy,
                     pruneColdScratch: true,
+                    regex: regexPipeline,
                 });
                 const coldEnd = Math.max(0, bridge.getChat().length - keepDepth);
                 const cpResult = trajectoryStore.pruneColdCheckpoints(coldEnd);
@@ -3201,6 +3282,7 @@ jQuery(async () => {
 
         const handleChatChanged = async (): Promise<void> => {
             bridge.notifyChatChanged();
+            loreTimedEffects.clear();
             appStore?.abortAssistantStream(undefined, { silentToast: true, chatChanged: true });
             assistantRunner.onChatChanged();
             toolRegistry.clearSpillStore();
@@ -3360,6 +3442,11 @@ jQuery(async () => {
                 typeof messageId === 'number' && Number.isInteger(messageId) && messageId >= 0
                     ? messageId
                     : undefined;
+            if (resolvedMsgId !== undefined) {
+                loreTimedEffects.pruneFromMessage(resolvedMsgId);
+            } else {
+                loreTimedEffects.clear();
+            }
             rotateSideGenLifecycleAbort('messages_pruned');
             if (resolvedMsgId !== undefined) {
                 sideGenService.onMessagesPruned(resolvedMsgId);
@@ -3373,6 +3460,9 @@ jQuery(async () => {
         });
         bindHostEvent(event_types.MESSAGE_SWIPED, (messageId: unknown) => {
             const resolvedMsgId = typeof messageId === 'number' ? messageId : undefined;
+            if (resolvedMsgId !== undefined && Number.isInteger(resolvedMsgId) && resolvedMsgId >= 0) {
+                loreTimedEffects.pruneFromMessage(resolvedMsgId + 1);
+            }
             syncActiveTargetFromChat(resolvedMsgId);
             const nextAnchor = appStore.getSnapshot().activeTarget;
             rotateSideGenLifecycleAbort('branch_changed');
@@ -3385,6 +3475,7 @@ jQuery(async () => {
         bindHostEvent(event_types.MESSAGE_SWIPE_DELETED, () => {
             syncActiveTargetFromChat();
             const nextAnchor = appStore.getSnapshot().activeTarget;
+            loreTimedEffects.pruneFromMessage(nextAnchor.messageId + 1);
             rotateSideGenLifecycleAbort('branch_changed');
             sideGenService.onBranchChanged(nextAnchor, { pruneSiblings: false });
             scheduleSideGenUiRefresh(nextAnchor);

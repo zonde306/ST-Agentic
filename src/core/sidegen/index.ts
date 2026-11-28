@@ -15,6 +15,8 @@ export {
     DEFAULT_SIDE_SESSION_WATERMARK,
     SIDE_THREAD_PREFIX,
     SideSessionStore,
+    extractMediaFromCanonicalContent,
+    extractTextFromCanonicalContent,
     toSideThreadId,
     type PersistedSideSessionRecord,
     type PersistedSideSessionStore,

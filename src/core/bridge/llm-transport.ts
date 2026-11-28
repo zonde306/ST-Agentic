@@ -1,8 +1,10 @@
 import type {
     ApiConnection,
+    CanonicalContentPart,
     CanonicalMessage,
     CanonicalToolCall,
     CanonicalToolSchema,
+    MediaAttachment,
     TokenUsage,
 } from '../types';
 
@@ -32,6 +34,10 @@ export interface LLMResponse {
     content: string;
     reasoningContent?: string;
     toolCalls: CanonicalToolCall[];
+    /** Model-emitted canonical media parts (preserving `thoughtSignature` for multi-turn echo-back). */
+    mediaParts?: CanonicalContentPart[];
+    /** Normalized model-emitted media attachments ready for display/storage. */
+    media?: MediaAttachment[];
     usage: TokenUsage;
     finishReason?: string;
     raw?: unknown;
@@ -41,6 +47,7 @@ export type LLMStreamChunkType =
     | 'text_delta'
     | 'reasoning_delta'
     | 'tool_call_delta'
+    | 'media_part'
     | 'usage'
     | 'done';
 
@@ -53,6 +60,10 @@ export interface LLMStreamChunk {
     toolName?: string;
     argumentsDelta?: string;
     thoughtSignature?: string;
+    /** Model-emitted canonical media part (preserving `thoughtSignature` for Gemini multi-turn editing). */
+    mediaPart?: CanonicalContentPart;
+    /** Normalized media attachment emitted during streaming. */
+    media?: MediaAttachment;
     usage?: TokenUsage;
     finishReason?: string;
 }

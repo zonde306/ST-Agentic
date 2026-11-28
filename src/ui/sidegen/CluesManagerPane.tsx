@@ -10,7 +10,6 @@ import {
     EmptyState,
     FormField,
     MasterDetailLayout,
-    SegmentedControl,
     SelectInput,
     ShadowModal,
     TextAreaInput,
@@ -26,17 +25,14 @@ import {
 import type { AppStore } from '@/ui/store';
 import { ExportWorldInfoModal } from './ExportWorldInfoModal';
 import {
-    type ClueCategoryFilter,
     DELIVERY_SELECT_OPTIONS,
     STATUS_SELECT_OPTIONS,
     buildNewCluePath,
     formatAnchor,
     formatErrorMessage,
     formatShortTime,
-    getClueCategoryLabel,
     getDeliveryMeta,
     getStatusMeta,
-    inferClueCategory,
     parseKeywordsInput,
     useSideGenStoreSlice,
 } from './sidegen-helpers';
@@ -45,19 +41,6 @@ export interface CluesManagerPaneProps {
     store: AppStore;
     isMobile: boolean;
 }
-
-const CATEGORY_FILTER_OPTIONS: readonly { value: ClueCategoryFilter; label: string }[] = [
-    { value: 'all', label: '全部' },
-    { value: 'comms', label: '通讯' },
-    { value: 'rumors', label: '流言' },
-    { value: 'notes', label: '便签' },
-];
-
-const NEW_CLUE_CATEGORY_OPTIONS: readonly { value: 'comms' | 'rumors' | 'notes'; label: string }[] = [
-    { value: 'comms', label: '/side/comms/ — 远程加密通讯' },
-    { value: 'rumors', label: '/side/rumors/ — 市井流言暗流' },
-    { value: 'notes', label: '/side/notes/ — 线外事件便签' },
-];
 
 export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
     const sideClues = useSideGenStoreSlice(store, (s) => s.sideClues);
@@ -69,10 +52,9 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         (s) => s.settings.offMainline?.defaultDelivery ?? 'radar_hint',
     );
 
-    const [categoryFilter, setCategoryFilter] = useState<ClueCategoryFilter>('all');
     const [searchQuery, setSearchQuery] = useState<string>('');
 
-    // Draft editor fields for the currently selected clue.
+    // Draft editor fields for the currently selected note.
     const [draftTitle, setDraftTitle] = useState<string>('');
     const [draftKeywordsText, setDraftKeywordsText] = useState<string>('');
     const [draftSummary, setDraftSummary] = useState<string>('');
@@ -83,9 +65,8 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
     const [deleting, setDeleting] = useState<boolean>(false);
     const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
 
-    // Create new clue modal state.
+    // Create new note modal state.
     const [createModalOpen, setCreateModalOpen] = useState<boolean>(false);
-    const [newCategory, setNewCategory] = useState<'comms' | 'rumors' | 'notes'>('notes');
     const [newSlug, setNewSlug] = useState<string>('');
     const [newTitle, setNewTitle] = useState<string>('');
     const [newDelivery, setNewDelivery] = useState<SideClueDelivery>(defaultDelivery);
@@ -99,9 +80,6 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
     const filteredClues = useMemo(() => {
         const query = searchQuery.trim().toLowerCase();
         return sideClues.filter((clue) => {
-            if (categoryFilter !== 'all' && inferClueCategory(clue.path) !== categoryFilter) {
-                return false;
-            }
             if (!query) {
                 return true;
             }
@@ -112,7 +90,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 || clue.meta.keywords.some((kw) => kw.toLowerCase().includes(query))
             );
         });
-    }, [categoryFilter, searchQuery, sideClues]);
+    }, [searchQuery, sideClues]);
 
     const selectedClue = useMemo<SideClueDoc | null>(() => {
         if (selectedSideCluePath) {
@@ -202,9 +180,9 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                     sideClues.map((c) => (c.path === selectedClue.path ? updated : c)),
                 );
             }
-            store.pushToast(`已更新投递策略：${metaInfo.shortLabel}`, 'success');
+            store.pushToast(`已更新可见方式：${metaInfo.shortLabel}`, 'success');
         } catch (err) {
-            store.pushToast(`更新投递策略失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(`更新可见方式失败：${formatErrorMessage(err)}`, 'error');
         } finally {
             setUpdatingMeta(false);
         }
@@ -235,9 +213,9 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                     sideClues.map((c) => (c.path === selectedClue.path ? updated : c)),
                 );
             }
-            store.pushToast(`线索状态已更新：${statusInfo.shortLabel}`, 'primary');
+            store.pushToast(`笔记状态已更新：${statusInfo.shortLabel}`, 'primary');
         } catch (err) {
-            store.pushToast(`更新线索状态失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(`更新笔记状态失败：${formatErrorMessage(err)}`, 'error');
         } finally {
             setUpdatingMeta(false);
         }
@@ -286,9 +264,9 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                     sideClues.map((c) => (c.path === selectedClue.path ? updated : c)),
                 );
             }
-            store.pushToast(`已保存线索：${selectedClue.path}`, 'success');
+            store.pushToast(`已保存笔记：${selectedClue.path}`, 'success');
         } catch (err) {
-            store.pushToast(`保存线索失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(`保存笔记失败：${formatErrorMessage(err)}`, 'error');
         } finally {
             setSaving(false);
         }
@@ -323,16 +301,15 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
             if (isMobile) {
                 store.backToSideClueList();
             }
-            store.pushToast(`已删除线索：${targetPath}`, 'warning');
+            store.pushToast(`已删除笔记：${targetPath}`, 'warning');
         } catch (err) {
-            store.pushToast(`删除线索失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(`删除笔记失败：${formatErrorMessage(err)}`, 'error');
         } finally {
             setDeleting(false);
         }
     };
 
     const openCreateModal = () => {
-        setNewCategory(categoryFilter === 'all' ? 'notes' : categoryFilter);
         setNewSlug('');
         setNewTitle('');
         setNewDelivery(defaultDelivery);
@@ -345,8 +322,8 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
     };
 
     const previewNewPath = useMemo(
-        () => buildNewCluePath(newCategory, newSlug || 'new-clue'),
-        [newCategory, newSlug],
+        () => buildNewCluePath(newSlug || 'new-note'),
+        [newSlug],
     );
 
     const handleCreateClue = async () => {
@@ -356,15 +333,15 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         const trimmedTitle = newTitle.trim();
         const trimmedBody = newBody.trim();
         if (!trimmedTitle) {
-            setCreateError('请填写线索标题。');
+            setCreateError('请填写笔记标题。');
             return;
         }
         if (!trimmedBody && !newSummary.trim()) {
-            setCreateError('请至少填写线索摘要或正文内容。');
+            setCreateError('请至少填写一句话摘要或笔记正文。');
             return;
         }
 
-        const resolvedPath = buildNewCluePath(newCategory, newSlug || trimmedTitle);
+        const resolvedPath = buildNewCluePath(newSlug || trimmedTitle);
         const keywords = parseKeywordsInput(newKeywordsText);
         const runtime = store.getSideGenRuntime();
 
@@ -388,7 +365,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 } else {
                     store.setSelectedSideCluePath(written.path);
                 }
-                store.pushToast(`已新建线索：${written.path}`, 'success');
+                store.pushToast(`已新建笔记：${written.path}`, 'success');
             } else {
                 const now = Date.now();
                 const localDoc: SideClueDoc = {
@@ -418,13 +395,13 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 } else {
                     store.setSelectedSideCluePath(localDoc.path);
                 }
-                store.pushToast(`已在预览态创建线索：${localDoc.path}`, 'primary');
+                store.pushToast(`已在预览态创建笔记：${localDoc.path}`, 'primary');
             }
             setCreateModalOpen(false);
         } catch (err) {
             const msg = formatErrorMessage(err);
             setCreateError(`创建失败：${msg}`);
-            store.pushToast(`新建线索失败：${msg}`, 'error');
+            store.pushToast(`新建笔记失败：${msg}`, 'error');
         } finally {
             setCreating(false);
         }
@@ -432,26 +409,21 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
 
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px', gap: '10px' }}>
-            <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
-                <SegmentedControl<ClueCategoryFilter>
-                    ariaLabel="线索分类筛选"
-                    value={categoryFilter}
-                    options={CATEGORY_FILTER_OPTIONS}
-                    onChange={setCategoryFilter}
-                />
+            <div class="ag-row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <Badge tone="neutral">共 {filteredClues.length} 条笔记</Badge>
                 <Button
                     variant="primary"
                     size="sm"
                     icon={<IconPlus size={14} />}
                     onClick={openCreateModal}
                 >
-                    新建线索
+                    新建笔记
                 </Button>
             </div>
 
             <TextInput
                 type="search"
-                ariaLabel="搜索 /side/* 线索"
+                ariaLabel="搜索暗线笔记"
                 value={searchQuery}
                 placeholder="筛选标题、路径或关键词…"
                 onInput={setSearchQuery}
@@ -460,11 +432,11 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
             {filteredClues.length === 0 ? (
                 <EmptyState
                     icon={<IconFolder size={20} />}
-                    title={sideClues.length === 0 ? '暂无 /side/* 线外线索' : '没有匹配的线索'}
+                    title={sideClues.length === 0 ? '暂无暗线笔记' : '没有匹配的笔记'}
                     description={
                         sideClues.length === 0
-                            ? '点击「新建线索」手工添加伏笔，或由写卡脚本经 Agentic.sideGen 自动桥接写入。'
-                            : '尝试切换分类或清空搜索关键词。'
+                            ? '点击「新建笔记」手动添加隐藏设定，或让支线对话自动保存到这里。'
+                            : '尝试更换或清空搜索关键词。'
                     }
                     action={
                         <Button
@@ -473,7 +445,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                             icon={<IconPlus size={14} />}
                             onClick={openCreateModal}
                         >
-                            新建线索
+                            新建笔记
                         </Button>
                     }
                 />
@@ -483,7 +455,6 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                         const isSelected = !isMobile && selectedClue?.path === clue.path;
                         const deliveryMeta = getDeliveryMeta(clue.meta.delivery);
                         const statusMeta = getStatusMeta(clue.meta.status);
-                        const categoryLabel = getClueCategoryLabel(inferClueCategory(clue.path));
                         const previewKeywords = clue.meta.keywords.slice(0, 3);
                         const extraKeywords = Math.max(0, clue.meta.keywords.length - previewKeywords.length);
 
@@ -540,12 +511,11 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                                 <div class="ag-list-item-meta" style={{ marginTop: '2px' }}>
                                     <span class="ag-row" style={{ gap: '6px' }}>
                                         <span class={statusMeta.pillClass}>{statusMeta.shortLabel}</span>
-                                        <span>{categoryLabel}</span>
                                     </span>
                                     <span class="ag-mono">
                                         {formatAnchor(clue.meta.anchor)}
                                         {clue.meta.consumedByTurn !== undefined
-                                            ? ` · 已消费@${clue.meta.consumedByTurn}`
+                                            ? ` · 第${clue.meta.consumedByTurn}轮已发`
                                             : ''}
                                     </span>
                                 </div>
@@ -582,19 +552,19 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                         {selectedClue.path}
                     </div>
                     <div class="ag-row-wrap" style={{ marginTop: '6px', gap: '6px' }}>
-                        <Badge tone="neutral">锚点 {formatAnchor(selectedClue.meta.anchor)}</Badge>
+                        <Badge tone="neutral">进度 {formatAnchor(selectedClue.meta.anchor)}</Badge>
                         {selectedClue.meta.sourceSessionId ? (
-                            <Badge tone="primary">来源 {selectedClue.meta.sourceSessionId}</Badge>
+                            <Badge tone="primary">来自支线 {selectedClue.meta.sourceSessionId}</Badge>
                         ) : null}
                         {selectedClue.meta.consumedByTurn !== undefined ? (
                             <Badge tone="warning">
-                                已于第 {selectedClue.meta.consumedByTurn} 轮消费
+                                第 {selectedClue.meta.consumedByTurn} 轮已发给 AI
                             </Badge>
                         ) : null}
-                        <Badge tone="neutral" title={`内容哈希：${selectedClue.contentHash}`}>
-                            Hash {selectedClue.contentHash.slice(0, 8)}
-                        </Badge>
-                        <span style={{ fontSize: '11px', color: 'var(--muted-foreground)' }}>
+                        <span
+                            style={{ fontSize: '11px', color: 'var(--muted-foreground)' }}
+                            title={`内容指纹：${selectedClue.contentHash}`}
+                        >
                             更新于 {formatShortTime(selectedClue.meta.updatedAt)}
                         </span>
                     </div>
@@ -606,17 +576,17 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                     icon={<IconExport size={14} />}
                     onClick={() => setExportModalOpen(true)}
                 >
-                    📤 导出到世界书
+                    导出到世界书
                 </Button>
             </div>
 
             <div class="ag-grid-2">
                 <FormField
-                    label="主线投递策略 (4 档即时生效)"
+                    label="AI 如何看到这条笔记"
                     hint={getDeliveryMeta(selectedClue.meta.delivery).description}
                 >
                     <SelectInput<SideClueDelivery>
-                        ariaLabel="主线投递策略"
+                        ariaLabel="AI 如何看到这条笔记"
                         value={selectedClue.meta.delivery}
                         options={DELIVERY_SELECT_OPTIONS}
                         disabled={updatingMeta}
@@ -627,11 +597,11 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 </FormField>
 
                 <FormField
-                    label="线索状态 (即时生效)"
-                    hint="控制线索生命周期：潜伏中 / 主线已感知 / 已回收归档"
+                    label="状态"
+                    hint="切换即刻生效：未触发 / 已用过 / 已完结（停用）"
                 >
                     <SelectInput<SideClueStatus>
-                        ariaLabel="线索状态"
+                        ariaLabel="笔记状态"
                         value={selectedClue.meta.status}
                         options={STATUS_SELECT_OPTIONS}
                         disabled={updatingMeta}
@@ -642,22 +612,22 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 </FormField>
             </div>
 
-            <FormField label="线索标题 (Title)">
+            <FormField label="笔记标题">
                 <TextInput
-                    ariaLabel="线索标题"
+                    ariaLabel="笔记标题"
                     value={draftTitle}
-                    placeholder="为该 /side/* 线索命名"
+                    placeholder="给这条暗线笔记起个名字"
                     disabled={saving}
                     onInput={setDraftTitle}
                 />
             </FormField>
 
             <FormField
-                label="雷达触发关键词 (Keywords)"
-                hint="逗号（, 或 ，）分隔；仅在 radar_hint 模式下由 TailRadar 扫描"
+                label="触发关键词"
+                hint="多个关键词用逗号（, 或 ，）分隔；仅在「关键词提醒」模式下生效"
             >
                 <TextInput
-                    ariaLabel="雷达触发关键词"
+                    ariaLabel="触发关键词"
                     value={draftKeywordsText}
                     placeholder="例如：老码头, 灯塔, 林晚, 门禁卡"
                     disabled={saving}
@@ -675,27 +645,27 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
             </FormField>
 
             <FormField
-                label="精炼摘要 (Summary)"
-                hint="用于 TailRadar <side-hint> 或伴生模式轻量提示"
+                label="一句话摘要"
+                hint="提醒或发给 AI 时展示的简短概要"
             >
                 <TextInput
-                    ariaLabel="精炼摘要"
+                    ariaLabel="一句话摘要"
                     value={draftSummary}
-                    placeholder="一句话概括线索核心事实"
+                    placeholder="一句话概括核心内容"
                     disabled={saving}
                     onInput={setDraftSummary}
                 />
             </FormField>
 
             <FormField
-                label="线索正文 (Markdown · 主 Agent 按需 read_file 获取)"
-                hint="所有写入均严格绑定当前因果分支锚点"
+                label="笔记正文"
+                hint="支持 Markdown；AI 需要详情时会查阅这里，内容随当前对话分支保存"
             >
                 <TextAreaInput
-                    ariaLabel="线索正文"
+                    ariaLabel="笔记正文"
                     value={draftBody}
                     rows={7}
-                    placeholder="输入 Markdown 线索正文…"
+                    placeholder="输入笔记正文内容…"
                     disabled={saving}
                     className="ag-mono"
                     onInput={setDraftBody}
@@ -714,7 +684,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                     {confirmingDelete ? (
                         <>
                             <span style={{ fontSize: '12px', color: 'var(--error)', fontWeight: 600 }}>
-                                确认删除该线索？
+                                确认删除这条笔记？
                             </span>
                             <Button
                                 variant="danger"
@@ -742,7 +712,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                             icon={<IconTrash size={14} />}
                             onClick={() => setConfirmingDelete(true)}
                         >
-                            删除线索
+                            删除笔记
                         </Button>
                     )}
                 </div>
@@ -784,11 +754,11 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 onDetailOpenChange={(open) => {
                     store.setMobileSideGenStack(open ? 'detail' : 'list');
                 }}
-                detailTitle={selectedClue?.meta.title || selectedClue?.path || '线索详情'}
+                detailTitle={selectedClue?.meta.title || selectedClue?.path || '笔记详情'}
                 backLabel="返回"
                 isMobile={isMobile}
-                emptyDetailTitle="请选择或新建一条 /side/* 线索"
-                emptyDetailDescription="所有 /side/* 线索按因果分支隔离存储，可根据 4 档投递策略按需浮现到主线。"
+                emptyDetailTitle="请选择或新建一条暗线笔记"
+                emptyDetailDescription="暗线笔记保存在 /side/* 下并随当前分支隔离，可自由设置主聊天 AI 是否能看到它。"
             />
 
             <ExportWorldInfoModal
@@ -801,7 +771,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
 
             <ShadowModal
                 open={createModalOpen}
-                title="＋ 新建 /side/* 线外线索"
+                title="新建暗线笔记"
                 maxWidth="580px"
                 onClose={() => setCreateModalOpen(false)}
                 footer={
@@ -823,7 +793,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                                 void handleCreateClue();
                             }}
                         >
-                            {creating ? '创建中…' : '创建线索'}
+                            {creating ? '创建中…' : '创建笔记'}
                         </Button>
                     </>
                 }
@@ -835,45 +805,33 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                         </div>
                     ) : null}
 
-                    <div class="ag-grid-2">
-                        <FormField label="线索目录分类">
-                            <SelectInput<'comms' | 'rumors' | 'notes'>
-                                ariaLabel="线索目录分类"
-                                value={newCategory}
-                                options={NEW_CLUE_CATEGORY_OPTIONS}
-                                disabled={creating}
-                                onChange={setNewCategory}
-                            />
-                        </FormField>
-
-                        <FormField
-                            label="文件名 / 路径标识"
-                            hint={`将写入：${previewNewPath}`}
-                        >
-                            <TextInput
-                                ariaLabel="文件名或路径标识"
-                                value={newSlug}
-                                placeholder="例如：linwan.md 或 dock-rumor"
-                                disabled={creating}
-                                onInput={setNewSlug}
-                            />
-                        </FormField>
-                    </div>
-
-                    <FormField label="线索标题" required>
+                    <FormField
+                        label="文件名"
+                        hint={`将保存为：${previewNewPath}`}
+                    >
                         <TextInput
-                            ariaLabel="新建线索标题"
+                            ariaLabel="文件名或路径标识"
+                            value={newSlug}
+                            placeholder="例如：linwan.md 或 dock-rumor"
+                            disabled={creating}
+                            onInput={setNewSlug}
+                        />
+                    </FormField>
+
+                    <FormField label="笔记标题" required>
+                        <TextInput
+                            ariaLabel="新建笔记标题"
                             value={newTitle}
-                            placeholder="例如：林晚的加密通讯线索"
+                            placeholder="例如：林晚的私信线索"
                             disabled={creating}
                             onInput={setNewTitle}
                         />
                     </FormField>
 
                     <div class="ag-grid-2">
-                        <FormField label="主线投递策略">
+                        <FormField label="AI 如何看到这条笔记">
                             <SelectInput<SideClueDelivery>
-                                ariaLabel="新建线索投递策略"
+                                ariaLabel="新建笔记可见方式"
                                 value={newDelivery}
                                 options={DELIVERY_SELECT_OPTIONS}
                                 disabled={creating}
@@ -883,7 +841,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
 
                         <FormField label="初始状态">
                             <SelectInput<SideClueStatus>
-                                ariaLabel="新建线索状态"
+                                ariaLabel="新建笔记状态"
                                 value={newStatus}
                                 options={STATUS_SELECT_OPTIONS}
                                 disabled={creating}
@@ -892,9 +850,9 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                         </FormField>
                     </div>
 
-                    <FormField label="雷达触发关键词" hint="逗号分隔，用于 radar_hint 关键词匹配">
+                    <FormField label="触发关键词" hint="逗号分隔，用于「关键词提醒」模式">
                         <TextInput
-                            ariaLabel="新建线索关键词"
+                            ariaLabel="新建笔记关键词"
                             value={newKeywordsText}
                             placeholder="例如：老码头, 灯塔, 门禁卡"
                             disabled={creating}
@@ -902,22 +860,22 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                         />
                     </FormField>
 
-                    <FormField label="精炼摘要">
+                    <FormField label="一句话摘要">
                         <TextInput
-                            ariaLabel="新建线索摘要"
+                            ariaLabel="新建笔记摘要"
                             value={newSummary}
-                            placeholder="一句话总结该伏笔的核心内容"
+                            placeholder="一句话概括这条暗线笔记的核心内容"
                             disabled={creating}
                             onInput={setNewSummary}
                         />
                     </FormField>
 
-                    <FormField label="线索正文 (Markdown)" required>
+                    <FormField label="笔记正文" required>
                         <TextAreaInput
-                            ariaLabel="新建线索正文"
+                            ariaLabel="新建笔记正文"
                             value={newBody}
                             rows={5}
-                            placeholder="输入详细记录、短信内容或暗线推演正文…"
+                            placeholder="输入详细记录、私信内容或隐藏设定正文…"
                             disabled={creating}
                             className="ag-mono"
                             onInput={setNewBody}

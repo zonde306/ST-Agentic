@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { normalizePreset, normalizeRegexRule } from '@/core/config';
 import type { RegexRule } from '@/core/types';
 import {
     applyRegexRules,
     applyRegexRulesWithReport,
     compileRegexPattern,
     RegexPipeline,
+    ruleMatchesStage,
     shouldApplyRegexRule,
     testRegexRule,
 } from '@/core/regex';
@@ -247,5 +249,89 @@ describe('src/core/regex engine', () => {
 
         expect(first).toBe('N <tag> 34');
         expect(second).toBe('N <other>');
+    });
+
+    it('supports the compact stage, multi-stage rules, and config normalization', () => {
+        const compactAssistantRule = normalizeRegexRule({
+            id: 'rx_compact_panel',
+            name: 'Strip status panel on compact',
+            pattern: '/<details>[\\s\\S]*?<\\/details>/g',
+            replace: '',
+            stage: 'compact',
+            applyToUser: false,
+            applyToAssistant: true,
+            enabled: true,
+        });
+        expect(compactAssistantRule.stage).toBe('compact');
+
+        const multiStageRule = normalizeRegexRule({
+            id: 'rx_multi',
+            name: 'Multi stage strip',
+            pattern: '/\\[debug\\]/g',
+            replace: '',
+            stage: 'invalid_stage',
+            stages: ['ingest', 'compact', 'compact', 'bogus'],
+            applyToUser: true,
+            applyToAssistant: true,
+        });
+        expect(multiStageRule.stages).toEqual(['ingest', 'compact']);
+        expect(multiStageRule.stage).toBe('ingest');
+
+        expect(ruleMatchesStage(compactAssistantRule, 'compact')).toBe(true);
+        expect(ruleMatchesStage(compactAssistantRule, 'ingest')).toBe(false);
+        expect(ruleMatchesStage(multiStageRule, 'ingest')).toBe(true);
+        expect(ruleMatchesStage(multiStageRule, 'compact')).toBe(true);
+        expect(ruleMatchesStage(multiStageRule, 'display')).toBe(false);
+
+        const pipeline = new RegexPipeline([compactAssistantRule, multiStageRule]);
+
+        // Assistant message during compact runs both rules
+        expect(
+            pipeline.run('Story <details>HP:100</details> [debug] end', {
+                stage: 'compact',
+                sender: 'assistant',
+            }),
+        ).toBe('Story   end');
+
+        // User message during compact skips assistant-only rule, runs user-enabled multi-stage rule
+        expect(
+            pipeline.run('User <details>keep</details> [debug]', {
+                stage: 'compact',
+                sender: 'user',
+            }),
+        ).toBe('User <details>keep</details> ');
+
+        // Omitted sender during compact (bulk chunk) applies enabled compact rules
+        expect(
+            pipeline.run('Chunk <details>meta</details> [debug]', {
+                stage: 'compact',
+            }),
+        ).toBe('Chunk  ');
+
+        // Multi-stage rule also executes in ingest stage
+        expect(
+            pipeline.run('Ingest <details>keep</details> [debug]', {
+                stage: 'ingest',
+                sender: 'assistant',
+            }),
+        ).toBe('Ingest <details>keep</details> ');
+
+        // Preset normalization preserves compact stage & stages array
+        const preset = normalizePreset({
+            id: 'p_compact',
+            regexRules: [
+                {
+                    id: 'c1',
+                    name: 'Compact only',
+                    pattern: '/foo/g',
+                    replace: 'bar',
+                    stage: 'compact',
+                    stages: ['compact', 'display'],
+                    applyToAssistant: true,
+                },
+            ],
+        });
+        expect(preset.regexRules[0]?.stage).toBe('compact');
+        expect(preset.regexRules[0]?.stages).toEqual(['compact', 'display']);
     });
 });

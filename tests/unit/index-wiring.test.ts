@@ -170,6 +170,7 @@ import { TrajectoryStore, WatermarkCompactor } from '@/core/context';
 import { FetchLLMTransport, LLMTransportError } from '@/core/llm';
 import { TraceLogger } from '@/core/logger';
 import { WIClassifier } from '@/core/lore';
+import { RegexPipeline } from '@/core/regex';
 import { ChatDataStore, DataCompactor } from '@/core/store';
 import { createAbortError, createBuiltinToolRegistry } from '@/core/tools';
 import { BarrierCoordinator, PipelineOrchestrator } from '@/core/triggers';
@@ -614,5 +615,148 @@ describe('Entry Wiring: createLiveUiServices & emitOffMainlineGenerationError', 
         expect(services.stopTrace!(liveTrace!)).toBe(true);
         await expect(directRunPromise).rejects.toThrow();
         expect(traceLogger.getTrace(liveTrace!.runId)?.status).toBe('aborted');
+    });
+
+    it('surfaces canonical /chat/variables.json and /global/variables.json, supports legacy aliases, and passes compact regex into compaction', async () => {
+        const memBridge = new MemoryHostBridge({
+            chat: [
+                { id: 0, name: 'User', isUser: true, mes: 'hello', swipeId: 0 },
+                { id: 1, name: 'Assistant', isUser: false, mes: 'world', swipeId: 0, swipes: ['world'] },
+            ],
+        });
+        let currentSettings: Settings = createDefaultSettings();
+        const activePreset = currentSettings.presets[currentSettings.currentPresetId]!;
+        activePreset.regexRules = [
+            {
+                id: 'rx_compact_test',
+                name: 'Strip debug',
+                pattern: '/<dbg>[\\s\\S]*?<\\/dbg>/g',
+                replace: '',
+                stage: 'compact',
+                applyToUser: true,
+                applyToAssistant: true,
+                enabled: true,
+            },
+        ];
+
+        const store = new ChatDataStore(memBridge);
+        const vfs = new VirtualFileSystem({ bridge: memBridge, store });
+        const dataCompactor = new DataCompactor(memBridge);
+        const regexPipeline = new RegexPipeline(activePreset.regexRules);
+        const trajectoryStore = new TrajectoryStore();
+        const watermarkCompactor = new WatermarkCompactor({
+            vfs,
+            bridge: memBridge,
+            regex: regexPipeline,
+        });
+        const traceLogger = new TraceLogger();
+        const barrierCoordinator = new BarrierCoordinator({ traceLogger });
+        const orchestrator = new PipelineOrchestrator({
+            bridge: memBridge,
+            transport: new ScriptedLLMTransport(),
+            settings: () => currentSettings,
+            store,
+            vfs,
+            trajectoryStore,
+            traceLogger,
+            barrierCoordinator,
+        });
+
+        const compactSpy = vi.spyOn(watermarkCompactor, 'compact');
+        const coldCompactSpy = vi.spyOn(dataCompactor, 'compactColdLayers');
+
+        const services = createLiveUiServices({
+            bridge: memBridge as unknown as STHostBridge,
+            store,
+            dataCompactor,
+            vfs,
+            sideGen: {} as never,
+            traceLogger,
+            sandbox: new IframeJsSandbox(),
+            toolRegistry: createBuiltinToolRegistry(),
+            trajectoryStore,
+            watermarkCompactor,
+            regexPipeline,
+            transport: new FetchLLMTransport(),
+            barrierCoordinator,
+            orchestrator,
+            classifier: new WIClassifier(),
+            getSettings: () => currentSettings,
+            setSettings: (next) => {
+                currentSettings = next;
+                return next;
+            },
+            syncTools: async () => {},
+            getAppStore: () => undefined,
+            getInterceptorHandle: () => undefined,
+            isSuppressingSave: () => false,
+        });
+
+        const target = { messageId: 1, swipeId: 0 };
+        const initialList = await services.listFilesAndOverrides(target);
+        const varPaths = initialList
+            .filter((item) => item.category === 'variables')
+            .map((item) => item.path);
+        expect(varPaths).toEqual([
+            '/state/variables.json',
+            '/chat/variables.json',
+            '/global/variables.json',
+        ]);
+
+        // Save canonical /chat/variables.json & /global/variables.json (must NOT fall through to DATA_NAMESPACES.FILES)
+        const savedChat = await services.saveFileOrOverride({
+            namespace: 'variables',
+            path: '/chat/variables.json',
+            key: 'chat_variables.json',
+            content: JSON.stringify({ mood: 'tense' }),
+            target,
+        });
+        expect(savedChat.path).toBe('/chat/variables.json');
+        expect(memBridge.readChatVariables()).toEqual({ mood: 'tense' });
+        expect(store.get('files', 'chat/variables.json', { target })).toBeNull();
+
+        const savedGlobal = await services.saveFileOrOverride({
+            namespace: 'variables',
+            path: '/global/variables.json',
+            key: 'global_variables.json',
+            content: JSON.stringify({ globalFlag: true }),
+            target,
+        });
+        expect(savedGlobal.path).toBe('/global/variables.json');
+        expect(memBridge.readGlobalVariables()).toEqual({ globalFlag: true });
+
+        // Legacy alias save/delete still works seamlessly
+        await services.saveFileOrOverride({
+            namespace: 'variables',
+            path: '/state/chat_variables.json',
+            key: 'chat_variables.json',
+            content: JSON.stringify({ mood: 'calm' }),
+            target,
+        });
+        expect(memBridge.readChatVariables()).toEqual({ mood: 'calm' });
+
+        await services.deleteFileOrOverride({
+            namespace: 'variables',
+            path: '/chat/variables.json',
+            key: 'chat_variables.json',
+            target,
+        });
+        expect(memBridge.readChatVariables()).toEqual({});
+
+        // Compaction UI hooks forward regexPipeline
+        await services.compactAgentContext('main');
+        expect(compactSpy).toHaveBeenCalledWith(
+            trajectoryStore,
+            expect.objectContaining({ regex: regexPipeline }),
+        );
+
+        await services.previewColdCompaction(4);
+        await services.runColdCompaction(4);
+        expect(coldCompactSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ dryRun: true, regex: regexPipeline }),
+        );
+        expect(coldCompactSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ dryRun: false, regex: regexPipeline }),
+        );
     });
 });

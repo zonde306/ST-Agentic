@@ -453,7 +453,7 @@ const LIST_DIR_SCHEMA = z.object({
         .optional()
         .default('/')
         .describe(
-            'VFS directory path to list. "/" lists workspace root and mounts (/character, /persona, /lorebooks, /skills, /preset, /state, /global, /history, /side).',
+            'VFS directory path to list. "/" lists workspace root and mounts (/character, /persona, /lorebooks, /skills, /preset, /state, /chat, /global, /history, /side).',
         ),
 });
 
@@ -531,7 +531,7 @@ const READ_VARIABLES_SCHEMA = z.object({
         .optional()
         .default('message')
         .describe(
-            'Variable scope: "message" (default, /state/variables.json), "chat" (/state/chat_variables.json), or "global" (/state/global_variables.json).',
+            'Variable scope: "message" (default, /state/variables.json), "chat" (/chat/variables.json), or "global" (/global/variables.json).',
         ),
     include_schema: z.boolean().optional().default(false),
     default_value: z.unknown().optional(),
@@ -650,7 +650,12 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
         async execute(args, ctx) {
             throwIfAssistantAborted(ctx.signal);
             const dirPath = normalizeDirectoryInput(args.path);
-            const entries = await ctx.vfs.listDir(dirPath, { target: ctx.target, staged: false });
+            const editable = ctx.mode !== 'chat';
+            const entries = await ctx.vfs.listDir(dirPath, {
+                target: ctx.target,
+                staged: false,
+                editable,
+            });
             return finalizeReadToolResult({ ok: true, path: dirPath, entries });
         },
     };
@@ -663,7 +668,12 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
         readOnly: true,
         async execute(args, ctx) {
             throwIfAssistantAborted(ctx.signal);
-            const matched = await ctx.vfs.globFiles(args.pattern, { target: ctx.target, staged: false });
+            const editable = ctx.mode !== 'chat';
+            const matched = await ctx.vfs.globFiles(args.pattern, {
+                target: ctx.target,
+                staged: false,
+                editable,
+            });
             return finalizeReadToolResult({
                 ok: true,
                 pattern: args.pattern,
@@ -721,6 +731,7 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
             }
 
             const pathPrefix = normalizeDirectoryInput(args.path_prefix);
+            const editable = ctx.mode !== 'chat';
             const hits = await ctx.vfs.grepSearch(args.query, {
                 pathPrefix,
                 caseSensitive: args.case_sensitive,
@@ -730,6 +741,7 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
                 maxMatchesPerFile: args.max_matches_per_file,
                 target: ctx.target,
                 staged: false,
+                editable,
             });
             return finalizeReadToolResult({
                 ok: true,
@@ -751,11 +763,13 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
         async execute(args, ctx) {
             throwIfAssistantAborted(ctx.signal);
             const pathPrefix = normalizeDirectoryInput(args.path_prefix);
+            const editable = ctx.mode !== 'chat';
             const hits = await ctx.vfs.searchFiles(args.query, {
                 pathPrefix,
                 limit: args.limit,
                 target: ctx.target,
                 staged: false,
+                editable,
             });
             return finalizeReadToolResult({
                 ok: true,
@@ -814,11 +828,12 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
                 return formatted.truncated ? { ...res, truncated: true } : res;
             }
 
-            const raw = ctx.mode !== 'chat';
+            const editable = ctx.mode !== 'chat';
             const rawContent = await ctx.vfs.readFile(normalizedPath, {
                 target: ctx.target,
                 staged: false,
-                raw,
+                raw: editable,
+                editable,
             });
             const formatted = formatFileReadResult({
                 path: normalizedPath,
@@ -837,7 +852,7 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
     const readVariablesTool: AssistantToolDefinition<typeof READ_VARIABLES_SCHEMA> = {
         name: 'read_variables',
         description:
-            'Read variables from SillyTavern native storage (/state/variables.json for message branch, /state/chat_variables.json for chat, /state/global_variables.json for global). Read-only.',
+            'Read variables from SillyTavern native storage (/state/variables.json for message branch, /chat/variables.json for chat, /global/variables.json for global). Read-only.',
         parameters: READ_VARIABLES_SCHEMA,
         tier: 'chat',
         readOnly: true,

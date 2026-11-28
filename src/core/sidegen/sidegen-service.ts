@@ -61,6 +61,7 @@ import {
     type CanonicalToolCall,
     type CanonicalToolSchema,
     type CreateSideSessionOptions,
+    type MediaAttachment,
     type MessageTarget,
     type Settings,
     type SideClueDelivery,
@@ -87,6 +88,8 @@ import {
     type SideSessionRollbackOptions,
     type SideSessionRollbackResult,
     SideSessionStore,
+    extractMediaFromCanonicalContent,
+    extractTextFromCanonicalContent,
     toSideThreadId,
 } from './side-session-store';
 
@@ -127,6 +130,8 @@ interface SideGenRoundOutput {
     content: string;
     reasoningContent: string;
     toolCalls: CanonicalToolCall[];
+    mediaParts?: CanonicalContentPart[];
+    media?: MediaAttachment[];
     usage: TokenUsage;
     finishReason?: string;
 }
@@ -304,15 +309,47 @@ function contentToText(content: string | CanonicalContentPart[]): string {
             if (part.type === 'image_url') {
                 return `[image:${part.imageUrl}]`;
             }
+            if (part.type === 'image') {
+                return `[image:${part.filename ?? part.mimeType ?? 'image'}]`;
+            }
             if (part.type === 'input_audio') {
                 return `[audio:${part.filename ?? part.format}]`;
             }
-            if (part.type === 'video_url') {
+            if (part.type === 'audio') {
+                return `[audio:${part.filename ?? part.mimeType ?? 'audio'}]`;
+            }
+            if (part.type === 'video_url' || part.type === 'video') {
                 return `[video:${part.filename ?? part.mimeType ?? 'video'}]`;
             }
             return `[file:${part.filename ?? part.mimeType ?? 'attachment'}]`;
         })
         .join('\n');
+}
+
+function mediaAttachmentToCanonicalPart(item: MediaAttachment): CanonicalContentPart {
+    const isDataUrl = item.url.startsWith('data:');
+    let base64 = '';
+    if (isDataUrl) {
+        const commaIdx = item.url.indexOf(',');
+        base64 = commaIdx >= 0 ? item.url.slice(commaIdx + 1) : '';
+    }
+    if (item.type === 'image' || item.type === 'audio' || item.type === 'video') {
+        return {
+            type: item.type,
+            data: base64,
+            url: item.url,
+            ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+            ...(item.name ? { filename: item.name } : {}),
+            ...(item.thoughtSignature ? { thoughtSignature: item.thoughtSignature } : {}),
+        };
+    }
+    return {
+        type: 'file',
+        data: base64 || item.url,
+        ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+        ...(item.name ? { filename: item.name } : {}),
+        ...(item.thoughtSignature ? { thoughtSignature: item.thoughtSignature } : {}),
+    };
 }
 
 function deriveCompactSummary(text: string, maxChars: number = MAX_SUMMARY_SNIPPET_CHARS): string {
@@ -704,6 +741,7 @@ export class SideGenService implements ToolSideGenApi {
 
             return {
                 text: displayText,
+                ...(turnResult.media?.length ? { media: canonicalClone(turnResult.media) } : {}),
                 ...(bridgedPath ? { bridgedPath } : {}),
                 usage: {
                     inputTokens: turnResult.usage.inputTokens,
@@ -894,30 +932,49 @@ export class SideGenService implements ToolSideGenApi {
 
             const ingestedText = this.applyIngestRegex(turnResult.text, 'assistant');
             const displayText = this.applyDisplayRegex(turnResult.text, 'assistant');
+            const turnMedia = turnResult.media?.length ? canonicalClone(turnResult.media) : undefined;
+            const turnMediaParts =
+                turnResult.mediaParts?.length
+                    ? canonicalClone(turnResult.mediaParts)
+                    : turnMedia?.length
+                        ? turnMedia.map(mediaAttachmentToCanonicalPart)
+                        : undefined;
 
             // Persist clean unwrapped assistant message (zero `finish_turn` pseudo tool-calls/results).
+            const assistantContent: string | CanonicalContentPart[] = turnMediaParts?.length
+                ? [
+                      ...(ingestedText.length > 0
+                          ? [{ type: 'text' as const, text: ingestedText }]
+                          : []),
+                      ...turnMediaParts,
+                  ]
+                : ingestedText;
             const assistantMessage: CanonicalMessage = {
                 role: 'assistant',
-                content: ingestedText,
+                content: assistantContent,
                 ...(turnResult.reasoningContent
                     ? { reasoningContent: turnResult.reasoningContent }
                     : {}),
             };
 
+            const priorTranscript = this.sessionStore.getTranscript(session.id);
+
             // Append finalized turn to TrajectoryStore (immutable Layer 1 append).
             this.trajectoryStore.appendTurn([userMessage, assistantMessage], threadId, [
                 composedUser.userTransformState ?? { cached: true },
-                {
-                    cached: false,
-                    rawContent: ingestedText,
-                    meta: {
-                        source: 'chat_message',
-                        isChatMessage: false,
-                        messageId: startAnchor.messageId,
-                        swipeId: startAnchor.swipeId,
-                        isUser: false,
-                    },
-                },
+                turnMediaParts?.length
+                    ? { cached: true }
+                    : {
+                          cached: false,
+                          rawContent: ingestedText,
+                          meta: {
+                              source: 'chat_message',
+                              isChatMessage: false,
+                              messageId: startAnchor.messageId,
+                              swipeId: startAnchor.swipeId,
+                              isUser: false,
+                          },
+                      },
             ]);
 
             let estimatedTokens = estimateRequestTokens(
@@ -956,9 +1013,17 @@ export class SideGenService implements ToolSideGenApi {
                 updatedAt: Math.floor(this.nowFn()),
             };
 
+            const persistedTranscript = this.buildPersistedTranscript(
+                threadId,
+                session.systemPrompt,
+                priorTranscript,
+                turnMedia,
+            );
+
             this.sessionStore.saveSession(updatedConfig, {
                 recordCheckpoint: updatedConfig.scope === 'branch',
                 checkpointTarget: startAnchor,
+                transcript: persistedTranscript,
             });
 
             let bridgedPath: string | undefined;
@@ -987,6 +1052,7 @@ export class SideGenService implements ToolSideGenApi {
 
             return {
                 text: displayText,
+                ...(turnMedia?.length ? { media: canonicalClone(turnMedia) } : {}),
                 sessionId: updatedConfig.id,
                 ...(bridgedPath ? { bridgedPath } : {}),
                 usage: {
@@ -1010,27 +1076,7 @@ export class SideGenService implements ToolSideGenApi {
     }
 
     async getTranscript(sessionId: string): Promise<SideSessionTranscriptEntry[]> {
-        const session = this.sessionStore.getSession(sessionId);
-        if (!session) {
-            return [];
-        }
-
-        const threadId = toSideThreadId(session.id);
-        const frozen = this.trajectoryStore.getFrozenPrefix(threadId);
-        const layer0 = frozen?.messages ?? this.buildLayer0Messages(session.systemPrompt);
-        const layer1 = this.trajectoryStore.getMessages(threadId);
-        const all = [...layer0, ...layer1];
-
-        const transcript: SideSessionTranscriptEntry[] = [];
-        for (const msg of all) {
-            if (msg.role === 'system' || msg.role === 'user' || msg.role === 'assistant') {
-                transcript.push({
-                    role: msg.role,
-                    content: contentToText(msg.content),
-                });
-            }
-        }
-        return transcript;
+        return this.sessionStore.getTranscript(sessionId);
     }
 
     async compactSession(
@@ -1047,6 +1093,7 @@ export class SideGenService implements ToolSideGenApi {
         const { signal, cleanup } = this.createLinkedSignal(undefined);
 
         try {
+            const priorTranscript = this.sessionStore.getTranscript(session.id);
             const layer0 = await this.ensureFrozenLayer0(
                 threadId,
                 session.systemPrompt,
@@ -1066,9 +1113,15 @@ export class SideGenService implements ToolSideGenApi {
                     estimatedTokens: result.estimatedTokens,
                     updatedAt: Math.floor(this.nowFn()),
                 };
+                const persistedTranscript = this.buildPersistedTranscript(
+                    threadId,
+                    session.systemPrompt,
+                    priorTranscript,
+                );
                 this.sessionStore.saveSession(updated, {
                     recordCheckpoint: updated.scope === 'branch',
                     checkpointTarget: updated.anchor,
+                    transcript: persistedTranscript,
                 });
             }
 
@@ -1245,6 +1298,8 @@ export class SideGenService implements ToolSideGenApi {
     }): Promise<{
         text: string;
         reasoningContent?: string;
+        media?: MediaAttachment[];
+        mediaParts?: CanonicalContentPart[];
         usage: TokenUsage;
         request: LLMRequest;
     }> {
@@ -1340,9 +1395,13 @@ export class SideGenService implements ToolSideGenApi {
                     });
 
                     if (!isLengthFinishReason(roundOutput.finishReason)) {
+                        const hasRoundMedia = Boolean(
+                            roundOutput.media?.length || roundOutput.mediaParts?.length,
+                        );
                         if (
                             roundOutput.toolCalls.length === 0
                             && !roundOutput.content.trim()
+                            && !hasRoundMedia
                         ) {
                             throw new LLMTransportError(
                                 'SideGen 模型返回了空响应（EMPTY_RESPONSE）',
@@ -1565,6 +1624,8 @@ export class SideGenService implements ToolSideGenApi {
                     ...(roundOutput.reasoningContent
                         ? { reasoningContent: roundOutput.reasoningContent }
                         : {}),
+                    ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
+                    ...(roundOutput.mediaParts?.length ? { mediaParts: roundOutput.mediaParts } : {}),
                     usage: cumulativeUsage,
                     request: lastRequest,
                 };
@@ -1632,6 +1693,8 @@ export class SideGenService implements ToolSideGenApi {
                 return {
                     text: finalResponse,
                     ...(effectiveReasoning ? { reasoningContent: effectiveReasoning } : {}),
+                    ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
+                    ...(roundOutput.mediaParts?.length ? { mediaParts: roundOutput.mediaParts } : {}),
                     usage: cumulativeUsage,
                     request: lastRequest,
                 };
@@ -1644,6 +1707,8 @@ export class SideGenService implements ToolSideGenApi {
                     ...(roundOutput.reasoningContent
                         ? { reasoningContent: roundOutput.reasoningContent }
                         : {}),
+                    ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
+                    ...(roundOutput.mediaParts?.length ? { mediaParts: roundOutput.mediaParts } : {}),
                     usage: cumulativeUsage,
                     request: lastRequest,
                 };
@@ -1700,6 +1765,8 @@ export class SideGenService implements ToolSideGenApi {
                 content: resp.content ?? '',
                 reasoningContent: resp.reasoningContent ?? '',
                 toolCalls: resp.toolCalls ? canonicalClone(resp.toolCalls) : [],
+                ...(resp.mediaParts?.length ? { mediaParts: canonicalClone(resp.mediaParts) } : {}),
+                ...(resp.media?.length ? { media: canonicalClone(resp.media) } : {}),
                 usage: normalizeUsage(resp.usage),
                 finishReason: resp.finishReason,
             };
@@ -1708,6 +1775,8 @@ export class SideGenService implements ToolSideGenApi {
         let content = '';
         let reasoningContent = '';
         const toolMap = new Map<number, CanonicalToolCall>();
+        const mediaParts: CanonicalContentPart[] = [];
+        const media: MediaAttachment[] = [];
         let usage = normalizeUsage();
         let finishReason: string | undefined;
 
@@ -1717,6 +1786,13 @@ export class SideGenService implements ToolSideGenApi {
                 content += chunk.textDelta;
             } else if (chunk.type === 'reasoning_delta' && chunk.reasoningDelta) {
                 reasoningContent += chunk.reasoningDelta;
+            } else if (chunk.type === 'media_part') {
+                if (chunk.mediaPart) {
+                    mediaParts.push(canonicalClone(chunk.mediaPart));
+                }
+                if (chunk.media) {
+                    media.push(canonicalClone(chunk.media));
+                }
             } else if (chunk.type === 'tool_call_delta') {
                 const idx = chunk.toolCallIndex ?? 0;
                 const prev = toolMap.get(idx) ?? {
@@ -1766,9 +1842,80 @@ export class SideGenService implements ToolSideGenApi {
             content,
             reasoningContent,
             toolCalls,
+            ...(mediaParts.length > 0 ? { mediaParts } : {}),
+            ...(media.length > 0 ? { media } : {}),
             usage,
             finishReason,
         };
+    }
+
+    private buildPersistedTranscript(
+        threadId: string,
+        systemPrompt: string,
+        priorTranscript: readonly SideSessionTranscriptEntry[],
+        latestAssistantMedia?: readonly MediaAttachment[],
+    ): SideSessionTranscriptEntry[] | null {
+        const frozen = this.trajectoryStore.getFrozenPrefix(threadId);
+        const layer0 = frozen?.messages ?? this.buildLayer0Messages(systemPrompt);
+        const layer1 = this.trajectoryStore.getMessages(threadId);
+        const all = [...layer0, ...layer1];
+
+        const priorMetaByUrl = new Map<string, MediaAttachment>();
+        for (const priorEntry of priorTranscript) {
+            if (!priorEntry.media?.length) {
+                continue;
+            }
+            for (const item of priorEntry.media) {
+                if (item.url && !priorMetaByUrl.has(item.url)) {
+                    priorMetaByUrl.set(item.url, item);
+                }
+            }
+        }
+
+        const entries: SideSessionTranscriptEntry[] = [];
+        let hasAnyMedia = false;
+
+        for (const msg of all) {
+            if (msg.role !== 'system' && msg.role !== 'user' && msg.role !== 'assistant') {
+                continue;
+            }
+            const extracted = extractMediaFromCanonicalContent(msg.content).map((item) => {
+                const prior = priorMetaByUrl.get(item.url);
+                if (!prior) {
+                    return item;
+                }
+                return {
+                    ...item,
+                    ...(prior.name !== undefined && item.name === undefined ? { name: prior.name } : {}),
+                    ...(prior.caption !== undefined ? { caption: prior.caption } : {}),
+                    ...(prior.inline !== undefined ? { inline: prior.inline } : {}),
+                    ...(prior.extra !== undefined ? { extra: canonicalClone(prior.extra) } : {}),
+                };
+            });
+            if (extracted.length > 0) {
+                hasAnyMedia = true;
+            }
+            entries.push({
+                role: msg.role,
+                content: extractTextFromCanonicalContent(msg.content),
+                ...(extracted.length > 0 ? { media: extracted } : {}),
+            });
+        }
+
+        if (latestAssistantMedia && latestAssistantMedia.length > 0) {
+            for (let i = entries.length - 1; i >= 0; i -= 1) {
+                if (entries[i].role === 'assistant') {
+                    entries[i] = {
+                        ...entries[i],
+                        media: canonicalClone([...latestAssistantMedia]),
+                    };
+                    hasAnyMedia = true;
+                    break;
+                }
+            }
+        }
+
+        return hasAnyMedia ? entries : null;
     }
 
     private async resolvePresetPromptMessages(

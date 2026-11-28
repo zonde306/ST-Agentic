@@ -3,7 +3,14 @@ import type { DeletedChatMessageSnapshot, ToolEditOperation } from '@/core/bridg
 import { DEFAULT_MAIN_AGENT_ID } from '@/core/config';
 import { DATA_NAMESPACES, MESSAGE_OVERRIDE_KEY } from '@/core/store';
 import { VfsVarsAdapter } from '@/core/tools';
-import type { ChatEditSyncTrajectory, MessageTarget, VariableScope } from '@/core/types';
+import type {
+    ChatAuthorsNote,
+    ChatCharacterOverrides,
+    ChatEditSyncTrajectory,
+    LorebookReferences,
+    MessageTarget,
+    VariableScope,
+} from '@/core/types';
 import { canonicalClone, normalizeVfsPath } from '@/core/utils';
 import {
     applyTextEdits,
@@ -14,9 +21,21 @@ import {
     VfsNotFoundError,
 } from '@/core/vfs';
 import { computeDiffLines } from './approval';
-import { isVfsWritePathAllowed } from './policy';
+import {
+    describeSharedLorebookWarning,
+    isSharedLorebookReferences,
+    isVfsWritePathAllowed,
+} from './policy';
+import {
+    formatWorldInfoBookReadResult,
+    lintWorldInfoContent,
+    requireAuthorBridge,
+    toWorldInfoUpsertPayload,
+    WORLD_INFO_ENTRY_FIELDS_SHAPE,
+} from './tools-author';
 import {
     finalizeMutationToolResult,
+    finalizeReadToolResult,
     finalizeToolError,
     throwIfAssistantAborted,
     truncateSummary,
@@ -37,7 +56,7 @@ const PATCH_VARIABLES_SCHEMA = z.object({
         .optional()
         .default('message')
         .describe(
-            'Variable scope: "message" (default, /state/variables.json), "chat" (/state/chat_variables.json), or "global" (/state/global_variables.json).',
+            'Variable scope: "message" (default, /state/variables.json), "chat" (/chat/variables.json), or "global" (/global/variables.json).',
         ),
     json_merge: z.record(z.string(), z.unknown()).optional(),
     json_patch: z.array(JSON_PATCH_OP_SCHEMA).optional(),
@@ -47,7 +66,9 @@ const WRITE_FILE_SCHEMA = z.object({
     path: z
         .string()
         .min(1)
-        .describe('Writable VFS path strictly under /workspace/**, /state/**, /lorebooks/**, or /side/**.'),
+        .describe(
+            'Writable VFS path strictly under /workspace/**, /state/**, /chat/**, /lorebooks/**, or /side/**.',
+        ),
     content: z.string().describe('Full replacement content.'),
 });
 
@@ -55,7 +76,9 @@ const APPEND_FILE_SCHEMA = z.object({
     path: z
         .string()
         .min(1)
-        .describe('Writable VFS path strictly under /workspace/**, /state/**, /lorebooks/**, or /side/**.'),
+        .describe(
+            'Writable VFS path strictly under /workspace/**, /state/**, /chat/**, /lorebooks/**, or /side/**.',
+        ),
     content: z.string().describe('Content to append verbatim.'),
 });
 
@@ -73,7 +96,9 @@ const EDIT_FILE_SCHEMA = z.object({
     path: z
         .string()
         .min(1)
-        .describe('Writable VFS path strictly under /workspace/**, /state/**, /lorebooks/**, or /side/**.'),
+        .describe(
+            'Writable VFS path strictly under /workspace/**, /state/**, /chat/**, /lorebooks/**, or /side/**.',
+        ),
     search: z.string().min(1).optional().describe('Exact text snippet to replace (do NOT include "N| " line-number prefixes).'),
     replace: z.string().optional().describe('Replacement text.'),
     oldText: z.string().min(1).optional().describe('Alias for search.'),
@@ -202,6 +227,252 @@ const MESSAGE_OVERRIDE_DISPLAY_SCHEMA = z.object({
     content: z.string().describe('Display-only override content (does not alter LLM context).'),
 });
 
+const EMPTY_ADJUST_SCHEMA = z.object({});
+
+const CHAT_UPDATE_AUTHORS_NOTE_SCHEMA = z.object({
+    prompt: z
+        .string()
+        .optional()
+        .describe("Chat-level Author's Note prompt text (pass \"\" to clear)."),
+    interval: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('Insertion interval (0 = disabled, 1 = every turn, N = every N turns).'),
+    depth: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('In-chat injection depth (used when position=1).'),
+    position: z
+        .number()
+        .int()
+        .min(0)
+        .max(2)
+        .optional()
+        .describe('0 = after scenario (IN_PROMPT), 1 = in-chat @ depth (IN_CHAT), 2 = before scenario (BEFORE_PROMPT).'),
+    role: z
+        .number()
+        .int()
+        .min(0)
+        .max(2)
+        .optional()
+        .describe('0 = system, 1 = user, 2 = assistant.'),
+});
+
+const CHAT_UPDATE_CHARACTER_OVERRIDES_SCHEMA = z.object({
+    system_prompt: z
+        .string()
+        .optional()
+        .describe('Chat-level system_prompt override (pass "" to clear override and fall back to card default).'),
+    scenario: z
+        .string()
+        .optional()
+        .describe('Chat-level scenario override (pass "" to clear override and fall back to card default).'),
+    mes_example: z
+        .string()
+        .optional()
+        .describe('Chat-level example dialogue (mes_example) override (pass "" to clear override).'),
+});
+
+const WI_BIND_CHAT_BOOK_SCHEMA = z.object({
+    bookName: z
+        .string()
+        .optional()
+        .describe(
+            'Explicit World Info book name to bind as the current chat lorebook (required unless unbind is true).',
+        ),
+    createIfMissing: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+            'When true and bookName does not exist yet, create a new empty World Info book before binding. Defaults to false.',
+        ),
+    unbind: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe('Set true to unbind the current chat World Info book (clears chat_metadata.world_info).'),
+});
+
+const WI_READ_CHAT_BOOK_SCHEMA = z.object({
+    uid: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('Optional entry UID to read in full with 1-based line numbers and pagination.'),
+    query: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Optional text/regex search query across entries in the currently bound chat lorebook.'),
+    regex: z.boolean().optional().default(false).describe('Treat query as RegExp.'),
+    case_sensitive: z.boolean().optional().default(false),
+    context_lines: z.number().int().min(0).max(10).optional().default(2),
+    max_matches: z.number().int().min(1).max(100).optional().default(30),
+    summaryOnly: z
+        .boolean()
+        .optional()
+        .describe('When true, return only entry metadata catalog; auto-enabled above 24 KB if uid/query are omitted.'),
+    stripBase64: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe('Fold oversized inline Base64 blobs when reading/searching entry content.'),
+    start_line: z.number().int().min(1).optional(),
+    end_line: z.number().int().min(1).optional(),
+    line_numbers: z.boolean().optional().default(true),
+    char_offset: z.number().int().min(0).optional(),
+    char_limit: z.number().int().min(200).max(20000).optional(),
+});
+
+const WI_UPSERT_CHAT_ENTRY_SCHEMA = z.object({
+    ...WORLD_INFO_ENTRY_FIELDS_SHAPE,
+});
+
+const WI_DELETE_CHAT_ENTRY_SCHEMA = z.object({
+    uid: z
+        .number()
+        .int()
+        .min(0)
+        .describe('UID of the entry to delete from the currently bound chat World Info book.'),
+});
+
+function readAuthorsNoteWithFallback(ctx: AssistantToolContext): ChatAuthorsNote {
+    if (ctx.bridge.readAuthorsNote) {
+        return canonicalClone(ctx.bridge.readAuthorsNote());
+    }
+    const meta = ctx.bridge.getMetadata();
+    return {
+        prompt: typeof meta.note_prompt === 'string' ? meta.note_prompt : '',
+        interval:
+            typeof meta.note_interval === 'number' && Number.isFinite(meta.note_interval)
+                ? Math.floor(meta.note_interval)
+                : 1,
+        depth:
+            typeof meta.note_depth === 'number' && Number.isFinite(meta.note_depth)
+                ? Math.floor(meta.note_depth)
+                : 4,
+        position:
+            typeof meta.note_position === 'number' && Number.isFinite(meta.note_position)
+                ? Math.floor(meta.note_position)
+                : 1,
+        role:
+            typeof meta.note_role === 'number' && Number.isFinite(meta.note_role)
+                ? Math.floor(meta.note_role)
+                : 0,
+    };
+}
+
+async function writeAuthorsNoteWithFallback(
+    ctx: AssistantToolContext,
+    note: Partial<ChatAuthorsNote>,
+): Promise<ChatAuthorsNote> {
+    if (ctx.bridge.writeAuthorsNote) {
+        await ctx.bridge.writeAuthorsNote(note);
+        return readAuthorsNoteWithFallback(ctx);
+    }
+    const meta = ctx.bridge.getMetadata();
+    if (note.prompt !== undefined) meta.note_prompt = note.prompt;
+    if (note.interval !== undefined) meta.note_interval = note.interval;
+    if (note.depth !== undefined) meta.note_depth = note.depth;
+    if (note.position !== undefined) meta.note_position = note.position;
+    if (note.role !== undefined) meta.note_role = note.role;
+    ctx.bridge.saveChatDebounced();
+    return readAuthorsNoteWithFallback(ctx);
+}
+
+function readChatCharacterOverridesWithFallback(
+    ctx: AssistantToolContext,
+): ChatCharacterOverrides {
+    if (ctx.bridge.readChatCharacterOverrides) {
+        return canonicalClone(ctx.bridge.readChatCharacterOverrides());
+    }
+    const meta = ctx.bridge.getMetadata();
+    const out: ChatCharacterOverrides = {};
+    if (typeof meta.system_prompt === 'string' && meta.system_prompt.length > 0) {
+        out.system_prompt = meta.system_prompt;
+    }
+    if (typeof meta.scenario === 'string' && meta.scenario.length > 0) {
+        out.scenario = meta.scenario;
+    }
+    if (typeof meta.mes_example === 'string' && meta.mes_example.length > 0) {
+        out.mes_example = meta.mes_example;
+    }
+    return out;
+}
+
+async function writeChatCharacterOverridesWithFallback(
+    ctx: AssistantToolContext,
+    overrides: Partial<ChatCharacterOverrides>,
+): Promise<ChatCharacterOverrides> {
+    if (ctx.bridge.writeChatCharacterOverrides) {
+        await ctx.bridge.writeChatCharacterOverrides(overrides);
+        return readChatCharacterOverridesWithFallback(ctx);
+    }
+    const meta = ctx.bridge.getMetadata();
+    for (const key of ['system_prompt', 'scenario', 'mes_example'] as const) {
+        if (overrides[key] === undefined) {
+            continue;
+        }
+        if (overrides[key] === '') {
+            delete meta[key];
+        } else {
+            meta[key] = overrides[key];
+        }
+    }
+    ctx.bridge.saveChatDebounced();
+    return readChatCharacterOverridesWithFallback(ctx);
+}
+
+export async function resolveBoundChatWorldName(
+    ctx: Pick<AssistantToolContext, 'bridge'>,
+): Promise<string | null> {
+    if (ctx.bridge.author?.getChatWorldName) {
+        const name = await ctx.bridge.author.getChatWorldName();
+        const trimmed = typeof name === 'string' ? name.trim() : '';
+        if (trimmed) {
+            return trimmed;
+        }
+    }
+    if (ctx.bridge.getChatWorldName) {
+        const name = ctx.bridge.getChatWorldName();
+        const trimmed = typeof name === 'string' ? name.trim() : '';
+        if (trimmed) {
+            return trimmed;
+        }
+    }
+    const meta = ctx.bridge.getMetadata();
+    const rawMetaWorld = typeof meta.world_info === 'string' ? meta.world_info.trim() : '';
+    return rawMetaWorld || null;
+}
+
+async function readLorebookReferencesSafe(
+    ctx: Pick<AssistantToolContext, 'bridge'>,
+    bookName: string,
+): Promise<LorebookReferences | null> {
+    if (!ctx.bridge.author?.getLorebookReferences) {
+        return null;
+    }
+    try {
+        return await ctx.bridge.author.getLorebookReferences(bookName);
+    } catch {
+        return null;
+    }
+}
+
+function buildUnboundChatLorebookError(signal?: AbortSignal) {
+    return finalizeToolError(
+        '当前聊天尚未绑定聊天世界书（chat_metadata.world_info 为空）。请先调用 wi_bind_chat_book({ bookName, createIfMissing? }) 明确指定并绑定一本聊天世界书（该操作需用户手动确认），再读写聊天世界书条目。',
+        signal,
+        { code: 'CHAT_LOREBOOK_UNBOUND' },
+    );
+}
+
 interface VfsPreWriteSnapshot {
     path: string;
     existed: boolean;
@@ -279,7 +550,7 @@ function recordVfsUndo(
 function assertAllowedAdjustPath(rawPath: string): string {
     if (!isVfsWritePathAllowed(rawPath)) {
         throw new Error(
-            `VFS write path "${rawPath}" is outside allowed scopes (/workspace/**, /state/**, /lorebooks/**, /side/**).`,
+            `VFS write path "${rawPath}" is outside allowed scopes (/workspace/**, /state/**, /chat/**, /lorebooks/**, /side/**).`,
         );
     }
     return normalizeVfsPath(rawPath);
@@ -304,14 +575,14 @@ function resolveDeleteMessageIds(args: {
 }
 
 /**
- * Create the 9 `adjust` current-chat mutation tools (`ADJUST_WRITE_TOOLS`).
+ * Create the 17 `adjust` current-chat scope tools (`ADJUST_WRITE_TOOLS`).
  * Every write enforces scope allowlists and captures a pre-write `UndoRecord`.
  */
 export function createAdjustTools(): AssistantToolDefinition[] {
     const patchVariablesTool: AssistantToolDefinition<typeof PATCH_VARIABLES_SCHEMA> = {
         name: 'patch_variables',
         description:
-            'Apply an RFC 7396 JSON Merge Patch (`json_merge`) and/or RFC 6902 JSON Patch (`json_patch`) to SillyTavern native variables (/state/variables.json for message branch, /state/chat_variables.json for chat, /state/global_variables.json for global).',
+            'Apply an RFC 7396 JSON Merge Patch (`json_merge`) and/or RFC 6902 JSON Patch (`json_patch`) to SillyTavern native variables (/state/variables.json for message branch, /chat/variables.json for chat, /global/variables.json for global).',
         parameters: PATCH_VARIABLES_SCHEMA,
         tier: 'adjust',
         readOnly: false,
@@ -399,7 +670,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
     const writeFileTool: AssistantToolDefinition<typeof WRITE_FILE_SCHEMA> = {
         name: 'write_file',
         description:
-            'Create or overwrite a VFS file under /workspace/** (/workspace/AGENTS.md asks mandatory user confirmation; /workspace/docs/** and /workspace/shared/** apply directly), /state/**, /lorebooks/** (preserves escapeAt), or /side/**. Captures pre-write UndoRecord.',
+            'Create or overwrite a VFS file under /workspace/** (/workspace/AGENTS.md asks mandatory user confirmation; /workspace/docs/** and /workspace/shared/** apply directly), /state/**, /chat/** (/chat/variables.json, /chat/authors_note.md, /chat/character/*.md), /lorebooks/** (preserves escapeAt), or /side/**. Captures pre-write UndoRecord.',
         parameters: WRITE_FILE_SCHEMA,
         tier: 'adjust',
         readOnly: false,
@@ -481,7 +752,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
     const appendFileTool: AssistantToolDefinition<typeof APPEND_FILE_SCHEMA> = {
         name: 'append_file',
         description:
-            'Append content verbatim to a VFS file under /workspace/** (/workspace/AGENTS.md requires confirmation; /workspace/docs/** and /workspace/shared/** apply directly), /state/**, /lorebooks/**, or /side/**. Captures pre-write UndoRecord.',
+            'Append content verbatim to a VFS file under /workspace/** (/workspace/AGENTS.md requires confirmation; /workspace/docs/** and /workspace/shared/** apply directly), /state/**, /chat/**, /lorebooks/**, or /side/**. Captures pre-write UndoRecord.',
         parameters: APPEND_FILE_SCHEMA,
         tier: 'adjust',
         readOnly: false,
@@ -538,7 +809,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
     const editFileTool: AssistantToolDefinition<typeof EDIT_FILE_SCHEMA> = {
         name: 'edit_file',
         description:
-            'Safely replace exact match(es) in a VFS file under /workspace/**, /state/**, /lorebooks/**, or /side/**. Rejects ambiguous multi-matches unless scoped via start_line/end_line or replace_all: true, and supports atomic batch edits[]. Do NOT copy "N| " line-number prefixes. Captures pre-write UndoRecord.',
+            'Safely replace exact match(es) in a VFS file under /workspace/**, /state/**, /chat/**, /lorebooks/**, or /side/**. Rejects ambiguous multi-matches unless scoped via start_line/end_line or replace_all: true, and supports atomic batch edits[]. Do NOT copy "N| " line-number prefixes. Captures pre-write UndoRecord.',
         parameters: EDIT_FILE_SCHEMA,
         tier: 'adjust',
         readOnly: false,
@@ -1171,6 +1442,591 @@ export function createAdjustTools(): AssistantToolDefinition[] {
         },
     };
 
+    const chatReadAuthorsNoteTool: AssistantToolDefinition<typeof EMPTY_ADJUST_SCHEMA> = {
+        name: 'chat_read_authors_note',
+        description:
+            "Read the current chat-level SillyTavern Author's Note (prompt, interval, depth, position, role; also mirrored at /chat/authors_note.md). Read-only.",
+        parameters: EMPTY_ADJUST_SCHEMA,
+        tier: 'adjust',
+        readOnly: true,
+        async execute(_args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const authorsNote = readAuthorsNoteWithFallback(ctx);
+            return finalizeReadToolResult(
+                {
+                    ok: true,
+                    path: '/chat/authors_note.md',
+                    authorsNote,
+                },
+                { fileRefs: ['/chat/authors_note.md'] },
+            );
+        },
+    };
+
+    const chatUpdateAuthorsNoteTool: AssistantToolDefinition<typeof CHAT_UPDATE_AUTHORS_NOTE_SCHEMA> = {
+        name: 'chat_update_authors_note',
+        description:
+            "Update the current chat-level SillyTavern Author's Note (prompt, interval, depth, position, role; also mirrored at /chat/authors_note.md). Captures pre-write UndoRecord.",
+        parameters: CHAT_UPDATE_AUTHORS_NOTE_SCHEMA,
+        tier: 'adjust',
+        readOnly: false,
+        async preview(args, ctx) {
+            const before = readAuthorsNoteWithFallback(ctx);
+            const after: ChatAuthorsNote = {
+                prompt: args.prompt !== undefined ? args.prompt : before.prompt,
+                interval: args.interval !== undefined ? args.interval : before.interval,
+                depth: args.depth !== undefined ? args.depth : before.depth,
+                position: args.position !== undefined ? args.position : before.position,
+                role: args.role !== undefined ? args.role : before.role,
+            };
+            const beforeText = JSON.stringify(before, null, 2);
+            const afterText = JSON.stringify(after, null, 2);
+            return {
+                title: '更新当前聊天作者注释',
+                summary: `更新本局聊天作者注释（/chat/authors_note.md）。`,
+                targetLabel: 'Chat: /chat/authors_note.md',
+                beforeText,
+                afterText,
+                rawContent: afterText,
+                diffLines: computeDiffLines(beforeText, afterText),
+            };
+        },
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const patch: Partial<ChatAuthorsNote> = {
+                ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
+                ...(args.interval !== undefined ? { interval: args.interval } : {}),
+                ...(args.depth !== undefined ? { depth: args.depth } : {}),
+                ...(args.position !== undefined ? { position: args.position } : {}),
+                ...(args.role !== undefined ? { role: args.role } : {}),
+            };
+            if (Object.keys(patch).length === 0) {
+                return finalizeToolError(
+                    'chat_update_authors_note requires at least one of "prompt", "interval", "depth", "position", or "role".',
+                    ctx.signal,
+                );
+            }
+
+            const before = readAuthorsNoteWithFallback(ctx);
+            const after = await writeAuthorsNoteWithFallback(ctx, patch);
+
+            const undoId =
+                ctx.captureUndo === false
+                    ? undefined
+                    : ctx.undoStore.push({
+                          sessionId: ctx.sessionId,
+                          toolCallId: ctx.toolCallId,
+                          toolName: 'chat_update_authors_note',
+                          kind: 'chat_message',
+                          label: '更新聊天作者注释',
+                          scope: 'chat:authors_note',
+                          beforeSummary: truncateSummary(JSON.stringify(before)),
+                          afterSummary: truncateSummary(JSON.stringify(after)),
+                          snapshot: {
+                              action: 'chat_authors_note',
+                              previousNote: canonicalClone(before),
+                              nextNote: canonicalClone(after),
+                          },
+                          target: ctx.target,
+                      }).id;
+
+            return finalizeMutationToolResult(
+                {
+                    path: '/chat/authors_note.md',
+                    authorsNote: after,
+                },
+                { undoId, fileRefs: ['/chat/authors_note.md'] },
+            );
+        },
+    };
+
+    const chatReadCharacterOverridesTool: AssistantToolDefinition<typeof EMPTY_ADJUST_SCHEMA> = {
+        name: 'chat_read_character_overrides',
+        description:
+            'Read current chat-level character overrides (system_prompt, scenario, mes_example; mirrored under /chat/character/*.md). Read-only.',
+        parameters: EMPTY_ADJUST_SCHEMA,
+        tier: 'adjust',
+        readOnly: true,
+        async execute(_args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const overrides = readChatCharacterOverridesWithFallback(ctx);
+            return finalizeReadToolResult(
+                {
+                    ok: true,
+                    overrides,
+                    paths: [
+                        '/chat/character/system_prompt.md',
+                        '/chat/character/scenario.md',
+                        '/chat/character/example_dialogue.md',
+                    ],
+                },
+                {
+                    fileRefs: [
+                        '/chat/character/system_prompt.md',
+                        '/chat/character/scenario.md',
+                        '/chat/character/example_dialogue.md',
+                    ],
+                },
+            );
+        },
+    };
+
+    const chatUpdateCharacterOverridesTool: AssistantToolDefinition<
+        typeof CHAT_UPDATE_CHARACTER_OVERRIDES_SCHEMA
+    > = {
+        name: 'chat_update_character_overrides',
+        description:
+            'Update chat-level temporary character overrides (system_prompt, scenario, mes_example; mirrored under /chat/character/*.md). Pass "" to clear an override back to the permanent character card default. Captures pre-write UndoRecord.',
+        parameters: CHAT_UPDATE_CHARACTER_OVERRIDES_SCHEMA,
+        tier: 'adjust',
+        readOnly: false,
+        async preview(args, ctx) {
+            const before = readChatCharacterOverridesWithFallback(ctx);
+            const after: ChatCharacterOverrides = { ...before };
+            for (const key of ['system_prompt', 'scenario', 'mes_example'] as const) {
+                if (args[key] !== undefined) {
+                    if (args[key] === '') {
+                        delete after[key];
+                    } else {
+                        after[key] = args[key];
+                    }
+                }
+            }
+            const beforeText = JSON.stringify(before, null, 2);
+            const afterText = JSON.stringify(after, null, 2);
+            const touched = (['system_prompt', 'scenario', 'mes_example'] as const).filter(
+                (k) => args[k] !== undefined,
+            );
+            return {
+                title: '更新聊天角色临时覆盖',
+                summary: `更新本局角色临时覆盖字段：${touched.join(', ') || '（无）'}。`,
+                targetLabel: 'Chat: /chat/character/*',
+                beforeText,
+                afterText,
+                rawContent: afterText,
+                diffLines: computeDiffLines(beforeText, afterText),
+            };
+        },
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const patch: Partial<ChatCharacterOverrides> = {
+                ...(args.system_prompt !== undefined ? { system_prompt: args.system_prompt } : {}),
+                ...(args.scenario !== undefined ? { scenario: args.scenario } : {}),
+                ...(args.mes_example !== undefined ? { mes_example: args.mes_example } : {}),
+            };
+            const touchedKeys = Object.keys(patch) as Array<keyof ChatCharacterOverrides>;
+            if (touchedKeys.length === 0) {
+                return finalizeToolError(
+                    'chat_update_character_overrides requires at least one of "system_prompt", "scenario", or "mes_example".',
+                    ctx.signal,
+                );
+            }
+
+            const before = readChatCharacterOverridesWithFallback(ctx);
+            const previousRestore: Partial<ChatCharacterOverrides> = {};
+            for (const key of touchedKeys) {
+                previousRestore[key] = before[key] ?? '';
+            }
+
+            const after = await writeChatCharacterOverridesWithFallback(ctx, patch);
+            const fileRefs: string[] = [];
+            if (args.system_prompt !== undefined) fileRefs.push('/chat/character/system_prompt.md');
+            if (args.scenario !== undefined) fileRefs.push('/chat/character/scenario.md');
+            if (args.mes_example !== undefined) fileRefs.push('/chat/character/example_dialogue.md');
+
+            const undoId =
+                ctx.captureUndo === false
+                    ? undefined
+                    : ctx.undoStore.push({
+                          sessionId: ctx.sessionId,
+                          toolCallId: ctx.toolCallId,
+                          toolName: 'chat_update_character_overrides',
+                          kind: 'chat_message',
+                          label: `更新聊天角色覆盖 (${touchedKeys.join(', ')})`,
+                          scope: 'chat:character_overrides',
+                          beforeSummary: truncateSummary(JSON.stringify(before)),
+                          afterSummary: truncateSummary(JSON.stringify(after)),
+                          snapshot: {
+                              action: 'chat_char_override',
+                              previousOverrides: previousRestore,
+                              patchedKeys: touchedKeys,
+                          },
+                          target: ctx.target,
+                      }).id;
+
+            return finalizeMutationToolResult(
+                {
+                    patchedKeys: touchedKeys,
+                    overrides: after,
+                },
+                { undoId, fileRefs },
+            );
+        },
+    };
+
+    const wiBindChatBookTool: AssistantToolDefinition<typeof WI_BIND_CHAT_BOOK_SCHEMA> = {
+        name: 'wi_bind_chat_book',
+        description:
+            'Explicitly bind or unbind the current chat World Info lorebook (chat_metadata.world_info). ALWAYS requires manual user confirmation (mandatoryConfirm). Never auto-creates unless createIfMissing: true is explicitly requested and approved. Captures pre-write UndoRecord.',
+        parameters: WI_BIND_CHAT_BOOK_SCHEMA,
+        tier: 'adjust',
+        readOnly: false,
+        async preview(args, ctx) {
+            const previousBook = await resolveBoundChatWorldName(ctx);
+            const targetName = args.unbind ? null : args.bookName?.trim() || null;
+            const beforeText = `chatWorld: ${previousBook ?? '(none)'}`;
+            const afterText = `chatWorld: ${targetName ?? '(none)'}`;
+            const createNote =
+                !args.unbind && targetName && args.createIfMissing
+                    ? '（若该世界书不存在则同时新建空世界书）'
+                    : '';
+            const summary = args.unbind
+                ? `解绑当前聊天世界书（原绑定：${previousBook ?? '无'}）。`
+                : targetName
+                  ? `将当前聊天世界书绑定为「${targetName}」${createNote}（原绑定：${previousBook ?? '无'}）。`
+                  : '缺少明确的 bookName（或设置 unbind: true）。';
+            return {
+                title: args.unbind
+                    ? '解绑聊天世界书'
+                    : `绑定聊天世界书「${targetName ?? '未指定'}」`,
+                summary,
+                targetLabel: args.unbind
+                    ? 'Chat WI: unbind'
+                    : `Chat WI: ${targetName ?? '(missing)'}`,
+                beforeText,
+                afterText,
+                rawContent: afterText,
+                diffLines: computeDiffLines(beforeText, afterText),
+                ...(!args.unbind && !targetName
+                    ? { warnings: ['必须提供明确的 bookName，或设置 unbind: true。'] }
+                    : {}),
+            };
+        },
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const targetName = args.unbind ? null : args.bookName?.trim() || null;
+            if (!args.unbind && !targetName) {
+                return finalizeToolError(
+                    'wi_bind_chat_book requires an explicit non-empty "bookName", or pass { unbind: true } to unbind.',
+                    ctx.signal,
+                );
+            }
+
+            let previousBookName: string | null;
+            let boundBookName: string | null;
+            let created = false;
+
+            if (ctx.bridge.author?.bindChatLorebook) {
+                const res = await ctx.bridge.author.bindChatLorebook({
+                    bookName: targetName,
+                    createIfMissing: args.unbind ? false : Boolean(args.createIfMissing),
+                });
+                previousBookName = res.previousBookName;
+                boundBookName = res.bookName;
+                created = res.created;
+            } else if (ctx.bridge.setChatWorldName) {
+                previousBookName = await resolveBoundChatWorldName(ctx);
+                if (targetName && args.createIfMissing) {
+                    const existingBook = await ctx.bridge.author?.readWorldInfoBook(targetName);
+                    if (!existingBook && ctx.bridge.admin?.createWorldBook) {
+                        await ctx.bridge.admin.createWorldBook(targetName);
+                        created = true;
+                    }
+                }
+                await ctx.bridge.setChatWorldName(targetName);
+                boundBookName = targetName;
+            } else {
+                return finalizeToolError(
+                    'HostAuthorBridge.bindChatLorebook / HostBridge.setChatWorldName is not available in this environment.',
+                    ctx.signal,
+                );
+            }
+
+            const undoId =
+                ctx.captureUndo === false
+                    ? undefined
+                    : ctx.undoStore.push({
+                          sessionId: ctx.sessionId,
+                          toolCallId: ctx.toolCallId,
+                          toolName: 'wi_bind_chat_book',
+                          kind: 'worldinfo',
+                          label: boundBookName
+                              ? `绑定聊天世界书「${boundBookName}」`
+                              : '解绑聊天世界书',
+                          scope: boundBookName ? `wi:chat:${boundBookName}` : 'wi:chat:unbind',
+                          beforeSummary: previousBookName ?? '（未绑定）',
+                          afterSummary: boundBookName ?? '（未绑定）',
+                          snapshot: {
+                              action: 'wi_bind_chat_book',
+                              previousBookName,
+                              bookName: boundBookName,
+                              created,
+                          },
+                          target: ctx.target,
+                      }).id;
+
+            return finalizeMutationToolResult(
+                {
+                    previousBookName,
+                    bookName: boundBookName,
+                    created,
+                },
+                { undoId },
+            );
+        },
+    };
+
+    const wiReadChatBookTool: AssistantToolDefinition<typeof WI_READ_CHAT_BOOK_SCHEMA> = {
+        name: 'wi_read_chat_book',
+        description:
+            'Read or search raw entries from the currently bound chat World Info book (chat_metadata.world_info). Fails with a structured error if no chat lorebook is bound (call wi_bind_chat_book first). Read-only.',
+        parameters: WI_READ_CHAT_BOOK_SCHEMA,
+        tier: 'adjust',
+        readOnly: true,
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const chatBook = await resolveBoundChatWorldName(ctx);
+            if (!chatBook) {
+                return buildUnboundChatLorebookError(ctx.signal);
+            }
+
+            let snapshot = ctx.bridge.author
+                ? await ctx.bridge.author.readWorldInfoBook(chatBook)
+                : null;
+            if (!snapshot) {
+                const enabled = await ctx.bridge.listEnabledLorebooks();
+                const fallbackEntries = enabled.get(chatBook);
+                if (fallbackEntries) {
+                    snapshot = { name: chatBook, entries: fallbackEntries };
+                }
+            }
+            if (!snapshot) {
+                return finalizeToolError(
+                    `Bound chat World Info book "${chatBook}" was not found.`,
+                    ctx.signal,
+                );
+            }
+
+            const references = await readLorebookReferencesSafe(ctx, chatBook);
+            return formatWorldInfoBookReadResult(snapshot, args, {
+                toolName: 'wi_read_chat_book',
+                signal: ctx.signal,
+                includeBookArgInHint: false,
+                references,
+            });
+        },
+    };
+
+    const wiUpsertChatEntryTool: AssistantToolDefinition<typeof WI_UPSERT_CHAT_ENTRY_SCHEMA> = {
+        name: 'wi_upsert_chat_entry',
+        description:
+            'Create or update an entry in the currently bound chat World Info book (chat_metadata.world_info). Fails if no chat lorebook is bound (call wi_bind_chat_book first; never silently auto-creates a book). If the bound chat lorebook is also shared with a character card or global lorebook, requires explicit user confirmation. Captures pre-write UndoRecord.',
+        parameters: WI_UPSERT_CHAT_ENTRY_SCHEMA,
+        tier: 'adjust',
+        readOnly: false,
+        async preview(args, ctx) {
+            const chatBook = await resolveBoundChatWorldName(ctx);
+            if (!chatBook) {
+                return {
+                    title: '写入聊天世界书条目（未绑定）',
+                    summary: '当前聊天尚未绑定世界书，请先调用 wi_bind_chat_book 绑定。',
+                    targetLabel: 'Chat WI: (unbound)',
+                    beforeText: '',
+                    afterText: args.content,
+                    rawContent: args.content,
+                    diffLines: computeDiffLines('', args.content),
+                    warnings: ['当前聊天尚未绑定世界书，需先调用 wi_bind_chat_book。'],
+                };
+            }
+            const author = requireAuthorBridge(ctx);
+            const book = await author.readWorldInfoBook(chatBook);
+            const existing =
+                args.uid !== undefined
+                    ? book?.entries.find((e) => e.uid === args.uid)
+                    : undefined;
+            const beforeText = existing?.content ?? '';
+            const warnings = lintWorldInfoContent(args.content);
+            const refs = await readLorebookReferencesSafe(ctx, chatBook);
+            const sharedWarning =
+                refs && isSharedLorebookReferences(refs)
+                    ? describeSharedLorebookWarning(chatBook, refs)
+                    : undefined;
+            if (sharedWarning) {
+                warnings.unshift(sharedWarning);
+            }
+            const uidLabel = args.uid !== undefined ? `#${args.uid}` : 'new entry';
+            const baseSummary = `写入聊天世界书「${chatBook}」条目 ${uidLabel}。`;
+            return {
+                title: `${existing ? '更新' : '新增'}聊天世界书「${chatBook}」${uidLabel}${args.comment ? ` (${args.comment})` : ''}`,
+                summary: sharedWarning ? `${sharedWarning}\n${baseSummary}` : baseSummary,
+                targetLabel: `Chat WI: ${chatBook} / ${uidLabel}`,
+                beforeText,
+                afterText: args.content,
+                rawContent: args.content,
+                diffLines: computeDiffLines(beforeText, args.content),
+                ...(warnings.length > 0 ? { warnings } : {}),
+            };
+        },
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const chatBook = await resolveBoundChatWorldName(ctx);
+            if (!chatBook) {
+                return buildUnboundChatLorebookError(ctx.signal);
+            }
+
+            const author = requireAuthorBridge(ctx);
+            const book = await author.readWorldInfoBook(chatBook);
+            if (!book) {
+                return finalizeToolError(
+                    `Bound chat World Info book "${chatBook}" was not found. Call wi_bind_chat_book to bind an existing book or create it explicitly.`,
+                    ctx.signal,
+                );
+            }
+            const existing =
+                args.uid !== undefined
+                    ? book.entries.find((e) => e.uid === args.uid)
+                    : undefined;
+
+            const warnings = lintWorldInfoContent(args.content);
+            const payload = toWorldInfoUpsertPayload(args, existing);
+            const saved = await author.upsertWorldInfoEntry(chatBook, payload, {
+                rawDirect: true,
+                undoMeta: {
+                    sessionId: ctx.sessionId,
+                    toolCallId: ctx.toolCallId,
+                    reason: 'assistant:wi_upsert_chat_entry',
+                },
+            });
+
+            const undoId =
+                ctx.captureUndo === false
+                    ? undefined
+                    : ctx.undoStore.push({
+                          sessionId: ctx.sessionId,
+                          toolCallId: ctx.toolCallId,
+                          toolName: 'wi_upsert_chat_entry',
+                          kind: 'worldinfo',
+                          label: `${existing ? '更新' : '新增'}聊天世界书 ${chatBook} #${saved.uid}`,
+                          scope: `wi:${chatBook}#${saved.uid}`,
+                          beforeSummary: existing ? truncateSummary(existing.content) : '(new entry)',
+                          afterSummary: truncateSummary(saved.content),
+                          snapshot: {
+                              action: existing ? 'update_entry' : 'create_entry',
+                              bookName: chatBook,
+                              uid: saved.uid,
+                              previousEntry: existing ? canonicalClone(existing) : null,
+                          },
+                          target: ctx.target,
+                      }).id;
+
+            return finalizeMutationToolResult(
+                {
+                    bookName: chatBook,
+                    entry: saved,
+                },
+                { undoId, warnings },
+            );
+        },
+    };
+
+    const wiDeleteChatEntryTool: AssistantToolDefinition<typeof WI_DELETE_CHAT_ENTRY_SCHEMA> = {
+        name: 'wi_delete_chat_entry',
+        description:
+            'Delete an entry by UID from the currently bound chat World Info book (chat_metadata.world_info). Fails if no chat lorebook is bound (call wi_bind_chat_book first). Requires confirmation and captures pre-write UndoRecord.',
+        parameters: WI_DELETE_CHAT_ENTRY_SCHEMA,
+        tier: 'adjust',
+        readOnly: false,
+        async preview(args, ctx) {
+            const chatBook = await resolveBoundChatWorldName(ctx);
+            if (!chatBook) {
+                return {
+                    title: `删除聊天世界书条目 #${args.uid}（未绑定）`,
+                    summary: '当前聊天尚未绑定世界书，请先调用 wi_bind_chat_book 绑定。',
+                    targetLabel: `Chat WI: (unbound) / #${args.uid}`,
+                    beforeText: '',
+                    afterText: '',
+                    rawContent: '',
+                    diffLines: [],
+                    warnings: ['当前聊天尚未绑定世界书，需先调用 wi_bind_chat_book。'],
+                };
+            }
+            const author = requireAuthorBridge(ctx);
+            const book = await author.readWorldInfoBook(chatBook);
+            const existing = book?.entries.find((e) => e.uid === args.uid);
+            const beforeText = existing?.content ?? `(entry #${args.uid} not found)`;
+            const refs = await readLorebookReferencesSafe(ctx, chatBook);
+            const sharedWarning =
+                refs && isSharedLorebookReferences(refs)
+                    ? describeSharedLorebookWarning(chatBook, refs)
+                    : undefined;
+            const baseSummary = `从聊天世界书「${chatBook}」删除条目 #${args.uid}。`;
+            return {
+                title: `删除聊天世界书「${chatBook}」#${args.uid}${existing?.comment ? ` (${existing.comment})` : ''}`,
+                summary: sharedWarning ? `${sharedWarning}\n${baseSummary}` : baseSummary,
+                targetLabel: `Chat WI: ${chatBook} / #${args.uid}`,
+                beforeText,
+                afterText: '',
+                rawContent: '',
+                diffLines: computeDiffLines(beforeText, ''),
+                ...(sharedWarning ? { warnings: [sharedWarning] } : {}),
+            };
+        },
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const chatBook = await resolveBoundChatWorldName(ctx);
+            if (!chatBook) {
+                return buildUnboundChatLorebookError(ctx.signal);
+            }
+
+            const author = requireAuthorBridge(ctx);
+            const book = await author.readWorldInfoBook(chatBook);
+            const existing = book?.entries.find((e) => e.uid === args.uid);
+            if (!existing) {
+                return finalizeToolError(
+                    `World Info entry #${args.uid} not found in chat book "${chatBook}".`,
+                    ctx.signal,
+                );
+            }
+
+            const deleted = await author.deleteWorldInfoEntry(chatBook, args.uid);
+            if (!deleted) {
+                return finalizeToolError(
+                    `Failed to delete World Info entry #${args.uid} from chat book "${chatBook}".`,
+                    ctx.signal,
+                );
+            }
+
+            const undoId =
+                ctx.captureUndo === false
+                    ? undefined
+                    : ctx.undoStore.push({
+                          sessionId: ctx.sessionId,
+                          toolCallId: ctx.toolCallId,
+                          toolName: 'wi_delete_chat_entry',
+                          kind: 'worldinfo',
+                          label: `删除聊天世界书 ${chatBook} #${args.uid}`,
+                          scope: `wi:${chatBook}#${args.uid}`,
+                          beforeSummary: truncateSummary(existing.content),
+                          afterSummary: '(deleted)',
+                          snapshot: {
+                              action: 'delete_entry',
+                              bookName: chatBook,
+                              uid: args.uid,
+                              previousEntry: canonicalClone(existing),
+                          },
+                          target: ctx.target,
+                      }).id;
+
+            return finalizeMutationToolResult(
+                {
+                    bookName: chatBook,
+                    deletedUid: args.uid,
+                },
+                { undoId },
+            );
+        },
+    };
+
     return [
         patchVariablesTool,
         writeFileTool,
@@ -1181,5 +2037,13 @@ export function createAdjustTools(): AssistantToolDefinition[] {
         chatDeleteMessageTool,
         chatToggleHideMessageTool,
         messageOverrideDisplayTool,
+        chatReadAuthorsNoteTool,
+        chatUpdateAuthorsNoteTool,
+        chatReadCharacterOverridesTool,
+        chatUpdateCharacterOverridesTool,
+        wiBindChatBookTool,
+        wiReadChatBookTool,
+        wiUpsertChatEntryTool,
+        wiDeleteChatEntryTool,
     ];
 }

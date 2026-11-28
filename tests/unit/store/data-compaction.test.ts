@@ -6,7 +6,9 @@ import {
     DataCompactor,
     VARIABLES_DOC_KEY,
     compactColdLayers,
+    sanitizeHistoryChunkMarkdown,
 } from '@/core/store';
+import type { RegexRule } from '@/core/types';
 import { MemoryHostBridge } from '../../mocks';
 
 function buildMultiTurnChat(length: number): MemoryHostBridge {
@@ -191,5 +193,84 @@ describe('DataCompactor', () => {
         expect(store.get(DATA_NAMESPACES.FILES, 'workspace/docs/style.md')?.content).toBe('# Style Guide');
         expect(store.get(DATA_NAMESPACES.FILES, 'workspace/shared/handoff.md')?.content).toBe('shared cold note');
         expect(store.get(DATA_NAMESPACES.FILES, 'memory/outline.md')?.content).toBe('chapter outline');
+    });
+
+    it('sanitizes legacy noisy /history/chunk-*.md archives (tool results, ToolCall lines, transient hints, line numbers, compact regex) with dryRun safety', () => {
+        const bridge = buildMultiTurnChat(4);
+        const legacyChunk = [
+            '1| # Archived History Chunk 001',
+            '2| ',
+            '3| - Turns: 1',
+            '4| - Messages: 4',
+            '5| ',
+            '6| ## Turn 1',
+            '7| ### User',
+            '8| 你好<lore-hint>临时提示</lore-hint>',
+            '9| ',
+            '10| ### Assistant',
+            '11| - ToolCall `read_file` (tc1): `{"path":"/lorebooks/a.md"}`',
+            '12| ',
+            '13| ### Tool Result (read_file)',
+            '14| [File: /lorebooks/a.md | lines 1-2 of 2 | 20 B]',
+            '15| 1| 大量工具正文',
+            '16| 2| 不应归档',
+            '17| ',
+            '18| ### Assistant',
+            '19| 欢迎光临。<status>HP:90</status>',
+            '20| ',
+        ].join('\n');
+
+        bridge.metadata.agentic_history = {
+            'chunk-001.md': legacyChunk,
+            'summary.md': '已有摘要原文保持不动',
+        };
+
+        const compactRules: RegexRule[] = [
+            {
+                id: 'strip_status',
+                name: '归档清除状态标签',
+                pattern: '/<status>[\\s\\S]*?<\\/status>/g',
+                replace: '',
+                stage: 'compact',
+                applyToUser: false,
+                applyToAssistant: true,
+                enabled: true,
+            },
+        ];
+
+        // Dry run reports freed bytes without mutating metadata or saving
+        const savesBefore = bridge.saveChatCalls;
+        const dryReport = compactColdLayers(bridge, { dryRun: true, keepDepth: 4, regex: compactRules });
+        expect(dryReport.dryRun).toBe(true);
+        expect(dryReport.freedBytes).toBeGreaterThan(0);
+        expect(bridge.saveChatCalls).toBe(savesBefore);
+        expect((bridge.metadata.agentic_history as Record<string, string>)['chunk-001.md']).toBe(legacyChunk);
+
+        // Live run cleans legacy chunk and leaves summary.md untouched
+        const liveReport = compactColdLayers(bridge, { dryRun: false, keepDepth: 4, regex: compactRules });
+        expect(liveReport.dryRun).toBe(false);
+        expect(liveReport.freedBytes).toBeGreaterThan(0);
+        expect(bridge.saveChatCalls).toBe(savesBefore + 1);
+
+        const cleaned = (bridge.metadata.agentic_history as Record<string, string>)['chunk-001.md'];
+        expect(cleaned).toContain('# Archived History Chunk 001');
+        expect(cleaned).toContain('- Turns: 1');
+        expect(cleaned).toContain('- Messages: 2');
+        expect(cleaned).toContain('你好');
+        expect(cleaned).toContain('欢迎光临。');
+        expect(cleaned).not.toContain('ToolCall');
+        expect(cleaned).not.toContain('Tool Result');
+        expect(cleaned).not.toContain('大量工具正文');
+        expect(cleaned).not.toContain('<lore-hint>');
+        expect(cleaned).not.toContain('<status>');
+        expect(cleaned).not.toMatch(/^\d+\|\s/m);
+        expect((bridge.metadata.agentic_history as Record<string, string>)['summary.md']).toBe('已有摘要原文保持不动');
+
+        // Idempotent second pass
+        const second = compactColdLayers(bridge, { dryRun: false, keepDepth: 4, regex: compactRules });
+        expect(second.freedBytes).toBe(0);
+
+        // Direct helper check
+        expect(sanitizeHistoryChunkMarkdown(cleaned, { regex: compactRules })).toBe(cleaned);
     });
 });

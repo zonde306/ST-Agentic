@@ -144,6 +144,30 @@ const CUSTOM_ASSISTANT_PREFILL_TEMPLATE = JSON.stringify(
     2,
 );
 
+const DYNAMIC_PROMPT_MACROS: readonly {
+    macro: string;
+    label: string;
+    title: string;
+}[] = [
+    {
+        macro: '{{loreHint}}',
+        label: '{{loreHint}}',
+        title: '插入世界书关键词提醒占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）',
+    },
+    {
+        macro: '{{sideHint}}',
+        label: '{{sideHint}}',
+        title: '插入暗线笔记关键词提醒占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）',
+    },
+    {
+        macro: '{{authorsNote}}',
+        label: '{{authorsNote}}',
+        title: '插入当前聊天的作者注释占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）',
+    },
+];
+
+const DYNAMIC_MACRO_PATTERN = /\{\{\s*(?:lore[_-]?hint|side[_-]?hint|authors?[_-]?note|turn[_-]?brief|side[_-]?brief|dynamic[_-]?reminders?|workspace[_-]?notice)\s*\}\}/i;
+
 const PROMPT_ROLE_OPTIONS: ReadonlyArray<{ value: PromptBlock['role']; label: string }> = [
     { value: 'system', label: 'system' },
     { value: 'user', label: 'user' },
@@ -783,7 +807,7 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                                 <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
                                     提示词: {promptBlocks.length} (启用: {enabledPromptCount}) · 正则:{' '}
                                     {activePreset.regexRules.length} (启用: {enabledRegexCount}) · 智能体:{' '}
-                                    {agentList.length} · 触发器: {activePreset.triggers.length}
+                                    {agentList.length} · 自动任务: {activePreset.triggers.length}
                                 </span>
                             </div>
                             <div class="ag-field-hint">
@@ -843,7 +867,7 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                     {/* Prompt List Card */}
                     <Card
                         title={`提示词 (${promptBlocks.length})`}
-                        subtitle="支持拖拽排序、独立开关与编辑；Prefix 进入 Layer 0 静态前缀缓存，Tail 瞬态沉底（工具链夹在中间且不入历史）"
+                        subtitle="支持拖拽排序、独立开关与编辑；固定开头（Prefix）享受缓存加速，末尾提醒（Tail）仅本轮生效不写入历史"
                         actions={
                             <div class="ag-row-wrap">
                                 <Button
@@ -1262,7 +1286,10 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                             />
                         </FormField>
 
-                        <FormField label="注入位置 (缓存安全)">
+                        <FormField
+                            label="插入位置"
+                            hint="固定开头（Prefix）适合稳定设定；末尾（Tail）适合动态提醒"
+                        >
                             <SelectInput<PromptBlock['placement']>
                                 ariaLabel="提示词注入位置"
                                 value={draftPlacement}
@@ -1271,7 +1298,7 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                             />
                         </FormField>
 
-                        <FormField label="消息角色 (Role)">
+                        <FormField label="消息角色">
                             <SelectInput<PromptBlock['role']>
                                 ariaLabel="提示词消息角色"
                                 value={draftRole}
@@ -1285,8 +1312,8 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                     </div>
 
                     <FormField
-                        label="触发器 (生效模式筛选)"
-                        hint="留空表示仅当前智能体默认生效；选择后仅在匹配生成模式或触发器时参与上下文组装"
+                        label="生效场景筛选（可选）"
+                        hint="留空表示默认生效；选择后仅在对应的生成场景或自动任务中启用"
                     >
                         <PromptTriggerPicker
                             value={draftTriggers}
@@ -1341,14 +1368,58 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                         }}
                     />
 
+                    {draftRole !== 'custom' ? (
+                        <div class="ag-stack-v" style={{ gap: '6px' }}>
+                            <div
+                                class="ag-row-wrap"
+                                role="toolbar"
+                                aria-label="快捷插入动态定位宏"
+                                style={{ alignItems: 'center', gap: '6px' }}
+                            >
+                                <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-foreground)' }}>
+                                    动态定位宏：
+                                </span>
+                                {DYNAMIC_PROMPT_MACROS.map((item) => (
+                                    <Button
+                                        key={item.macro}
+                                        size="sm"
+                                        variant="secondary"
+                                        title={item.title}
+                                        onClick={() =>
+                                            setDraftContent((prev) =>
+                                                prev && !prev.endsWith('\n')
+                                                    ? `${prev}\n${item.macro}`
+                                                    : `${prev}${item.macro}`,
+                                            )
+                                        }
+                                    >
+                                        {item.label}
+                                    </Button>
+                                ))}
+                                <span class="ag-field-hint" data-dynamic-macro-cache-hint="true">
+                                    支持放入固定开头（Prefix）或末尾（Tail）积木；放入 Prefix 时会随每轮对话动态刷新，相比放 Tail 可能降低前缀缓存命中率。
+                                </span>
+                            </div>
+                            {draftPlacement === 'prefix' && DYNAMIC_MACRO_PATTERN.test(draftContent) ? (
+                                <div class="ag-banner ag-banner-neutral" role="status" data-dynamic-macro-prefix-note="true">
+                                    当前固定开头（Prefix）积木包含动态宏（如{' '}
+                                    <code class="ag-mono">{'{{loreHint}}'}</code> /{' '}
+                                    <code class="ag-mono">{'{{sideHint}}'}</code> /{' '}
+                                    <code class="ag-mono">{'{{authorsNote}}'}</code>
+                                    ）：支持在此处接管插入位置并按轮刷新；相比放在末尾（Tail），每轮内容变动可能会降低前缀缓存命中率。
+                                </div>
+                            ) : null}
+                        </div>
+                    ) : null}
+
                     <div class="ag-field-hint">
-                        可用自动注入定位宏（引用后将取消对应的默认 System Instruction / Layer 2 尾部自动注入，改为在此处精确展开；Prefix 请放置静态宏，动态宏请放置于 Tail）：
-                        {' '}
-                        <code>{'{{systemBase}}'}</code>、<code>{'{{assistantSystemPrompt}}'}</code>、<code>{'{{coreManifest}}'}</code>、<code>{'{{systemRules}}'}</code>、
+                        其他定位宏（写入后将替换对应内容的默认自动插入位置）：静态宏（适合放固定开头 Prefix）包括{' '}
+                        <code>{'{{systemBase}}'}</code>、<code>{'{{assistantSystemPrompt}}'}</code>、<code>{'{{coreManifest}}'}</code>、<code>{'{{systemRules}}'}</code>；
+                        动态宏（支持放 Prefix 或 Tail，放 Tail 更利于缓存命中）包括{' '}
                         <code>{'{{turnBrief}}'}</code>、<code>{'{{sideBrief}}'}</code>、
                         <code>{'{{workspaceNotice}}'}</code>、<code>{'{{dynamicReminders}}'}</code>、
-                        <code>{'{{loreHint}}'}</code>、<code>{'{{sideHint}}'}</code>
-                        （均支持下划线/短横线别名，如 <code>{'{{system-base}}'}</code> / <code>{'{{core-manifest}}'}</code>）。
+                        <code>{'{{loreHint}}'}</code>、<code>{'{{sideHint}}'}</code>、<code>{'{{authorsNote}}'}</code>
+                        （支持下划线或短横线写法，如 <code>{'{{system-base}}'}</code> / <code>{'{{authors-note}}'}</code>）。
                     </div>
 
                     {draftRole === 'custom' && customSaveErrors.length > 0 ? (

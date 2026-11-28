@@ -1,5 +1,8 @@
 import type {
+    ChatAuthorsNote,
+    ChatCharacterOverrides,
     ChatMessageSnapshot,
+    HostWorldInfoSettings,
     MediaAttachment,
     MessageTarget,
     RawLoreEntry,
@@ -7,6 +10,7 @@ import type {
     ReloadDisplayedMessagesResult,
     SwipeDataSnapshot,
 } from '../types';
+export type { ChatAuthorsNote, ChatCharacterOverrides, HostWorldInfoSettings };
 import type {
     PromptInjectionSession,
     SerializedPromptInjected,
@@ -176,6 +180,16 @@ export interface HostBridge {
     listEnabledLorebooks(): Promise<Map<string, RawLoreEntry[]>>;
     /** Clear cached lorebook snapshots on the host bridge, returning the number of cleared entries. */
     clearLorebookCache?(): number;
+    /** Read global SillyTavern World Info scan & activation settings. */
+    getWorldInfoSettings?(): HostWorldInfoSettings;
+
+    // 2b. Chat-level Author's Note, character overrides & chat lorebook binding
+    readAuthorsNote?(): ChatAuthorsNote;
+    writeAuthorsNote?(note: Partial<ChatAuthorsNote>): Promise<void> | void;
+    readChatCharacterOverrides?(): ChatCharacterOverrides;
+    writeChatCharacterOverrides?(overrides: Partial<ChatCharacterOverrides>): Promise<void> | void;
+    getChatWorldName?(): string | null;
+    setChatWorldName?(bookName: string | null): Promise<void> | void;
 
     // 3. Macro & optional template rendering
     substituteMacros(text: string, overrides?: Record<string, string>): string;

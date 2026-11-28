@@ -65,6 +65,7 @@ import {
     normalizeStRegexScripts,
     patchStCharacterById,
     resolveStCharacterById,
+    upsertStPersona,
 } from './st-author-bridge';
 
 const REDACTED_PLACEHOLDER = '***REDACTED***';
@@ -786,54 +787,7 @@ export class STAdminBridge implements HostAdminBridge {
     }
 
     async upsertPersona(key: string, desc: string, title?: string): Promise<HostPersonaEntry> {
-        const trimmedKey = key.trim();
-        if (!trimmedKey) {
-            throw new Error('Persona key must not be empty');
-        }
-
-        const pu = power_user as unknown as Record<string, unknown>;
-        if (!isPlainRecord(pu.personas)) {
-            pu.personas = {};
-        }
-        if (!isPlainRecord(pu.persona_descriptions)) {
-            pu.persona_descriptions = {};
-        }
-
-        const personasMap = pu.personas as Record<string, unknown>;
-        const descriptionsMap = pu.persona_descriptions as Record<string, unknown>;
-
-        const existingName =
-            typeof personasMap[trimmedKey] === 'string' ? (personasMap[trimmedKey] as string) : '';
-        const resolvedName = title?.trim() || existingName || trimmedKey.replace(/\.[^/.]+$/, '');
-        personasMap[trimmedKey] = resolvedName;
-
-        const existingDesc = isPlainRecord(descriptionsMap[trimmedKey])
-            ? (descriptionsMap[trimmedKey] as Record<string, unknown>)
-            : {};
-        descriptionsMap[trimmedKey] = {
-            ...existingDesc,
-            description: desc,
-            ...(title !== undefined ? { title } : {}),
-        };
-
-        const isActive = typeof user_avatar === 'string' && user_avatar === trimmedKey;
-        if (isActive) {
-            pu.persona_description = desc;
-        }
-
-        saveSettingsDebounced();
-
-        return {
-            key: trimmedKey,
-            name: resolvedName,
-            ...(title !== undefined
-                ? { title }
-                : typeof existingDesc.title === 'string'
-                    ? { title: existingDesc.title }
-                    : {}),
-            description: desc,
-            active: isActive,
-        };
+        return upsertStPersona(key, desc, title);
     }
 
     async selectPersona(key: string): Promise<void> {

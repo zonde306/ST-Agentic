@@ -522,10 +522,13 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
 
         // Live delivery mode switch: radar_hint -> next_turn_brief
         const deliverySelect = shadowRoot.querySelector(
-            'select[aria-label="主线投递策略"]',
+            'select[aria-label="AI 如何看到这条笔记"]',
         ) as HTMLSelectElement;
         expect(deliverySelect).toBeTruthy();
         expect(deliverySelect.value).toBe('radar_hint');
+
+        // Category filters & badges (通讯/流言/便签) have been removed
+        expect(shadowRoot.querySelector('[aria-label="按分类筛选线索"]')).toBeNull();
 
         setSelectValue(deliverySelect, 'next_turn_brief');
         await settleLayout(5);
@@ -536,16 +539,16 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
             { messageId: 12, swipeId: 0 },
         );
         expect(
-            (shadowRoot.querySelector('select[aria-label="主线投递策略"]') as HTMLSelectElement).value,
+            (shadowRoot.querySelector('select[aria-label="AI 如何看到这条笔记"]') as HTMLSelectElement).value,
         ).toBe('next_turn_brief');
         expect(
             shadowRoot.querySelector('button[data-clue-path="/side/comms/linwan.md"]')?.textContent,
-        ).toContain('下轮简报');
+        ).toContain('下轮直发');
 
         // Edit & save clue fields
-        const titleInput = shadowRoot.querySelector('input[aria-label="线索标题"]') as HTMLInputElement;
-        const summaryInput = shadowRoot.querySelector('input[aria-label="精炼摘要"]') as HTMLInputElement;
-        const bodyTextarea = shadowRoot.querySelector('textarea[aria-label="线索正文"]') as HTMLTextAreaElement;
+        const titleInput = shadowRoot.querySelector('input[aria-label="笔记标题"]') as HTMLInputElement;
+        const summaryInput = shadowRoot.querySelector('input[aria-label="一句话摘要"]') as HTMLInputElement;
+        const bodyTextarea = shadowRoot.querySelector('textarea[aria-label="笔记正文"]') as HTMLTextAreaElement;
 
         setInputValue(titleInput, '林晚的加密通讯线索（已核实）');
         setInputValue(summaryInput, '已确认 21:20 提前换防，老码头灯塔接头安全。');
@@ -579,7 +582,7 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
 
         const modalBackdrop = shadowRoot.querySelector('.ag-modal-backdrop') as HTMLDivElement;
         expect(modalBackdrop).toBeTruthy();
-        expect(modalBackdrop.textContent).toContain('📤 导出线索到 ST 真实世界书');
+        expect(modalBackdrop.textContent).toContain('导出暗线笔记到世界书');
 
         const confirmExportBtn = findButtonByText(modalBackdrop, '确认写入世界书');
         expect(confirmExportBtn).toBeTruthy();
@@ -620,7 +623,7 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         const backBtn = shadowRoot.querySelector('.ag-stack-back-btn') as HTMLButtonElement;
         expect(backBtn).toBeTruthy();
         expect(isElementVisible(backBtn)).toBe(true);
-        expect(shadowRoot.querySelector('select[aria-label="主线投递策略"]')).toBeTruthy();
+        expect(shadowRoot.querySelector('select[aria-label="AI 如何看到这条笔记"]')).toBeTruthy();
         assertNoHorizontalOverflow(dialog, shadowRoot, 'mobile:sidegen:clues:detail');
         assertTouchTargetsAndTypography(shadowRoot, 'mobile:sidegen:clues:detail');
 
@@ -657,14 +660,14 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         expect(chatCard).toBeTruthy();
 
         // Verify scope pills, anchor, token watermark, and cache hit rate
-        expect(branchCard.textContent).toContain('branch · 因果分支');
+        expect(branchCard.textContent).toContain('随重生成回退');
         expect(branchCard.textContent).toContain('#12#0');
         expect(branchCard.textContent).toContain('1,420');
         expect(branchCard.textContent).toContain('16,000');
         expect(branchCard.textContent).toContain('92.4%');
         expect(branchCard.querySelector('.ag-progress-track')).toBeTruthy();
 
-        expect(chatCard.textContent).toContain('chat · 聊天级');
+        expect(chatCard.textContent).toContain('整局聊天保留');
         expect(chatCard.textContent).toContain('#12#0');
         expect(chatCard.textContent).toContain('640');
         expect(chatCard.textContent).toContain('0.0%');
@@ -681,7 +684,7 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         expect(activeHarness.runtime.getTranscriptSpy).toHaveBeenCalledWith('phone:linwan');
         const transcriptModal = shadowRoot.querySelector('.ag-modal-backdrop') as HTMLDivElement;
         expect(transcriptModal).toBeTruthy();
-        expect(transcriptModal.textContent).toContain('只读会话记录 · phone:linwan');
+        expect(transcriptModal.textContent).toContain('只读对话记录 · phone:linwan');
         expect(transcriptModal.querySelectorAll('.ag-side-transcript-item').length).toBe(3);
         expect(transcriptModal.textContent).toContain('今晚十点老码头见');
         expect(transcriptModal.textContent).toContain('旧仓库灯塔下等你');
@@ -742,7 +745,7 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         await settleLayout(4);
 
         const modeSelect = shadowRoot.querySelector(
-            'select[aria-label="SDK 调用模式"]',
+            'select[aria-label="调用方式"]',
         ) as HTMLSelectElement;
         expect(modeSelect).toBeTruthy();
         expect(modeSelect.value).toBe('send');
@@ -754,13 +757,13 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         expect(snippetPre.textContent).toContain('mainChatDepth: 4');
 
         const promptTextarea = shadowRoot.querySelector(
-            'textarea[aria-label="输入提示词"]',
+            'textarea[aria-label="输入内容"]',
         ) as HTMLTextAreaElement;
         setInputValue(promptTextarea, '确认东区旧仓库钥匙位置');
         await settleLayout(3);
         expect(snippetPre.textContent).toContain('确认东区旧仓库钥匙位置');
 
-        const runBtn = findButtonByText(shadowRoot, '执行 SDK 试跑');
+        const runBtn = findButtonByText(shadowRoot, '运行调试');
         expect(runBtn).toBeTruthy();
         runBtn!.click();
         await settleLayout(5);
@@ -781,9 +784,9 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         setSelectValue(modeSelect, 'runOnce');
         await settleLayout(4);
 
-        expect(shadowRoot.querySelector('textarea[aria-label="系统提示词"]')).toBeTruthy();
+        expect(shadowRoot.querySelector('textarea[aria-label="系统设定"]')).toBeTruthy();
         const bridgeSwitch = shadowRoot.querySelector(
-            'button[role="switch"][aria-label*="将本次结果桥接沉淀到 /side/* 线索"]',
+            'button[role="switch"][aria-label*="将本次结果自动存为暗线笔记"]',
         ) as HTMLButtonElement | null;
         expect(bridgeSwitch).toBeTruthy();
         bridgeSwitch!.click();
@@ -793,9 +796,9 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         expect(runOnceSnippetPre).toBeTruthy();
         expect(runOnceSnippetPre.textContent).toContain('Agentic.sideGen.runOnce({');
         expect(runOnceSnippetPre.textContent).toContain('bridge: {');
-        expect(runOnceSnippetPre.textContent).toContain('/side/notes/playground-clue.md');
+        expect(runOnceSnippetPre.textContent).toContain('/side/playground-note.md');
 
-        const runOnceBtn = findButtonByText(shadowRoot, '执行 SDK 试跑');
+        const runOnceBtn = findButtonByText(shadowRoot, '运行调试');
         expect(runOnceBtn).toBeTruthy();
         runOnceBtn!.click();
         await settleLayout(5);
@@ -805,14 +808,14 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
                 prompt: '确认东区旧仓库钥匙位置',
                 mainChatDepth: 4,
                 bridge: expect.objectContaining({
-                    path: '/side/notes/playground-clue.md',
+                    path: '/side/playground-note.md',
                 }),
             }),
         );
         const runOnceOutput = shadowRoot.querySelector('[data-sdk-output="true"]') as HTMLDivElement;
         expect(runOnceOutput).toBeTruthy();
         expect(runOnceOutput.textContent).toContain('【一次性线外插曲】回应：确认东区旧仓库钥匙位置');
-        expect(shadowRoot.textContent).toContain('一次性 · 0 线程残留');
+        expect(shadowRoot.textContent).toContain('单次调用 · 不留记录');
 
         assertNoHorizontalOverflow(dialog, shadowRoot, 'desktop:sidegen:sdk');
         assertTouchTargetsAndTypography(shadowRoot, 'desktop:sidegen:sdk');

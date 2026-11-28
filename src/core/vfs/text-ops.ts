@@ -128,6 +128,93 @@ function stripTrailingCr(line: string): string {
     return line.endsWith('\r') ? line.slice(0, -1) : line;
 }
 
+const FORMATTED_FILE_HEADER_RE = /^\[File:\s+[^\]]+\]$/;
+const FORMATTED_FILE_FOOTER_RE = /^\[\.\.\.\s+\d+\s+more line\(s\) omitted\.[^\]]*\]$/;
+const SEQUENTIAL_LINE_PREFIX_RE = /^(\d+)\|(?: (.*)|$)$/;
+
+function unwrapSingleFormattedLineLayer(text: string): { text: string; changed: boolean } {
+    if (!text) {
+        return { text, changed: false };
+    }
+
+    const hasTrailingNewline = text.endsWith('\n');
+    const rawLines = text.split('\n');
+    const lines = hasTrailingNewline ? rawLines.slice(0, -1) : rawLines;
+    if (lines.length === 0) {
+        return { text, changed: false };
+    }
+
+    const firstClean = stripTrailingCr(lines[0]);
+    const hasFileHeader = FORMATTED_FILE_HEADER_RE.test(firstClean);
+
+    const bodyStart = hasFileHeader ? 1 : 0;
+    let bodyEnd = lines.length;
+    if (hasFileHeader && bodyEnd > bodyStart) {
+        const lastClean = stripTrailingCr(lines[bodyEnd - 1]);
+        if (FORMATTED_FILE_FOOTER_RE.test(lastClean)) {
+            bodyEnd -= 1;
+        }
+    }
+
+    const bodyLines = lines.slice(bodyStart, bodyEnd);
+    if (bodyLines.length === 0) {
+        return { text, changed: false };
+    }
+
+    // Without a [File: ...] envelope header, require at least 2 sequential numbered lines
+    // so legitimate single-line prose or markdown content is never modified.
+    if (!hasFileHeader && bodyLines.length < 2) {
+        return { text, changed: false };
+    }
+
+    const strippedBody: string[] = [];
+    let expectedLineNum: number | null = null;
+    for (const rawLine of bodyLines) {
+        const clean = stripTrailingCr(rawLine);
+        const match = SEQUENTIAL_LINE_PREFIX_RE.exec(clean);
+        if (!match) {
+            return { text, changed: false };
+        }
+        const num = Number.parseInt(match[1], 10);
+        if (!Number.isFinite(num) || num < 1) {
+            return { text, changed: false };
+        }
+        if (expectedLineNum === null) {
+            expectedLineNum = num;
+        } else if (num !== expectedLineNum) {
+            return { text, changed: false };
+        }
+        expectedLineNum += 1;
+        strippedBody.push(match[2] ?? '');
+    }
+
+    const joined = strippedBody.join('\n');
+    return {
+        text: hasTrailingNewline ? `${joined}\n` : joined,
+        changed: true,
+    };
+}
+
+/**
+ * Strip accidental `formatFileReadResult` envelopes (`[File: ...]` + sequential `N| `
+ * prefixes) or full-document sequential `1| `, `2| `, ... line-number prefixes so
+ * formatting/reading archived chunks never produces double line numbers (`1| 1| ...`).
+ */
+export function stripFormattedReadLineNumbers(text: string): string {
+    if (!text) {
+        return text;
+    }
+    let current = text;
+    for (let pass = 0; pass < 5; pass += 1) {
+        const next = unwrapSingleFormattedLineLayer(current);
+        if (!next.changed) {
+            break;
+        }
+        current = next.text;
+    }
+    return current;
+}
+
 function clampSurrogateStart(text: string, index: number): number {
     if (index <= 0 || index >= text.length) {
         return Math.max(0, Math.min(index, text.length));

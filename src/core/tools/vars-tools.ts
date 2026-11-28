@@ -791,7 +791,7 @@ const VARIABLE_SCOPE_SCHEMA = z
     .optional()
     .default('message')
     .describe(
-        'Variable scope: "message" (default, /state/variables.json, chat[id].variables[swipe_id]), "chat" (/state/chat_variables.json, chat_metadata.variables), or "global" (/state/global_variables.json, extension_settings.variables.global).',
+        'Variable scope: "message" (default, /state/variables.json, chat[id].variables[swipe_id]), "chat" (/chat/variables.json, chat_metadata.variables), or "global" (/global/variables.json, extension_settings.variables.global).',
     );
 
 const READ_VARIABLES_SCHEMA = z.object({
@@ -840,7 +840,7 @@ export function createVariableTools(options: VariableToolOptions = {}): ToolDefi
     const readVariablesTool: ToolDefinition<typeof READ_VARIABLES_SCHEMA> = {
         name: 'read_variables',
         description:
-            'Read state variables from SillyTavern native storage (/state/variables.json for message branch, /state/chat_variables.json for chat, /state/global_variables.json for global), optionally at a specific path or with the active variable JSON Schema.',
+            'Read state variables from SillyTavern native storage (/state/variables.json for message branch, /chat/variables.json for chat, /global/variables.json for global), optionally at a specific path or with the active variable JSON Schema.',
         parameters: READ_VARIABLES_SCHEMA,
         source: 'builtin',
         async execute(args, ctx) {
@@ -887,7 +887,7 @@ export function createVariableTools(options: VariableToolOptions = {}): ToolDefi
     const patchVariablesTool: ToolDefinition<typeof PATCH_VARIABLES_SCHEMA> = {
         name: 'patch_variables',
         description:
-            'Update SillyTavern native variables (/state/variables.json for message branch, /state/chat_variables.json for chat, /state/global_variables.json for global) using RFC 7396 json_merge and/or RFC 6902 json_patch, validating message-scope variables against any active @@json_schema or @@zod_schema before committing.',
+            'Update SillyTavern native variables (/state/variables.json for message branch, /chat/variables.json for chat, /global/variables.json for global) using RFC 7396 json_merge and/or RFC 6902 json_patch, validating message-scope variables against any active @@json_schema or @@zod_schema before committing.',
         parameters: PATCH_VARIABLES_SCHEMA,
         source: 'builtin',
         async execute(args, ctx) {

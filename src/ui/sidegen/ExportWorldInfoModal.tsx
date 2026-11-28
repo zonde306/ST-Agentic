@@ -133,8 +133,8 @@ export function ExportWorldInfoModal({
         }
         const runtime = store.getSideGenRuntime();
         if (!runtime) {
-            setErrorText('SideGen 运行时未连接，暂时无法写入宿主世界书。');
-            store.pushToast('SideGen 运行时未连接，无法导出到世界书', 'warning');
+            setErrorText('支线运行时未连接，暂时无法写入世界书。');
+            store.pushToast('支线运行时未连接，无法导出到世界书', 'warning');
             return;
         }
 
@@ -194,7 +194,7 @@ export function ExportWorldInfoModal({
     return (
         <ShadowModal
             open={open && Boolean(clue)}
-            title="📤 导出线索到 ST 真实世界书"
+            title="导出暗线笔记到世界书"
             maxWidth="620px"
             onClose={onClose}
             footer={
@@ -221,12 +221,12 @@ export function ExportWorldInfoModal({
             {clue ? (
                 <div class="ag-stack-v">
                     <div class="ag-banner ag-banner-success">
-                        确认后将经 <span class="ag-mono">HostAuthorBridge</span> 写入 SillyTavern 真实世界书，跨聊天永久生效。
+                        确认后将直接写入 SillyTavern 世界书，在后续聊天中永久生效。
                     </div>
 
                     {hasUnsavedChanges ? (
                         <div class="ag-banner ag-banner-warning">
-                            当前线索存在未保存编辑；导出将读取已保存的 <span class="ag-mono">{clue.path}</span> 内容。建议先点击「保存修改」再导出。
+                            当前笔记还有未保存的修改；导出将使用上次保存的 <span class="ag-mono">{clue.path}</span> 内容。建议先点击「保存修改」再导出。
                         </div>
                     ) : null}
 
@@ -257,7 +257,7 @@ export function ExportWorldInfoModal({
                     <div class="ag-grid-2">
                         <FormField
                             label="目标世界书"
-                            hint="留默认将自动解析当前角色绑定主世界书"
+                            hint="选默认将写入当前角色绑定的主世界书"
                         >
                             <SelectInput
                                 ariaLabel="目标世界书"
@@ -268,11 +268,11 @@ export function ExportWorldInfoModal({
                             />
                         </FormField>
 
-                        <FormField label="世界书条目名称 (Comment)" required>
+                        <FormField label="世界书条目标题" hint="对应世界书条目名称 (Comment)" required>
                             <TextInput
                                 ariaLabel="世界书条目名称"
                                 value={comment}
-                                placeholder="例如：林晚的加密通讯线索"
+                                placeholder="例如：林晚的私信线索"
                                 disabled={submitting}
                                 onInput={setComment}
                             />
@@ -284,7 +284,7 @@ export function ExportWorldInfoModal({
                             <TextInput
                                 ariaLabel="自定义目标世界书名称"
                                 value={customBookName}
-                                placeholder="输入已存在的 ST 世界书名称"
+                                placeholder="输入已存在的世界书名称"
                                 disabled={submitting}
                                 onInput={setCustomBookName}
                             />
@@ -292,8 +292,8 @@ export function ExportWorldInfoModal({
                     ) : null}
 
                     <FormField
-                        label="触发关键词 (Keys)"
-                        hint="使用逗号（, 或 ，）分隔多个关键词"
+                        label="触发关键词"
+                        hint="Keys · 用逗号（, 或 ，）分隔多个关键词"
                     >
                         <TextInput
                             ariaLabel="触发关键词"
@@ -305,8 +305,8 @@ export function ExportWorldInfoModal({
                     </FormField>
 
                     <FormField
-                        label="次级关键词 (Secondary Keys · 可选)"
-                        hint="留空则不启用次级选择性过滤"
+                        label="附加条件关键词（可选）"
+                        hint="Secondary Keys · 留空则不启用次级过滤"
                     >
                         <TextInput
                             ariaLabel="次级关键词"
@@ -319,8 +319,8 @@ export function ExportWorldInfoModal({
 
                     <div class="ag-grid-2">
                         <FormField
-                            label="插入深度 (Depth)"
-                            hint="对应 @D 插入深度，默认 4"
+                            label="插入深度"
+                            hint="对应世界书 @D 深度，默认 4"
                         >
                             <TextInput
                                 ariaLabel="插入深度"
@@ -333,8 +333,8 @@ export function ExportWorldInfoModal({
                         </FormField>
 
                         <FormField
-                            label="插入顺序 (Order)"
-                            hint="数值越大越靠后注入，默认 100"
+                            label="插入顺序"
+                            hint="Order · 数值越大越靠后插入，默认 100"
                         >
                             <TextInput
                                 ariaLabel="插入顺序"
@@ -350,15 +350,15 @@ export function ExportWorldInfoModal({
                         <ToggleSwitch
                             checked={constant}
                             disabled={submitting}
-                            label="蓝灯常驻条目 (Constant)"
-                            description="开启后无视关键词常驻生效；关闭则为绿灯关键词触发"
+                            label="蓝灯常驻（始终生效）"
+                            description="开启后不看关键词始终生效；关闭则为绿灯关键词触发"
                             onChange={setConstant}
                         />
                         <ToggleSwitch
                             checked={markResolved}
                             disabled={submitting}
-                            label="导出后将 /side/* 线索标为已回收 (resolved)"
-                            description="避免已升级到世界书的伏笔在后续回合重复提醒"
+                            label="导出后将原笔记标为「已完结」"
+                            description="避免已写入世界书的内容在后续回合重复提醒"
                             onChange={setMarkResolved}
                         />
                     </div>

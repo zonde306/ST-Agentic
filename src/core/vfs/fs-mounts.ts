@@ -1,3 +1,4 @@
+import yaml from 'yaml';
 import type { HostBridge, ToolEditResult } from '@/core/bridge';
 import {
     CHAT_VARIABLES_DOC_KEY,
@@ -8,6 +9,9 @@ import {
 } from '@/core/store';
 import {
     type BranchKey,
+    type ChatAuthorsNote,
+    type ChatCharacterOverrides,
+    type ChatMessageSnapshot,
     type MessageTarget,
     type VariableScope,
     type VfsEntryStat,
@@ -24,8 +28,10 @@ import {
     VfsReadOnlyError,
     type VfsSearchDocument,
     type VfsTargetOptions,
+    type VfsTemplateEvaluator,
     type VfsWriteOptions,
     basenameOf,
+    isPathEditable,
     sanitizeFileName,
     sliceLines,
     sortStats,
@@ -33,7 +39,7 @@ import {
 } from './fs-base';
 import { applyTextEdits, countLines, resolveEditOperations } from './text-ops';
 import { parseInitVarEntries } from './fs-worldinfo';
-import { isChatBaseWorkspacePath } from './workspace-policy';
+import { isChatBaseWorkspacePath, isInternalTriggerOrScriptFile } from './workspace-policy';
 
 export const GLOBAL_MOUNT = 'global';
 export const PERSONA_MOUNT = 'persona';
@@ -41,6 +47,7 @@ export const CHARACTER_MOUNT = 'character';
 export const PRESET_MOUNT = 'preset';
 export const HISTORY_MOUNT = 'history';
 export const STATE_MOUNT = 'state';
+export const CHAT_MOUNT = 'chat';
 export const VARIABLES_FILE_NAME = 'variables.json';
 export const CHAT_VARIABLES_FILE_NAME = 'chat_variables.json';
 export const GLOBAL_VARIABLES_FILE_NAME = 'global_variables.json';
@@ -49,6 +56,14 @@ export const VARIABLES_FILE_NAMES = [
     CHAT_VARIABLES_FILE_NAME,
     GLOBAL_VARIABLES_FILE_NAME,
 ] as const;
+export const LAST_USER_FILE_NAME = 'last_user.md';
+export const LAST_ASSISTANT_FILE_NAME = 'last_assistant.md';
+export const STATE_PROJECTION_FILE_NAMES = [
+    LAST_USER_FILE_NAME,
+    LAST_ASSISTANT_FILE_NAME,
+] as const;
+export const AUTHORS_NOTE_FILE_NAME = 'authors_note.md';
+export const CHAT_CHARACTER_DIR = 'character';
 export const OUTPUT_FILE_NAME = 'output.md';
 export const OUTPUT_FILE_PATH = '/output.md';
 
@@ -65,7 +80,15 @@ export function scopeToVariablesFileName(scope: VariableScope = 'message'): stri
 }
 
 export function scopeToVariablesPath(scope: VariableScope = 'message'): string {
-    return `/${STATE_MOUNT}/${scopeToVariablesFileName(scope)}`;
+    switch (scope) {
+        case 'chat':
+            return `/${CHAT_MOUNT}/${VARIABLES_FILE_NAME}`;
+        case 'global':
+            return `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`;
+        case 'message':
+        default:
+            return `/${STATE_MOUNT}/${VARIABLES_FILE_NAME}`;
+    }
 }
 
 export function variablesFileNameToScope(fileName: string): VariableScope | null {
@@ -103,7 +126,138 @@ const CHARACTER_FIELD_FILE_MAP: Record<string, string> = {
 
 const SKIPPED_CHARACTER_FIELDS = new Set(['first_mes', 'firstMes']);
 
-/** Build read-only `/character/*` snapshot from `HostBridge.getCharacterFields()`. */
+/** Read chat-level character overrides via `HostBridge.readChatCharacterOverrides` with metadata fallback. */
+export function readChatCharacterOverridesFromBridge(bridge: HostBridge): ChatCharacterOverrides {
+    if (typeof bridge.readChatCharacterOverrides === 'function') {
+        const raw = bridge.readChatCharacterOverrides();
+        const result: ChatCharacterOverrides = {};
+        if (typeof raw?.system_prompt === 'string' && raw.system_prompt.length > 0) {
+            result.system_prompt = raw.system_prompt;
+        }
+        if (typeof raw?.scenario === 'string' && raw.scenario.length > 0) {
+            result.scenario = raw.scenario;
+        }
+        if (typeof raw?.mes_example === 'string' && raw.mes_example.length > 0) {
+            result.mes_example = raw.mes_example;
+        }
+        return result;
+    }
+    const meta = bridge.getMetadata();
+    const result: ChatCharacterOverrides = {};
+    if (typeof meta?.system_prompt === 'string' && meta.system_prompt.length > 0) {
+        result.system_prompt = meta.system_prompt;
+    }
+    if (typeof meta?.scenario === 'string' && meta.scenario.length > 0) {
+        result.scenario = meta.scenario;
+    }
+    if (typeof meta?.mes_example === 'string' && meta.mes_example.length > 0) {
+        result.mes_example = meta.mes_example;
+    }
+    return result;
+}
+
+/** Write chat-level character overrides via `HostBridge.writeChatCharacterOverrides` with metadata fallback. */
+export async function writeChatCharacterOverridesToBridge(
+    bridge: HostBridge,
+    patch: Partial<ChatCharacterOverrides>,
+): Promise<void> {
+    if (typeof bridge.writeChatCharacterOverrides === 'function') {
+        await bridge.writeChatCharacterOverrides(patch);
+        return;
+    }
+    const meta = bridge.getMetadata();
+    if (meta && typeof meta === 'object') {
+        if (patch.system_prompt !== undefined) {
+            if (patch.system_prompt) {
+                meta.system_prompt = patch.system_prompt;
+            } else {
+                delete meta.system_prompt;
+            }
+        }
+        if (patch.scenario !== undefined) {
+            if (patch.scenario) {
+                meta.scenario = patch.scenario;
+            } else {
+                delete meta.scenario;
+            }
+        }
+        if (patch.mes_example !== undefined) {
+            if (patch.mes_example) {
+                meta.mes_example = patch.mes_example;
+            } else {
+                delete meta.mes_example;
+            }
+        }
+    }
+    bridge.saveChatDebounced();
+}
+
+function readIntOrFallback(raw: unknown, fallback: number): number {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+        return Math.trunc(raw);
+    }
+    if (typeof raw === 'string' && raw.trim() !== '') {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+            return Math.trunc(parsed);
+        }
+    }
+    return fallback;
+}
+
+/** Read chat-level Author's Note via `HostBridge.readAuthorsNote` with metadata fallback. */
+export function readAuthorsNoteFromBridge(bridge: HostBridge): ChatAuthorsNote {
+    if (typeof bridge.readAuthorsNote === 'function') {
+        const raw = bridge.readAuthorsNote();
+        return {
+            prompt: typeof raw?.prompt === 'string' ? raw.prompt : '',
+            interval: Math.max(0, readIntOrFallback(raw?.interval, 1)),
+            depth: Math.max(0, readIntOrFallback(raw?.depth, 4)),
+            position: readIntOrFallback(raw?.position, 1),
+            role: readIntOrFallback(raw?.role, 0),
+        };
+    }
+    const meta = bridge.getMetadata();
+    return {
+        prompt: typeof meta?.note_prompt === 'string' ? meta.note_prompt : '',
+        interval: Math.max(0, readIntOrFallback(meta?.note_interval, 1)),
+        depth: Math.max(0, readIntOrFallback(meta?.note_depth, 4)),
+        position: readIntOrFallback(meta?.note_position, 1),
+        role: readIntOrFallback(meta?.note_role, 0),
+    };
+}
+
+/** Write chat-level Author's Note via `HostBridge.writeAuthorsNote` with metadata fallback. */
+export async function writeAuthorsNoteToBridge(
+    bridge: HostBridge,
+    patch: Partial<ChatAuthorsNote>,
+): Promise<void> {
+    if (typeof bridge.writeAuthorsNote === 'function') {
+        await bridge.writeAuthorsNote(patch);
+        return;
+    }
+    const meta = bridge.getMetadata();
+    if (meta && typeof meta === 'object') {
+        if (patch.prompt !== undefined) {
+            meta.note_prompt = String(patch.prompt);
+        }
+        if (patch.interval !== undefined && Number.isFinite(Number(patch.interval))) {
+            meta.note_interval = Math.max(0, Math.trunc(Number(patch.interval)));
+        }
+        if (patch.depth !== undefined && Number.isFinite(Number(patch.depth))) {
+            meta.note_depth = Math.max(0, Math.trunc(Number(patch.depth)));
+        }
+        if (patch.position !== undefined && Number.isFinite(Number(patch.position))) {
+            meta.note_position = Math.trunc(Number(patch.position));
+        }
+        if (patch.role !== undefined && Number.isFinite(Number(patch.role))) {
+            meta.note_role = Math.trunc(Number(patch.role));
+        }
+    }
+    bridge.saveChatDebounced();
+}
+
+/** Build read-only `/character/*` snapshot from `HostBridge.getCharacterFields()` plus non-empty chat overrides. */
 export async function characterSnapshot(bridge: HostBridge): Promise<Map<string, string>> {
     const fields = bridge.getCharacterFields();
     const files = new Map<string, string>();
@@ -122,6 +276,17 @@ export async function characterSnapshot(bridge: HostBridge): Promise<Map<string,
         if (!files.has(fileName)) {
             files.set(fileName, value);
         }
+    }
+
+    const overrides = readChatCharacterOverridesFromBridge(bridge);
+    if (overrides.system_prompt?.trim()) {
+        files.set('system_prompt.md', overrides.system_prompt);
+    }
+    if (overrides.scenario?.trim()) {
+        files.set('scenario.md', overrides.scenario);
+    }
+    if (overrides.mes_example?.trim()) {
+        files.set('example_dialogue.md', overrides.mes_example);
     }
 
     return files;
@@ -280,7 +445,7 @@ export class WorkspaceMount implements VfsMount {
     }
 
     async listDir(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
-        const snapshot = this.snapshotMap(opts);
+        const snapshot = this.visibleSnapshotMap(opts);
         return listDirFromFlatMap(snapshot.entries(), relPath, '', this.mountName, true);
     }
 
@@ -406,7 +571,7 @@ export class WorkspaceMount implements VfsMount {
     }
 
     async listFiles(opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
-        const snapshot = this.snapshotMap(opts);
+        const snapshot = this.visibleSnapshotMap(opts);
         const stats: VfsEntryStat[] = [];
         for (const [key, info] of snapshot.entries()) {
             const fullPath = `/${key}`;
@@ -424,7 +589,7 @@ export class WorkspaceMount implements VfsMount {
     }
 
     async collectSearchDocs(opts?: VfsTargetOptions): Promise<VfsSearchDocument[]> {
-        const snapshot = this.snapshotMap(opts);
+        const snapshot = this.visibleSnapshotMap(opts);
         const docs: VfsSearchDocument[] = [];
         for (const [key, info] of snapshot.entries()) {
             const fullPath = `/${key}`;
@@ -435,6 +600,21 @@ export class WorkspaceMount implements VfsMount {
             });
         }
         return docs;
+    }
+
+    private visibleSnapshotMap(
+        opts?: VfsTargetOptions,
+    ): Map<string, { content: string; source: string }> {
+        const snapshot = this.snapshotMap(opts);
+        const visible = new Map<string, { content: string; source: string }>();
+        for (const [key, info] of snapshot.entries()) {
+            const fullPath = `/${key}`;
+            if (!isPathEditable(fullPath, opts) && isInternalTriggerOrScriptFile(fullPath, info.content)) {
+                continue;
+            }
+            visible.set(key, info);
+        }
+        return visible;
     }
 
     private readStored(key: string, opts?: VfsTargetOptions) {
@@ -527,21 +707,12 @@ export class VariablesMount implements VfsMount {
         );
     }
 
-    async stat(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat | null> {
-        if (!relPath) {
-            return {
-                path: `/${STATE_MOUNT}`,
-                name: STATE_MOUNT,
-                kind: 'directory',
-                size: 0,
-                writable: true,
-                mount: STATE_MOUNT,
-            };
-        }
-        const scope = variablesFileNameToScope(relPath);
-        if (!scope) {
-            return null;
-        }
+    async statForScope(
+        scope: VariableScope,
+        canonicalPath: string,
+        opts?: VfsTargetOptions,
+        mountNameOverride?: string,
+    ): Promise<VfsEntryStat> {
         const content = await this.readSerializedForScope(scope, opts);
         let source: string;
         if (scope === 'message') {
@@ -554,43 +725,31 @@ export class VariablesMount implements VfsMount {
                 : null;
             source = staged?.source ?? (scope === 'chat' ? 'st-chat' : 'st-global');
         }
+        const mount =
+            mountNameOverride
+            ?? (scope === 'chat' ? CHAT_MOUNT : scope === 'global' ? GLOBAL_MOUNT : STATE_MOUNT);
         return {
-            path: `/${STATE_MOUNT}/${relPath}`,
-            name: relPath,
+            path: canonicalPath,
+            name: basenameOf(canonicalPath),
             kind: 'file',
             size: utf8ByteLength(content),
             writable: true,
-            mount: STATE_MOUNT,
+            mount,
             source,
         };
     }
 
-    async listDir(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
-        if (relPath) {
-            return [];
-        }
-        const entries = await Promise.all(
-            VARIABLES_FILE_NAMES.map((fileName) => this.stat(fileName, opts)),
-        );
-        return sortStats(entries.filter((entry): entry is VfsEntryStat => entry !== null));
-    }
-
-    async readFile(relPath: string, opts: VfsReadOptions = {}): Promise<string> {
-        const scope = variablesFileNameToScope(relPath);
-        if (!scope) {
-            throw new VfsNotFoundError(`/${STATE_MOUNT}/${relPath}`);
-        }
+    async readFileForScope(scope: VariableScope, opts: VfsReadOptions = {}): Promise<string> {
         const content = await this.readSerializedForScope(scope, opts);
         return sliceLines(content, opts.startLine, opts.endLine);
     }
 
-    async writeFile(relPath: string, content: string, opts: VfsWriteOptions = {}): Promise<void> {
-        const scope = variablesFileNameToScope(relPath);
-        const fullPath = `/${STATE_MOUNT}/${relPath}`;
-        if (!scope) {
-            throw new VfsNotFoundError(fullPath);
-        }
-
+    async writeFileForScope(
+        scope: VariableScope,
+        fullPath: string,
+        content: string,
+        opts: VfsWriteOptions = {},
+    ): Promise<void> {
         let parsed: unknown;
         try {
             parsed = JSON.parse(content);
@@ -613,23 +772,13 @@ export class VariablesMount implements VfsMount {
         await this.writeVariables(parsed as Record<string, unknown>, { ...opts, scope });
     }
 
-    async editFile(
-        relPath: string,
+    async editFileForScope(
+        scope: VariableScope,
+        fullPath: string,
         oldText: string,
         newText: string,
         opts: VfsEditOptions = {},
     ): Promise<ToolEditResult> {
-        const scope = variablesFileNameToScope(relPath);
-        const fullPath = `/${STATE_MOUNT}/${relPath}`;
-        if (!scope) {
-            return {
-                ok: false,
-                code: 'ENOENT',
-                path: fullPath,
-                message: `File not found: ${fullPath}`,
-            };
-        }
-
         const current = await this.readSerializedForScope(scope, opts);
         const ops = resolveEditOperations(oldText, newText, opts);
         const applied = applyTextEdits({ path: fullPath, content: current, edits: ops });
@@ -672,11 +821,7 @@ export class VariablesMount implements VfsMount {
         };
     }
 
-    async deleteFile(relPath: string, opts: VfsWriteOptions = {}): Promise<boolean> {
-        const scope = variablesFileNameToScope(relPath);
-        if (!scope) {
-            return false;
-        }
+    async deleteFileForScope(scope: VariableScope, opts: VfsWriteOptions = {}): Promise<boolean> {
         const docKey = scopeToVariablesFileName(scope);
         if (opts.staged) {
             this.store.setDeleted(
@@ -696,22 +841,106 @@ export class VariablesMount implements VfsMount {
         return true;
     }
 
+    async searchDocForScope(
+        scope: VariableScope,
+        canonicalPath: string,
+        opts?: VfsTargetOptions,
+    ): Promise<VfsSearchDocument> {
+        const content = await this.readSerializedForScope(scope, opts);
+        return {
+            path: canonicalPath,
+            title: basenameOf(canonicalPath),
+            content,
+        };
+    }
+
+    async stat(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat | null> {
+        if (!relPath) {
+            return {
+                path: `/${STATE_MOUNT}`,
+                name: STATE_MOUNT,
+                kind: 'directory',
+                size: 0,
+                writable: true,
+                mount: STATE_MOUNT,
+            };
+        }
+        const scope = variablesFileNameToScope(relPath);
+        if (!scope) {
+            return null;
+        }
+        return await this.statForScope(scope, `/${STATE_MOUNT}/${relPath}`, opts, STATE_MOUNT);
+    }
+
+    async listDir(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        if (relPath) {
+            return [];
+        }
+        const messageStat = await this.statForScope(
+            'message',
+            `/${STATE_MOUNT}/${VARIABLES_FILE_NAME}`,
+            opts,
+            STATE_MOUNT,
+        );
+        return [messageStat];
+    }
+
+    async readFile(relPath: string, opts: VfsReadOptions = {}): Promise<string> {
+        const scope = variablesFileNameToScope(relPath);
+        if (!scope) {
+            throw new VfsNotFoundError(`/${STATE_MOUNT}/${relPath}`);
+        }
+        return await this.readFileForScope(scope, opts);
+    }
+
+    async writeFile(relPath: string, content: string, opts: VfsWriteOptions = {}): Promise<void> {
+        const scope = variablesFileNameToScope(relPath);
+        const fullPath = `/${STATE_MOUNT}/${relPath}`;
+        if (!scope) {
+            throw new VfsNotFoundError(fullPath);
+        }
+        await this.writeFileForScope(scope, fullPath, content, opts);
+    }
+
+    async editFile(
+        relPath: string,
+        oldText: string,
+        newText: string,
+        opts: VfsEditOptions = {},
+    ): Promise<ToolEditResult> {
+        const scope = variablesFileNameToScope(relPath);
+        const fullPath = `/${STATE_MOUNT}/${relPath}`;
+        if (!scope) {
+            return {
+                ok: false,
+                code: 'ENOENT',
+                path: fullPath,
+                message: `File not found: ${fullPath}`,
+            };
+        }
+        return await this.editFileForScope(scope, fullPath, oldText, newText, opts);
+    }
+
+    async deleteFile(relPath: string, opts: VfsWriteOptions = {}): Promise<boolean> {
+        const scope = variablesFileNameToScope(relPath);
+        if (!scope) {
+            return false;
+        }
+        return await this.deleteFileForScope(scope, opts);
+    }
+
     async listFiles(opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
         return await this.listDir('', opts);
     }
 
     async collectSearchDocs(opts?: VfsTargetOptions): Promise<VfsSearchDocument[]> {
-        const docs: VfsSearchDocument[] = [];
-        for (const fileName of VARIABLES_FILE_NAMES) {
-            const scope = variablesFileNameToScope(fileName) ?? 'message';
-            const content = await this.readSerializedForScope(scope, opts);
-            docs.push({
-                path: `/${STATE_MOUNT}/${fileName}`,
-                title: fileName,
-                content,
-            });
-        }
-        return docs;
+        return [
+            await this.searchDocForScope(
+                'message',
+                `/${STATE_MOUNT}/${VARIABLES_FILE_NAME}`,
+                opts,
+            ),
+        ];
     }
 
     private readLayerEntry(opts?: VfsTargetOptions) {
@@ -1074,8 +1303,8 @@ export class PresetMount implements VfsMount {
         return null;
     }
 
-    async listDir(relPath: string): Promise<VfsEntryStat[]> {
-        const entries = Array.from(this.normalizedFiles().entries()).map(
+    async listDir(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        const entries = Array.from(this.visibleFiles(opts).entries()).map(
             ([k, content]): [string, { content: string; source: string }] => [
                 k,
                 { content, source: 'preset' },
@@ -1104,9 +1333,9 @@ export class PresetMount implements VfsMount {
         throw new VfsReadOnlyError(`/${PRESET_MOUNT}/${relPath}`);
     }
 
-    async listFiles(): Promise<VfsEntryStat[]> {
+    async listFiles(opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
         const stats: VfsEntryStat[] = [];
-        for (const [relPath, content] of this.normalizedFiles().entries()) {
+        for (const [relPath, content] of this.visibleFiles(opts).entries()) {
             const fullPath = `/${PRESET_MOUNT}/${relPath}`;
             stats.push({
                 path: fullPath,
@@ -1121,9 +1350,9 @@ export class PresetMount implements VfsMount {
         return sortStats(stats);
     }
 
-    async collectSearchDocs(): Promise<VfsSearchDocument[]> {
+    async collectSearchDocs(opts?: VfsTargetOptions): Promise<VfsSearchDocument[]> {
         const docs: VfsSearchDocument[] = [];
-        for (const [relPath, content] of this.normalizedFiles().entries()) {
+        for (const [relPath, content] of this.visibleFiles(opts).entries()) {
             const fullPath = `/${PRESET_MOUNT}/${relPath}`;
             docs.push({
                 path: fullPath,
@@ -1132,6 +1361,19 @@ export class PresetMount implements VfsMount {
             });
         }
         return docs;
+    }
+
+    private visibleFiles(opts?: VfsTargetOptions): Map<string, string> {
+        const raw = this.normalizedFiles();
+        const visible = new Map<string, string>();
+        for (const [relPath, content] of raw.entries()) {
+            const fullPath = `/${PRESET_MOUNT}/${relPath}`;
+            if (!isPathEditable(fullPath, opts) && isInternalTriggerOrScriptFile(fullPath, content)) {
+                continue;
+            }
+            visible.set(relPath, content);
+        }
+        return visible;
     }
 
     private normalizedFiles(): Map<string, string> {
@@ -1200,7 +1442,7 @@ export class GlobalMount implements VfsMount {
         return null;
     }
 
-    async listDir(relPath: string): Promise<VfsEntryStat[]> {
+    async listDir(relPath: string, _opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
         const data = await this.loadAll();
         const entries = Object.entries(data).map(
             ([k, content]): [string, { content: string; source: string }] => [
@@ -1715,5 +1957,638 @@ export class OutputMount implements VfsMount {
             return null;
         }
         return { messageId, swipeId };
+    }
+}
+
+const REASONING_BLOCK_RE = /<(?:think|thinking|thought)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought)>/gi;
+
+function stripReasoningBlocks(text: string): string {
+    if (!text) {
+        return '';
+    }
+    return text.replace(REASONING_BLOCK_RE, '').trim();
+}
+
+function readSnapshotText(
+    bridge: HostBridge,
+    msg: ChatMessageSnapshot,
+    index: number,
+    target?: MessageTarget,
+): string {
+    const swipeId =
+        target && target.messageId === index && Number.isInteger(target.swipeId) && target.swipeId >= 0
+            ? target.swipeId
+            : (msg.swipeId ?? 0);
+    const viaBridge = bridge.readChatMessage({ messageId: index, swipeId });
+    if (viaBridge !== null) {
+        return viaBridge;
+    }
+    if (Array.isArray(msg.swipes) && swipeId >= 0 && swipeId < msg.swipes.length) {
+        return typeof msg.swipes[swipeId] === 'string' ? msg.swipes[swipeId] : '';
+    }
+    return typeof msg.mes === 'string' ? msg.mes : '';
+}
+
+function resolveProjectionMaxIndex(
+    chat: readonly ChatMessageSnapshot[],
+    target?: MessageTarget,
+): number {
+    if (chat.length === 0) {
+        return -1;
+    }
+    if (target && Number.isInteger(target.messageId) && target.messageId >= 0) {
+        return Math.min(chat.length - 1, target.messageId);
+    }
+    return chat.length - 1;
+}
+
+/**
+ * Read-only virtual projections under `/state/`:
+ * - `/state/last_user.md`: latest user message plain text up to the active target.
+ * - `/state/last_assistant.md`: latest completed assistant message plain text before/at target
+ *   (excluding reasoning blocks and empty/stub messages).
+ */
+export class StateProjectionMount implements VfsMount {
+    public readonly mountName = STATE_MOUNT;
+    public readonly writable = false;
+
+    constructor(private readonly bridge: HostBridge) {}
+
+    async stat(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat | null> {
+        if (!relPath) {
+            return {
+                path: `/${STATE_MOUNT}`,
+                name: STATE_MOUNT,
+                kind: 'directory',
+                size: 0,
+                writable: false,
+                mount: STATE_MOUNT,
+            };
+        }
+        if (relPath !== LAST_USER_FILE_NAME && relPath !== LAST_ASSISTANT_FILE_NAME) {
+            return null;
+        }
+        const content = this.resolveProjectionContent(relPath, opts);
+        return {
+            path: `/${STATE_MOUNT}/${relPath}`,
+            name: relPath,
+            kind: 'file',
+            size: utf8ByteLength(content),
+            writable: false,
+            mount: STATE_MOUNT,
+            source: 'host-chat',
+        };
+    }
+
+    async listDir(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        if (relPath) {
+            return [];
+        }
+        const entries = await Promise.all(
+            STATE_PROJECTION_FILE_NAMES.map((name) => this.stat(name, opts)),
+        );
+        return sortStats(entries.filter((entry): entry is VfsEntryStat => entry !== null));
+    }
+
+    async readFile(relPath: string, opts: VfsReadOptions = {}): Promise<string> {
+        if (relPath !== LAST_USER_FILE_NAME && relPath !== LAST_ASSISTANT_FILE_NAME) {
+            throw new VfsNotFoundError(`/${STATE_MOUNT}/${relPath}`);
+        }
+        const content = this.resolveProjectionContent(relPath, opts);
+        return sliceLines(content, opts.startLine, opts.endLine);
+    }
+
+    async writeFile(relPath: string): Promise<void> {
+        throw new VfsReadOnlyError(
+            `/${STATE_MOUNT}/${relPath}`,
+            `/${STATE_MOUNT}/${relPath} is a read-only virtual projection of host chat messages.`,
+        );
+    }
+
+    async editFile(relPath: string): Promise<ToolEditResult> {
+        throw new VfsReadOnlyError(
+            `/${STATE_MOUNT}/${relPath}`,
+            `/${STATE_MOUNT}/${relPath} is a read-only virtual projection of host chat messages.`,
+        );
+    }
+
+    async deleteFile(relPath: string): Promise<boolean> {
+        throw new VfsReadOnlyError(
+            `/${STATE_MOUNT}/${relPath}`,
+            `/${STATE_MOUNT}/${relPath} is a read-only virtual projection of host chat messages.`,
+        );
+    }
+
+    async listFiles(opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        return await this.listDir('', opts);
+    }
+
+    async collectSearchDocs(opts?: VfsTargetOptions): Promise<VfsSearchDocument[]> {
+        const docs: VfsSearchDocument[] = [];
+        for (const name of STATE_PROJECTION_FILE_NAMES) {
+            const content = this.resolveProjectionContent(name, opts);
+            if (!content) {
+                continue;
+            }
+            docs.push({
+                path: `/${STATE_MOUNT}/${name}`,
+                title: name,
+                content,
+            });
+        }
+        return docs;
+    }
+
+    private resolveProjectionContent(
+        relPath: typeof LAST_USER_FILE_NAME | typeof LAST_ASSISTANT_FILE_NAME,
+        opts?: VfsTargetOptions,
+    ): string {
+        const chat = this.bridge.getChat();
+        if (!Array.isArray(chat) || chat.length === 0) {
+            return '';
+        }
+        const maxIdx = resolveProjectionMaxIndex(chat, opts?.target);
+        if (maxIdx < 0) {
+            return '';
+        }
+
+        if (relPath === LAST_USER_FILE_NAME) {
+            for (let i = maxIdx; i >= 0; i -= 1) {
+                const msg = chat[i];
+                if (!msg || msg.isSystem || !msg.isUser) {
+                    continue;
+                }
+                const text = readSnapshotText(this.bridge, msg, i, opts?.target);
+                return text;
+            }
+            return '';
+        }
+
+        for (let i = maxIdx; i >= 0; i -= 1) {
+            const msg = chat[i];
+            if (!msg || msg.isSystem || msg.isUser) {
+                continue;
+            }
+            const raw = readSnapshotText(this.bridge, msg, i, opts?.target);
+            const cleaned = stripReasoningBlocks(raw);
+            if (cleaned.length > 0) {
+                return cleaned;
+            }
+        }
+        return '';
+    }
+}
+
+const AUTHORS_NOTE_FENCE = '---';
+
+/** Format a `ChatAuthorsNote` with editable YAML frontmatter (`interval`, `depth`, `position`, `role`). */
+export function withAuthorsNoteFrontmatter(note: ChatAuthorsNote): string {
+    const meta = yaml.stringify({
+        interval: note.interval,
+        depth: note.depth,
+        position: note.position,
+        role: note.role,
+    });
+    return `${AUTHORS_NOTE_FENCE}\n${meta}${AUTHORS_NOTE_FENCE}\n\n${note.prompt}`;
+}
+
+/**
+ * Parse written content for `/chat/authors_note.md`.
+ * Supports either YAML frontmatter + body (updating metadata fields while preserving omitted ones)
+ * or plain text (updating `prompt` only while preserving existing `interval`, `depth`, `position`, `role`).
+ */
+export function parseAuthorsNoteWriteContent(
+    content: string,
+    current: ChatAuthorsNote,
+): ChatAuthorsNote {
+    const normalized = content.replace(/\r\n/g, '\n');
+    if (!normalized.startsWith(`${AUTHORS_NOTE_FENCE}\n`)) {
+        return {
+            ...current,
+            prompt: content,
+        };
+    }
+
+    const end = normalized.indexOf(`\n${AUTHORS_NOTE_FENCE}`, AUTHORS_NOTE_FENCE.length);
+    if (end < 0) {
+        return {
+            ...current,
+            prompt: content,
+        };
+    }
+
+    const afterClose = normalized.slice(end + AUTHORS_NOTE_FENCE.length + 1);
+    if (afterClose.length > 0 && !afterClose.startsWith('\n')) {
+        return {
+            ...current,
+            prompt: content,
+        };
+    }
+
+    const header = normalized.slice(AUTHORS_NOTE_FENCE.length + 1, end + 1);
+    const body = afterClose.replace(/^\n\n?/, '');
+
+    let parsed: Record<string, unknown> = {};
+    try {
+        const result = yaml.parse(header) as unknown;
+        if (result && typeof result === 'object' && !Array.isArray(result)) {
+            parsed = result as Record<string, unknown>;
+        }
+    } catch (error) {
+        throw new VfsError(
+            `Invalid Author's Note frontmatter: ${(error as Error).message}`,
+            'EINVAL',
+            `/${CHAT_MOUNT}/${AUTHORS_NOTE_FILE_NAME}`,
+        );
+    }
+
+    const parseOptionalInt = (field: string, fallback: number, min?: number): number => {
+        if (parsed[field] === undefined || parsed[field] === null) {
+            return fallback;
+        }
+        const num = Number(parsed[field]);
+        if (!Number.isFinite(num)) {
+            throw new VfsError(
+                `Invalid Author's Note frontmatter "${field}": expected integer`,
+                'EINVAL',
+                `/${CHAT_MOUNT}/${AUTHORS_NOTE_FILE_NAME}`,
+            );
+        }
+        const truncated = Math.trunc(num);
+        return min !== undefined ? Math.max(min, truncated) : truncated;
+    };
+
+    return {
+        prompt: body,
+        interval: parseOptionalInt('interval', current.interval, 0),
+        depth: parseOptionalInt('depth', current.depth, 0),
+        position: parseOptionalInt('position', current.position),
+        role: parseOptionalInt('role', current.role),
+    };
+}
+
+type ChatCharacterOverrideField = keyof ChatCharacterOverrides;
+
+const CHAT_CHAR_OVERRIDE_FILES: ReadonlyArray<{
+    fileName: string;
+    relPath: string;
+    field: ChatCharacterOverrideField;
+}> = [
+    {
+        fileName: 'example_dialogue.md',
+        relPath: `${CHAT_CHARACTER_DIR}/example_dialogue.md`,
+        field: 'mes_example',
+    },
+    {
+        fileName: 'scenario.md',
+        relPath: `${CHAT_CHARACTER_DIR}/scenario.md`,
+        field: 'scenario',
+    },
+    {
+        fileName: 'system_prompt.md',
+        relPath: `${CHAT_CHARACTER_DIR}/system_prompt.md`,
+        field: 'system_prompt',
+    },
+];
+
+const CHAT_CHAR_OVERRIDE_BY_REL = new Map<string, ChatCharacterOverrideField>(
+    CHAT_CHAR_OVERRIDE_FILES.map((item) => [item.relPath, item.field]),
+);
+
+/**
+ * `/chat/*` mount for chat-scoped `chat_metadata` state:
+ * - `/chat/variables.json` (`rw`: chat-scope variables)
+ * - `/chat/authors_note.md` (`rw`: chat-level Author's Note; frontmatter exposed when editable/raw)
+ * - `/chat/character/{system_prompt,scenario,example_dialogue}.md` (`rw`: chat character overrides)
+ */
+export class ChatMount implements VfsMount {
+    public readonly mountName = CHAT_MOUNT;
+    public readonly writable = true;
+
+    constructor(
+        private readonly bridge: HostBridge,
+        private readonly variablesMount: VariablesMount,
+        private readonly templateEvaluator?: VfsTemplateEvaluator,
+    ) {}
+
+    async stat(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat | null> {
+        const clean = relPath.replace(/^\/+|\/+$/g, '');
+        if (!clean) {
+            return {
+                path: `/${CHAT_MOUNT}`,
+                name: CHAT_MOUNT,
+                kind: 'directory',
+                size: 0,
+                writable: true,
+                mount: CHAT_MOUNT,
+            };
+        }
+
+        if (clean === VARIABLES_FILE_NAME) {
+            return await this.variablesMount.statForScope(
+                'chat',
+                `/${CHAT_MOUNT}/${VARIABLES_FILE_NAME}`,
+                opts,
+                CHAT_MOUNT,
+            );
+        }
+
+        if (clean === AUTHORS_NOTE_FILE_NAME) {
+            const fullPath = `/${CHAT_MOUNT}/${AUTHORS_NOTE_FILE_NAME}`;
+            const note = readAuthorsNoteFromBridge(this.bridge);
+            const editable = isPathEditable(fullPath, opts);
+            const content = editable ? withAuthorsNoteFrontmatter(note) : note.prompt;
+            return {
+                path: fullPath,
+                name: AUTHORS_NOTE_FILE_NAME,
+                kind: 'file',
+                size: utf8ByteLength(content),
+                writable: true,
+                mount: CHAT_MOUNT,
+                source: 'chat-authors-note',
+            };
+        }
+
+        if (clean === CHAT_CHARACTER_DIR) {
+            return {
+                path: `/${CHAT_MOUNT}/${CHAT_CHARACTER_DIR}`,
+                name: CHAT_CHARACTER_DIR,
+                kind: 'directory',
+                size: 0,
+                writable: true,
+                mount: CHAT_MOUNT,
+            };
+        }
+
+        const overrideField = CHAT_CHAR_OVERRIDE_BY_REL.get(clean);
+        if (overrideField) {
+            const overrides = readChatCharacterOverridesFromBridge(this.bridge);
+            const value = overrides[overrideField] ?? '';
+            const fullPath = `/${CHAT_MOUNT}/${clean}`;
+            return {
+                path: fullPath,
+                name: basenameOf(fullPath),
+                kind: 'file',
+                size: utf8ByteLength(value),
+                writable: true,
+                mount: CHAT_MOUNT,
+                source: 'chat-character-override',
+                overridden: value.length > 0,
+            };
+        }
+
+        return null;
+    }
+
+    async listDir(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        const clean = relPath.replace(/^\/+|\/+$/g, '');
+        if (!clean) {
+            const [varsStat, noteStat, charDirStat] = await Promise.all([
+                this.stat(VARIABLES_FILE_NAME, opts),
+                this.stat(AUTHORS_NOTE_FILE_NAME, opts),
+                this.stat(CHAT_CHARACTER_DIR, opts),
+            ]);
+            return sortStats(
+                [varsStat, noteStat, charDirStat].filter(
+                    (entry): entry is VfsEntryStat => entry !== null,
+                ),
+            );
+        }
+
+        if (clean === CHAT_CHARACTER_DIR) {
+            const stats = await Promise.all(
+                CHAT_CHAR_OVERRIDE_FILES.map((item) => this.stat(item.relPath, opts)),
+            );
+            return sortStats(stats.filter((entry): entry is VfsEntryStat => entry !== null));
+        }
+
+        return [];
+    }
+
+    async readFile(relPath: string, opts: VfsReadOptions = {}): Promise<string> {
+        const clean = relPath.replace(/^\/+|\/+$/g, '');
+        const fullPath = `/${CHAT_MOUNT}/${clean}`;
+
+        if (clean === VARIABLES_FILE_NAME) {
+            return await this.variablesMount.readFileForScope('chat', opts);
+        }
+
+        if (clean === AUTHORS_NOTE_FILE_NAME) {
+            const note = readAuthorsNoteFromBridge(this.bridge);
+            const editable = isPathEditable(fullPath, opts);
+            if (editable || opts.raw) {
+                return sliceLines(withAuthorsNoteFrontmatter(note), opts.startLine, opts.endLine);
+            }
+            let prompt = note.prompt;
+            if (prompt && this.templateEvaluator) {
+                prompt = await this.templateEvaluator(prompt, {
+                    ...opts,
+                    editable: false,
+                    path: fullPath,
+                    mount: CHAT_MOUNT,
+                });
+            }
+            return sliceLines(prompt, opts.startLine, opts.endLine);
+        }
+
+        const overrideField = CHAT_CHAR_OVERRIDE_BY_REL.get(clean);
+        if (overrideField) {
+            const overrides = readChatCharacterOverridesFromBridge(this.bridge);
+            let value = overrides[overrideField] ?? '';
+            const editable = isPathEditable(fullPath, opts);
+            if (value && !editable && !opts.raw && this.templateEvaluator) {
+                value = await this.templateEvaluator(value, {
+                    ...opts,
+                    editable: false,
+                    path: fullPath,
+                    mount: CHAT_MOUNT,
+                });
+            }
+            return sliceLines(value, opts.startLine, opts.endLine);
+        }
+
+        if (clean === CHAT_CHARACTER_DIR) {
+            throw new VfsError(`Path is a directory: ${fullPath}`, 'EISDIR', fullPath);
+        }
+        throw new VfsNotFoundError(fullPath);
+    }
+
+    async writeFile(relPath: string, content: string, opts: VfsWriteOptions = {}): Promise<void> {
+        const clean = relPath.replace(/^\/+|\/+$/g, '');
+        const fullPath = `/${CHAT_MOUNT}/${clean}`;
+
+        if (clean === VARIABLES_FILE_NAME) {
+            await this.variablesMount.writeFileForScope('chat', fullPath, content, opts);
+            return;
+        }
+
+        if (clean === AUTHORS_NOTE_FILE_NAME) {
+            const current = readAuthorsNoteFromBridge(this.bridge);
+            const next = parseAuthorsNoteWriteContent(content, current);
+            await writeAuthorsNoteToBridge(this.bridge, next);
+            return;
+        }
+
+        const overrideField = CHAT_CHAR_OVERRIDE_BY_REL.get(clean);
+        if (overrideField) {
+            const normalized = content.trim().length === 0 ? '' : content;
+            await writeChatCharacterOverridesToBridge(this.bridge, {
+                [overrideField]: normalized,
+            });
+            return;
+        }
+
+        if (clean === CHAT_CHARACTER_DIR || !clean) {
+            throw new VfsError(`Cannot write to directory: ${fullPath}`, 'EISDIR', fullPath);
+        }
+
+        throw new VfsReadOnlyError(
+            fullPath,
+            `Unsupported /${CHAT_MOUNT} path "${fullPath}". Valid paths: /chat/variables.json, /chat/authors_note.md, /chat/character/{system_prompt,scenario,example_dialogue}.md.`,
+        );
+    }
+
+    async editFile(
+        relPath: string,
+        oldText: string,
+        newText: string,
+        opts: VfsEditOptions = {},
+    ): Promise<ToolEditResult> {
+        const clean = relPath.replace(/^\/+|\/+$/g, '');
+        const fullPath = `/${CHAT_MOUNT}/${clean}`;
+
+        if (clean === VARIABLES_FILE_NAME) {
+            return await this.variablesMount.editFileForScope('chat', fullPath, oldText, newText, opts);
+        }
+
+        if (clean === AUTHORS_NOTE_FILE_NAME) {
+            const current = readAuthorsNoteFromBridge(this.bridge);
+            const serialized = withAuthorsNoteFrontmatter(current);
+            const ops = resolveEditOperations(oldText, newText, opts);
+            const applied = applyTextEdits({ path: fullPath, content: serialized, edits: ops });
+            if (!applied.ok || applied.updatedContent === undefined) {
+                return applied;
+            }
+            const next = parseAuthorsNoteWriteContent(applied.updatedContent, current);
+            await writeAuthorsNoteToBridge(this.bridge, next);
+            const finalSerialized = withAuthorsNoteFrontmatter(next);
+            return {
+                ok: true,
+                path: fullPath,
+                message: `Updated ${fullPath}`,
+                replacements: applied.replacements,
+                changedRanges: applied.changedRanges,
+                totalLines: countLines(finalSerialized),
+                bytes: utf8ByteLength(finalSerialized),
+            };
+        }
+
+        const overrideField = CHAT_CHAR_OVERRIDE_BY_REL.get(clean);
+        if (overrideField) {
+            const overrides = readChatCharacterOverridesFromBridge(this.bridge);
+            const current = overrides[overrideField] ?? '';
+            const ops = resolveEditOperations(oldText, newText, opts);
+            const applied = applyTextEdits({ path: fullPath, content: current, edits: ops });
+            if (!applied.ok || applied.updatedContent === undefined) {
+                return applied;
+            }
+            const normalized = applied.updatedContent.trim().length === 0 ? '' : applied.updatedContent;
+            await writeChatCharacterOverridesToBridge(this.bridge, {
+                [overrideField]: normalized,
+            });
+            return {
+                ok: true,
+                path: fullPath,
+                message: `Updated ${fullPath}`,
+                replacements: applied.replacements,
+                changedRanges: applied.changedRanges,
+                totalLines: countLines(normalized),
+                bytes: utf8ByteLength(normalized),
+            };
+        }
+
+        return {
+            ok: false,
+            code: 'ENOENT',
+            path: fullPath,
+            message: `File not found: ${fullPath}`,
+        };
+    }
+
+    async deleteFile(relPath: string, opts: VfsWriteOptions = {}): Promise<boolean> {
+        const clean = relPath.replace(/^\/+|\/+$/g, '');
+        if (clean === VARIABLES_FILE_NAME) {
+            return await this.variablesMount.deleteFileForScope('chat', opts);
+        }
+        if (clean === AUTHORS_NOTE_FILE_NAME) {
+            await writeAuthorsNoteToBridge(this.bridge, { prompt: '' });
+            return true;
+        }
+        const overrideField = CHAT_CHAR_OVERRIDE_BY_REL.get(clean);
+        if (overrideField) {
+            await writeChatCharacterOverridesToBridge(this.bridge, {
+                [overrideField]: '',
+            });
+            return true;
+        }
+        return false;
+    }
+
+    async listFiles(opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        const paths = [
+            VARIABLES_FILE_NAME,
+            AUTHORS_NOTE_FILE_NAME,
+            ...CHAT_CHAR_OVERRIDE_FILES.map((item) => item.relPath),
+        ];
+        const stats = await Promise.all(paths.map((p) => this.stat(p, opts)));
+        return sortStats(stats.filter((entry): entry is VfsEntryStat => entry !== null));
+    }
+
+    async collectSearchDocs(opts?: VfsTargetOptions): Promise<VfsSearchDocument[]> {
+        const docs: VfsSearchDocument[] = [];
+        docs.push(
+            await this.variablesMount.searchDocForScope(
+                'chat',
+                `/${CHAT_MOUNT}/${VARIABLES_FILE_NAME}`,
+                opts,
+            ),
+        );
+
+        const notePath = `/${CHAT_MOUNT}/${AUTHORS_NOTE_FILE_NAME}`;
+        const note = readAuthorsNoteFromBridge(this.bridge);
+        const noteEditable = isPathEditable(notePath, opts);
+        if (note.prompt || noteEditable) {
+            if (noteEditable) {
+                const frontmatter = withAuthorsNoteFrontmatter({ ...note, prompt: '' });
+                docs.push({
+                    path: notePath,
+                    title: AUTHORS_NOTE_FILE_NAME,
+                    content: note.prompt,
+                    frontmatter,
+                    contentLineOffset: frontmatter.split('\n').length - 1,
+                });
+            } else if (note.prompt) {
+                docs.push({
+                    path: notePath,
+                    title: AUTHORS_NOTE_FILE_NAME,
+                    content: note.prompt,
+                    contentLineOffset: 0,
+                });
+            }
+        }
+
+        const overrides = readChatCharacterOverridesFromBridge(this.bridge);
+        for (const item of CHAT_CHAR_OVERRIDE_FILES) {
+            const value = overrides[item.field];
+            if (value) {
+                docs.push({
+                    path: `/${CHAT_MOUNT}/${item.relPath}`,
+                    title: item.fileName,
+                    content: value,
+                });
+            }
+        }
+
+        return docs;
     }
 }

@@ -12,6 +12,7 @@ import {
     Button,
     EmptyState,
     FormField,
+    MediaAttachmentGallery,
     SegmentedControl,
     SelectInput,
     ShadowModal,
@@ -47,29 +48,29 @@ export interface SideSessionsPaneProps {
 type ScopeFilter = 'all' | SideSessionScope;
 
 const SCOPE_FILTER_OPTIONS: readonly { value: ScopeFilter; label: string }[] = [
-    { value: 'all', label: '全部作用域' },
-    { value: 'branch', label: '因果分支 (branch)' },
-    { value: 'chat', label: '聊天级 (chat)' },
+    { value: 'all', label: '全部范围' },
+    { value: 'branch', label: '随重生成回退' },
+    { value: 'chat', label: '整局聊天保留' },
 ];
 
 const SESSION_SCOPE_OPTIONS: readonly { value: SideSessionScope; label: string }[] = [
-    { value: 'branch', label: '因果分支 (branch · 随 Swipe 回滚)' },
-    { value: 'chat', label: '聊天级 (chat · 跨 Swipe 持久)' },
+    { value: 'branch', label: '随重生成回退（切换版本或重生成时回滚）' },
+    { value: 'chat', label: '整局聊天保留（跨分支持续保留）' },
 ];
 
 const AUTO_BRIDGE_MODE_OPTIONS: readonly { value: 'append' | 'replace'; label: string }[] = [
-    { value: 'append', label: '追加 (append · 保留往期通讯)' },
-    { value: 'replace', label: '覆写 (replace · 仅保留最新态势)' },
+    { value: 'append', label: '追加记录（保留历史内容）' },
+    { value: 'replace', label: '覆盖旧内容（只留最新结果）' },
 ];
 
 function roleLabel(role: SideSessionTranscriptEntry['role']): string {
     if (role === 'system') {
-        return 'System (冻结前缀 / 压缩摘要)';
+        return '系统提示 / 压缩摘要';
     }
     if (role === 'user') {
-        return '写卡脚本 / 输入 (user)';
+        return '输入内容';
     }
-    return '线外模型输出 (assistant)';
+    return 'AI 回复';
 }
 
 export function SideSessionsPane({ store }: SideSessionsPaneProps) {
@@ -110,7 +111,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
     const [newWatermarkHigh, setNewWatermarkHigh] = useState<string>('24000');
     const [newWatermarkLow, setNewWatermarkLow] = useState<string>('12000');
     const [enableAutoBridge, setEnableAutoBridge] = useState<boolean>(false);
-    const [bridgePath, setBridgePath] = useState<string>('/side/comms/npc.md');
+    const [bridgePath, setBridgePath] = useState<string>('/side/npc.md');
     const [bridgeTitle, setBridgeTitle] = useState<string>('');
     const [bridgeDelivery, setBridgeDelivery] = useState<SideClueDelivery>(defaultDelivery);
     const [bridgeMode, setBridgeMode] = useState<'append' | 'replace'>('append');
@@ -120,7 +121,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
 
     const connectionOptions = useMemo(
         () => [
-            { value: 'inherit', label: '跟随主连接 (inherit)' },
+            { value: 'inherit', label: '跟随主连接' },
             ...Object.values(settings.connections).map((conn) => ({
                 value: conn.id,
                 label: `${conn.name}${conn.model ? ` (${conn.model})` : ''}`,
@@ -144,7 +145,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
 
         const runtime = store.getSideGenRuntime();
         if (!runtime) {
-            setTranscriptError('SideGen 运行时未连接，无法拉取实时会话记录。');
+            setTranscriptError('支线运行时未连接，无法拉取实时对话记录。');
             return;
         }
 
@@ -153,7 +154,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             const entries = await runtime.getTranscript(session.id);
             setTranscriptEntries(entries);
         } catch (err) {
-            setTranscriptError(`加载会话记录失败：${formatErrorMessage(err)}`);
+            setTranscriptError(`加载对话记录失败：${formatErrorMessage(err)}`);
         } finally {
             setLoadingTranscript(false);
         }
@@ -164,11 +165,21 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             return;
         }
         const text = transcriptEntries
-            .map((entry) => `[${entry.role}]\n${formatTranscriptContent(entry)}`)
+            .map((entry) => {
+                const body = formatTranscriptContent(entry);
+                const mediaNote =
+                    entry.media && entry.media.length > 0
+                        ? entry.media
+                              .map((m, idx) => `[媒体: ${m.name ?? `${m.type}-${idx + 1}`}]`)
+                              .join('\n')
+                        : '';
+                const combined = [body, mediaNote].filter(Boolean).join('\n');
+                return `[${entry.role}]\n${combined}`;
+            })
             .join('\n\n---\n\n');
         const ok = await copyTextSafe(text);
         store.pushToast(
-            ok ? '已复制会话只读记录' : '复制失败，请手动选中复制',
+            ok ? '已复制对话记录' : '复制失败，请手动选中复制',
             ok ? 'success' : 'warning',
         );
     };
@@ -179,7 +190,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
         }
         const runtime = store.getSideGenRuntime();
         if (!runtime) {
-            store.pushToast('SideGen 运行时未连接，无法执行压缩', 'warning');
+            store.pushToast('支线运行时未连接，无法执行压缩', 'warning');
             return;
         }
 
@@ -189,17 +200,17 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             await store.refreshSideGenState(activeTarget);
             if (result.compacted) {
                 store.pushToast(
-                    `已压缩 ${session.id}，当前水位约 ${formatTokenCount(result.estimatedTokens)} tokens`,
+                    `已压缩 ${session.id}，当前长度约 ${formatTokenCount(result.estimatedTokens)} tokens`,
                     'success',
                 );
             } else {
                 store.pushToast(
-                    `${session.id} 当前历史不足压缩条件（约 ${formatTokenCount(result.estimatedTokens)} tokens）`,
+                    `${session.id} 当前历史较短，暂无需压缩（约 ${formatTokenCount(result.estimatedTokens)} tokens）`,
                     'primary',
                 );
             }
         } catch (err) {
-            store.pushToast(`压缩会话失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(`压缩对话失败：${formatErrorMessage(err)}`, 'error');
         } finally {
             setCompactingId(null);
         }
@@ -219,9 +230,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                 store.setSideSessions(sideSessions.filter((s) => s.id !== session.id));
             }
             setConfirmDeleteId(null);
-            store.pushToast(`已删除线外会话：${session.id}`, 'warning');
+            store.pushToast(`已删除支线对话：${session.id}`, 'warning');
         } catch (err) {
-            store.pushToast(`删除会话失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(`删除对话失败：${formatErrorMessage(err)}`, 'error');
         } finally {
             setDeletingId(null);
         }
@@ -236,7 +247,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
         setNewWatermarkHigh('24000');
         setNewWatermarkLow('12000');
         setEnableAutoBridge(false);
-        setBridgePath('/side/comms/npc.md');
+        setBridgePath('/side/npc.md');
         setBridgeTitle('');
         setBridgeDelivery(defaultDelivery);
         setBridgeMode('append');
@@ -251,16 +262,16 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
         }
         const runtime = store.getSideGenRuntime();
         if (!runtime) {
-            setCreateError('SideGen 运行时未连接，无法创建持久化线外会话。');
+            setCreateError('支线运行时未连接，无法新建支线对话。');
             return;
         }
         const title = newTitle.trim();
         if (!title) {
-            setCreateError('请填写会话名称。');
+            setCreateError('请填写对话名称。');
             return;
         }
         if (enableAutoBridge && !bridgePath.trim().startsWith('/side/')) {
-            setCreateError('自动桥接路径必须以 /side/ 开头。');
+            setCreateError('暗线笔记路径必须以 /side/ 开头。');
             return;
         }
 
@@ -291,7 +302,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             });
             await store.refreshSideGenState(activeTarget);
             setCreateModalOpen(false);
-            store.pushToast(`已创建线外会话：${created.id}`, 'success');
+            store.pushToast(`已创建支线对话：${created.id}`, 'success');
         } catch (err) {
             setCreateError(`创建失败：${formatErrorMessage(err)}`);
         } finally {
@@ -308,12 +319,12 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                 >
                     <div class="ag-row-wrap">
                         <SegmentedControl<ScopeFilter>
-                            ariaLabel="线外会话作用域筛选"
+                            ariaLabel="支线对话保存范围筛选"
                             value={scopeFilter}
                             options={SCOPE_FILTER_OPTIONS}
                             onChange={setScopeFilter}
                         />
-                        <Badge tone="neutral">共 {filteredSessions.length} 个会话</Badge>
+                        <Badge tone="neutral">共 {filteredSessions.length} 个对话</Badge>
                     </div>
 
                     <Button
@@ -322,15 +333,15 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                         icon={<IconPlus size={14} />}
                         onClick={openCreateModal}
                     >
-                        新建线外会话
+                        新建支线对话
                     </Button>
                 </div>
 
                 {filteredSessions.length === 0 ? (
                     <EmptyState
                         icon={<IconDatabase size={22} />}
-                        title={sideSessions.length === 0 ? '暂无线外持久会话' : '当前筛选下无会话'}
-                        description="线外持久会话复用独立 TrajectoryStore（线程键 side:<id>），0 占用主线上下文，并可配置 autoBridge 自动沉淀到 /side/* 线索。"
+                        title={sideSessions.length === 0 ? '暂无支线对话' : '当前筛选下无对话'}
+                        description="支线对话拥有独立的历史记录，不占用主聊天上下文，还可自动把结果存为 /side/* 暗线笔记。"
                         action={
                             <Button
                                 variant="secondary"
@@ -338,7 +349,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 icon={<IconPlus size={14} />}
                                 onClick={openCreateModal}
                             >
-                                新建线外会话
+                                新建支线对话
                             </Button>
                         }
                     />
@@ -383,10 +394,11 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                             ? 'ag-pill ag-pill-success'
                                                             : 'ag-pill ag-pill-warning'
                                                     }
+                                                    title={`scope: ${session.scope}`}
                                                 >
                                                     {session.scope === 'branch'
-                                                        ? 'branch · 因果分支'
-                                                        : 'chat · 聊天级'}
+                                                        ? '随重生成回退'
+                                                        : '整局聊天保留'}
                                                 </span>
                                                 <span class="ag-pill ag-pill-muted">
                                                     {connLabel}
@@ -403,14 +415,14 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                 }}
                                             >
                                                 <span>
-                                                    锚点：
+                                                    进度：
                                                     <code class="ag-mono">
                                                         {formatAnchor(session.anchor)}
                                                     </code>
-                                                    {session.scope === 'chat' ? ' (跨 Swipe)' : ''}
+                                                    {session.scope === 'chat' ? '（整局保留）' : ''}
                                                 </span>
                                                 <span>
-                                                    自动桥接：
+                                                    自动存为暗线笔记：
                                                     {session.autoBridge ? (
                                                         <>
                                                             <code
@@ -502,7 +514,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                         </div>
                                     </div>
 
-                                    <div class="ag-progress-track" aria-label="Token 水位进度">
+                                    <div class="ag-progress-track" aria-label="上下文长度进度">
                                         <div
                                             class="ag-progress-fill"
                                             style={{
@@ -515,15 +527,15 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                         <div
                                             class="ag-progress-marker"
                                             style={{ left: `${lowMarkerPct}%` }}
-                                            title={`低水位：${formatTokenCount(low)} tokens`}
+                                            title={`压缩后保留字数：${formatTokenCount(low)} tokens`}
                                         />
                                     </div>
 
                                     <div class="ag-side-session-stats">
                                         <span>
-                                            水位 {formatTokenCount(session.estimatedTokens)} /{' '}
-                                            {formatTokenCount(high)} tok (低水位{' '}
-                                            {formatTokenCount(low)})
+                                            长度 {formatTokenCount(session.estimatedTokens)} /{' '}
+                                            {formatTokenCount(high)} tok（压缩后保留{' '}
+                                            {formatTokenCount(low)}）
                                         </span>
                                         <span style={{ color: 'var(--success)', fontWeight: 600 }}>
                                             缓存命中 {session.lastCacheHitRate ?? '—'}
@@ -541,8 +553,8 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                 open={Boolean(transcriptSession)}
                 title={
                     transcriptSession
-                        ? `💬 只读会话记录 · ${transcriptSession.id}`
-                        : '只读会话记录'
+                        ? `只读对话记录 · ${transcriptSession.id}`
+                        : '只读对话记录'
                 }
                 maxWidth="680px"
                 onClose={() => setTranscriptSession(null)}
@@ -578,13 +590,13 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 style={{ justifyContent: 'space-between', gap: '8px' }}
                             >
                                 <span>
-                                    作用域：
+                                    保存范围：
                                     <strong>
                                         {transcriptSession.scope === 'branch'
-                                            ? '因果分支 (branch)'
-                                            : '聊天级 (chat)'}
+                                            ? '随重生成回退'
+                                            : '整局聊天保留'}
                                     </strong>{' '}
-                                    · 锚点：
+                                    · 进度：
                                     <code class="ag-mono">
                                         {formatAnchor(transcriptSession.anchor)}
                                     </code>
@@ -607,14 +619,14 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                     fontSize: '12px',
                                 }}
                             >
-                                正在加载只读对话轨迹…
+                                正在加载对话记录…
                             </div>
                         ) : transcriptError ? (
                             <div class="ag-banner ag-banner-warning">{transcriptError}</div>
                         ) : transcriptEntries.length === 0 ? (
                             <EmptyState
                                 title="暂无对话记录"
-                                description="该线外会话尚未发送过任何消息，可在「SDK 试跑」页签发送首条消息。"
+                                description="该支线对话还没有发过消息，可以去「接口调试」页签发第一条消息。"
                             />
                         ) : (
                             <div class="ag-side-transcript-list">
@@ -655,9 +667,18 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                 </span>
                                             ) : null}
                                         </div>
-                                        <div style={{ whiteSpace: 'pre-wrap' }}>
-                                            {formatTranscriptContent(entry)}
-                                        </div>
+                                        {entry.content ? (
+                                            <div style={{ whiteSpace: 'pre-wrap' }}>
+                                                {formatTranscriptContent(entry)}
+                                            </div>
+                                        ) : null}
+                                        {entry.media && entry.media.length > 0 ? (
+                                            <MediaAttachmentGallery
+                                                media={entry.media}
+                                                compact
+                                                contextId={`${transcriptSession.id}:${idx}`}
+                                            />
+                                        ) : null}
                                     </div>
                                 ))}
                             </div>
@@ -669,7 +690,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             {/* Create SideSession Modal */}
             <ShadowModal
                 open={createModalOpen}
-                title="＋ 新建线外持久会话 (SideSession)"
+                title="新建支线对话"
                 maxWidth="600px"
                 onClose={() => setCreateModalOpen(false)}
                 footer={
@@ -691,7 +712,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 void handleCreateSession();
                             }}
                         >
-                            {creating ? '创建中…' : '创建会话'}
+                            {creating ? '创建中…' : '创建对话'}
                         </Button>
                     </>
                 }
@@ -704,9 +725,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     ) : null}
 
                     <div class="ag-grid-2">
-                        <FormField label="会话名称" required>
+                        <FormField label="对话名称" required>
                             <TextInput
-                                ariaLabel="会话名称"
+                                ariaLabel="对话名称"
                                 value={newTitle}
                                 placeholder="例如：林晚（加密通讯）"
                                 disabled={creating}
@@ -715,11 +736,11 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                         </FormField>
 
                         <FormField
-                            label="会话 ID (可选)"
-                            hint="留空将自动生成；写卡脚本按此 ID 调用 send()"
+                            label="对话 ID（可选）"
+                            hint="留空将自动生成；角色卡脚本按此 ID 发消息"
                         >
                             <TextInput
-                                ariaLabel="会话 ID"
+                                ariaLabel="对话 ID"
                                 value={newId}
                                 placeholder="例如：phone:linwan"
                                 disabled={creating}
@@ -729,9 +750,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     </div>
 
                     <div class="ag-grid-2">
-                        <FormField label="作用域 (Scope)">
+                        <FormField label="保存范围">
                             <SelectInput<SideSessionScope>
-                                ariaLabel="会话作用域"
+                                ariaLabel="对话保存范围"
                                 value={newScope}
                                 options={SESSION_SCOPE_OPTIONS}
                                 disabled={creating}
@@ -741,7 +762,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
 
                         <FormField label="API 连接">
                             <SelectInput
-                                ariaLabel="会话 API 连接"
+                                ariaLabel="对话 API 连接"
                                 value={newConnectionId}
                                 options={connectionOptions}
                                 disabled={creating}
@@ -751,23 +772,23 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     </div>
 
                     <FormField
-                        label="冻结系统提示词 (Layer 0 System Prompt)"
-                        hint="创建后作为冻结静态前缀，享受显式缓存高命中率"
+                        label="系统设定（固定开头）"
+                        hint="创建后固定不变，可享受提示词缓存加速"
                     >
                         <TextAreaInput
-                            ariaLabel="系统提示词"
+                            ariaLabel="系统设定"
                             value={newSystemPrompt}
                             rows={4}
-                            placeholder="描述线外 NPC 身份、视野隔离边界与回复风格…"
+                            placeholder="描述支线角色身份、信息隔离要求与回复风格…"
                             disabled={creating}
                             onInput={setNewSystemPrompt}
                         />
                     </FormField>
 
                     <div class="ag-grid-2">
-                        <FormField label="高水位压缩阈值 (High Tokens)">
+                        <FormField label="自动压缩字数上限" hint="Tokens · 超过此长度自动压缩旧消息">
                             <TextInput
-                                ariaLabel="高水位阈值"
+                                ariaLabel="自动压缩字数上限"
                                 type="number"
                                 min={1000}
                                 value={newWatermarkHigh}
@@ -775,9 +796,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 onInput={setNewWatermarkHigh}
                             />
                         </FormField>
-                        <FormField label="低水位回落目标 (Low Tokens)">
+                        <FormField label="压缩后保留字数" hint="Tokens · 压缩后保留的最近对话长度">
                             <TextInput
-                                ariaLabel="低水位目标"
+                                ariaLabel="压缩后保留字数"
                                 type="number"
                                 min={500}
                                 value={newWatermarkLow}
@@ -790,46 +811,46 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     <ToggleSwitch
                         checked={enableAutoBridge}
                         disabled={creating}
-                        label="开启自动桥接到 /side/* 线索 (autoBridge)"
-                        description="每轮 send() 完成后自动同步更新对应 /side/* 文档与 xxHash"
+                        label="自动存为暗线笔记"
+                        description="每轮支线对话结束后，自动把结果写入指定的 /side/* 笔记"
                         onChange={setEnableAutoBridge}
                     />
 
                     {enableAutoBridge ? (
                         <div class="ag-stack-v">
                             <div class="ag-grid-2">
-                                <FormField label="桥接路径 (/side/*)" required>
+                                <FormField label="暗线笔记路径 (/side/*)" required>
                                     <TextInput
-                                        ariaLabel="桥接路径"
+                                        ariaLabel="暗线笔记路径"
                                         value={bridgePath}
-                                        placeholder="/side/comms/linwan.md"
+                                        placeholder="/side/linwan.md"
                                         disabled={creating}
                                         onInput={setBridgePath}
                                     />
                                 </FormField>
-                                <FormField label="线索标题">
+                                <FormField label="笔记标题">
                                     <TextInput
-                                        ariaLabel="桥接线索标题"
+                                        ariaLabel="暗线笔记标题"
                                         value={bridgeTitle}
-                                        placeholder="留空则使用会话名称"
+                                        placeholder="留空则使用对话名称"
                                         disabled={creating}
                                         onInput={setBridgeTitle}
                                     />
                                 </FormField>
                             </div>
                             <div class="ag-grid-2">
-                                <FormField label="主线投递策略">
+                                <FormField label="AI 如何看到这条笔记">
                                     <SelectInput<SideClueDelivery>
-                                        ariaLabel="桥接投递策略"
+                                        ariaLabel="笔记可见方式"
                                         value={bridgeDelivery}
                                         options={DELIVERY_SELECT_OPTIONS}
                                         disabled={creating}
                                         onChange={setBridgeDelivery}
                                     />
                                 </FormField>
-                                <FormField label="写入模式">
+                                <FormField label="写入方式">
                                     <SelectInput<'append' | 'replace'>
-                                        ariaLabel="桥接写入模式"
+                                        ariaLabel="笔记写入方式"
                                         value={bridgeMode}
                                         options={AUTO_BRIDGE_MODE_OPTIONS}
                                         disabled={creating}
@@ -837,9 +858,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                     />
                                 </FormField>
                             </div>
-                            <FormField label="雷达触发关键词" hint="逗号分隔">
+                            <FormField label="触发关键词" hint="逗号分隔">
                                 <TextInput
-                                    ariaLabel="桥接关键词"
+                                    ariaLabel="笔记触发关键词"
                                     value={bridgeKeywordsText}
                                     placeholder="例如：林晚, 老码头, 门禁卡"
                                     disabled={creating}

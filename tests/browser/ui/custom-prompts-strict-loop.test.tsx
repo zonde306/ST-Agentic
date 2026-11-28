@@ -581,4 +581,89 @@ describe('Studio UI: custom JSON prompt blocks & strict tool loop controls', () 
             activeHarness = null;
         }
     });
+
+    it('allows {{loreHint}}, {{sideHint}}, and {{authorsNote}} quick-insert on prefix, tail, and floating_tail blocks with neutral cache guidance in PromptsView', async () => {
+        await page.viewport(1280, 800);
+        activeHarness = createHarness('prompts');
+        await settleLayout(5);
+
+        const { dialog, shadowRoot } = getShellElements();
+
+        const addBtn = findButtonByText(shadowRoot, '添加');
+        expect(addBtn).toBeTruthy();
+        addBtn!.click();
+        await settleLayout(4);
+
+        const modal = shadowRoot.querySelector('.ag-modal') as HTMLElement;
+        expect(modal).toBeTruthy();
+
+        const nameInput = modal.querySelector('input[placeholder*="身份定义"]') as HTMLInputElement;
+        setInputValue(nameInput, 'Prefix 动态提醒接管块');
+
+        const placementSelect = modal.querySelector(
+            'select[aria-label="提示词注入位置"]',
+        ) as HTMLSelectElement;
+        expect(placementSelect).toBeTruthy();
+        expect(placementSelect.value).toBe('prefix');
+
+        const textarea = modal.querySelector('textarea.ag-code-textarea') as HTMLTextAreaElement;
+        expect(textarea).toBeTruthy();
+
+        // Hint text should be neutral (never forbidding Prefix placement)
+        const hintEl = modal.querySelector('[data-dynamic-macro-cache-hint="true"]');
+        expect(hintEl?.textContent).toContain('支持放入固定开头（Prefix）');
+        expect(hintEl?.textContent).not.toContain('请勿');
+        expect(hintEl?.textContent).not.toContain('不要放');
+
+        // Insert on prefix without restriction
+        for (const macro of ['{{loreHint}}', '{{sideHint}}', '{{authorsNote}}']) {
+            const btn = findButtonByText(modal, macro);
+            expect(btn, `prefix: expected quick-insert button ${macro}`).toBeTruthy();
+            expect(btn!.disabled).toBe(false);
+            btn!.click();
+            await settleLayout(2);
+        }
+        expect(textarea.value).toContain('{{loreHint}}');
+        expect(textarea.value).toContain('{{sideHint}}');
+        expect(textarea.value).toContain('{{authorsNote}}');
+
+        // Neutral status note appears when placed in prefix
+        const prefixNote = modal.querySelector('[data-dynamic-macro-prefix-note="true"]');
+        expect(prefixNote).toBeTruthy();
+        expect(prefixNote!.textContent).toContain('支持在此处接管插入位置');
+        expect(prefixNote!.textContent).not.toContain('不要放');
+
+        // Switch through tail and floating_tail: quick-insert buttons stay enabled & prefix note hides
+        for (const placement of ['tail', 'floating_tail'] as const) {
+            setSelectValue(placementSelect, placement);
+            await settleLayout(3);
+            expect(modal.querySelector('[data-dynamic-macro-prefix-note="true"]')).toBeNull();
+            const loreBtn = findButtonByText(modal, '{{loreHint}}');
+            expect(loreBtn).toBeTruthy();
+            expect(loreBtn!.disabled).toBe(false);
+            loreBtn!.click();
+            await settleLayout(2);
+        }
+
+        // Switch back to prefix and save the block cleanly
+        setSelectValue(placementSelect, 'prefix');
+        await settleLayout(3);
+        assertTouchTargetsAndInputs(shadowRoot, 'desktop:prompts:dynamic-macros-prefix');
+        assertNoHorizontalOverflow(dialog, shadowRoot, 'desktop:prompts:dynamic-macros-prefix');
+
+        const saveBtn = findButtonByText(modal, '添加');
+        expect(saveBtn).toBeTruthy();
+        saveBtn!.click();
+        await settleLayout(4);
+
+        const savedBlocks = resolveActivePreset(
+            activeHarness.store.getSnapshot().settings,
+        ).agents.main.promptBlocks;
+        const created = savedBlocks.find((b) => b.name === 'Prefix 动态提醒接管块');
+        expect(created).toBeTruthy();
+        expect(created!.placement).toBe('prefix');
+        expect(created!.content).toContain('{{loreHint}}');
+        expect(created!.content).toContain('{{sideHint}}');
+        expect(created!.content).toContain('{{authorsNote}}');
+    });
 });

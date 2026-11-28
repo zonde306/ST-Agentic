@@ -28,6 +28,16 @@ import {
     useStoreSlice,
 } from './shared';
 
+function getSummaryModeLabel(mode: string): string {
+    if (mode === 'llm_summary') {
+        return 'AI 摘要归档';
+    }
+    if (mode === 'truncate') {
+        return '截断归档';
+    }
+    return mode;
+}
+
 export function CacheStorageView({ store }: ConsoleViewProps) {
     const storageSettings = useStoreSlice(store, (s) => s.settings.storage);
 
@@ -67,7 +77,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             setOverview(storageData);
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            setErrorText(`读取缓存水位与存储遥测失败：${msg}`);
+            setErrorText(`读取历史归档与上下文状态失败：${msg}`);
         } finally {
             setLoading(false);
         }
@@ -148,12 +158,12 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                 prev.map((w) => (w.agentId === item.agentId ? updated : w)),
             );
             store.pushToast(
-                `${updated.agentName} 已完成分块归档（已归档 ${updated.archivedChunks} 块，回落至 ${formatCompactTokens(updated.currentTokens)} tokens）`,
+                `${updated.agentName} 已完成旧历史归档（已归档 ${updated.archivedChunks} 块，回落至 ${formatCompactTokens(updated.currentTokens)} tokens）`,
                 'success',
             );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`分块归档失败：${msg}`, 'error');
+            store.pushToast(`历史归档失败：${msg}`, 'error');
         } finally {
             setCompactingAgentId(null);
         }
@@ -168,12 +178,12 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             const report = await store.services.previewColdCompaction(storageSettings.keepDepth);
             setLastReport(report);
             store.pushToast(
-                `预览完成：可压平 ${report.flattenedEntries} 条冷记录，预计释放 ${formatBytes(report.freedBytes)}`,
+                `预览完成：可合并清理 ${report.flattenedEntries} 条旧记录，预计释放 ${formatBytes(report.freedBytes)}`,
                 'primary',
             );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`预览压平失败：${msg}`, 'error');
+            store.pushToast(`预览清理失败：${msg}`, 'error');
         } finally {
             setCompactionBusy(false);
         }
@@ -190,12 +200,12 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             const nextOverview = await store.services.getStorageOverview();
             setOverview(nextOverview);
             store.pushToast(
-                `冷层压平完成：已回收 ${report.removedLayers} 个分支层，释放 ${formatBytes(report.freedBytes)}`,
+                `存档体积清理完成：已回收 ${report.removedLayers} 个旧记录层，释放 ${formatBytes(report.freedBytes)}`,
                 'success',
             );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`冷层压平失败：${msg}`, 'error');
+            store.pushToast(`存档清理失败：${msg}`, 'error');
         } finally {
             setCompactionBusy(false);
         }
@@ -208,8 +218,8 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                 {/* Top Section: Persistent Agent Context Watermarks */}
                 <Card
-                    title="持久智能体上下文水位与分块归档 (KV Cache 保护)"
-                    subtitle="未跨过高水位 H 前严禁修改历史或折叠旧工具输出，到达 H 后在维护阶段原子归档回落至低水位 L。"
+                    title="对话长度与历史分块归档"
+                    subtitle="为了保住 AI 缓存命中率，对话未超出上限前不会改动旧记录；到达上限后会自动将较早的历史总结归档，回落到安全长度。"
                     actions={
                         <div class="ag-row-wrap">
                             <Button
@@ -231,7 +241,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 loading={loading}
                                 onClick={() => void loadTelemetry()}
                             >
-                                刷新遥测
+                                刷新状态
                             </Button>
                         </div>
                     }
@@ -239,13 +249,13 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                     {loading && watermarks.length === 0 ? (
                         <EmptyState
                             icon={<IconDatabase size={20} />}
-                            title="正在加载智能体水位状态..."
+                            title="正在加载上下文与归档状态..."
                         />
                     ) : watermarks.length === 0 ? (
                         <EmptyState
                             icon={<IconDatabase size={20} />}
-                            title="暂无活跃的持久智能体轨迹"
-                            description="当主叙事 Agent 或 sessionMode='persistent' 伴生智能体运行后，将在此展示各自上下文水位。"
+                            title="暂无连续记忆对话记录"
+                            description="主对话或开启了「连续记忆」的后台智能体运行后，这里会展示各自的上下文长度与历史归档进度。"
                         />
                     ) : (
                         <div class="ag-grid-3">
@@ -298,15 +308,18 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                                 }}
                                             >
                                                 <span>{formatTokenCount(w.currentTokens)} tokens</span>
-                                                <span style={{ color: 'var(--muted-foreground)' }}>
-                                                    H = {formatCompactTokens(w.highWatermark)}
+                                                <span
+                                                    style={{ color: 'var(--muted-foreground)' }}
+                                                    title={`自动归档上限 (highWatermark = ${w.highWatermark})`}
+                                                >
+                                                    上限 {formatCompactTokens(w.highWatermark)}
                                                 </span>
                                             </div>
 
                                             <div
                                                 class="ag-progress-track"
                                                 role="progressbar"
-                                                aria-label={`${w.agentName} 上下文水位`}
+                                                aria-label={`${w.agentName} 对话长度进度`}
                                                 aria-valuenow={w.currentTokens}
                                                 aria-valuemin={0}
                                                 aria-valuemax={w.highWatermark}
@@ -320,7 +333,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                                 />
                                                 <div
                                                     class="ag-progress-marker"
-                                                    title={`低水位 L = ${w.lowWatermark}`}
+                                                    title={`归档后保留目标：${w.lowWatermark} tokens (lowWatermark)`}
                                                     style={{ left: `${lowPct}%` }}
                                                 />
                                             </div>
@@ -334,10 +347,12 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                                 }}
                                             >
                                                 <span>
-                                                    L={formatCompactTokens(w.lowWatermark)} · 已归档{' '}
+                                                    保留 {formatCompactTokens(w.lowWatermark)} · 已归档{' '}
                                                     {w.archivedChunks} 块
                                                 </span>
-                                                <span>{w.summaryMode}</span>
+                                                <span title={w.summaryMode}>
+                                                    {getSummaryModeLabel(w.summaryMode)}
+                                                </span>
                                             </div>
 
                                             <Button
@@ -347,7 +362,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                                 disabled={Boolean(compactingAgentId)}
                                                 onClick={() => void handleCompactAgent(w)}
                                             >
-                                                立即分块归档
+                                                立即归档旧历史
                                             </Button>
                                         </div>
                                     </div>
@@ -359,16 +374,16 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                 {/* Bottom Section: ChatDataStore Cold-Layer Telemetry & Compaction */}
                 <Card
-                    title="ChatDataStore 存档冷层物理压平 (Storage Compaction)"
-                    subtitle="合并距今超过保留热深度的冷楼层增量覆盖并清理旧 Swipe 分支，防止 .jsonl 存档无限膨胀。"
+                    title="旧聊天存档体积清理"
+                    subtitle="将较早楼层的零散改动与旧版重生成分支合并清理，防止聊天记录文件越变越大。"
                     actions={
                         <ToggleSwitch
                             checked={storageSettings.autoCompact}
-                            label="自动压平"
+                            label="自动清理"
                             onChange={(checked) =>
                                 void updateStoragePatch(
                                     { autoCompact: checked },
-                                    `自动冷层压平已${checked ? '开启' : '关闭'}`,
+                                    `自动存档清理已${checked ? '开启' : '关闭'}`,
                                 )
                             }
                         />
@@ -387,7 +402,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     </div>
                                     {overview && overview.trajectoryBytes !== undefined ? (
                                         <div class="ag-field-hint">
-                                            轨迹检查点体积：{formatBytes(overview.trajectoryBytes)}
+                                            对话记忆快照体积：{formatBytes(overview.trajectoryBytes)}
                                         </div>
                                     ) : null}
                                 </div>
@@ -395,7 +410,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">活跃分支层数</div>
+                                    <div class="ag-field-label">待合并的历史层数</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px' }}
@@ -404,7 +419,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     </div>
                                     {overview && overview.trajectoryCheckpoints !== undefined ? (
                                         <div class="ag-field-hint">
-                                            轨迹检查点：{overview.trajectoryCheckpoints} 个
+                                            记忆检查点：{overview.trajectoryCheckpoints} 个
                                         </div>
                                     ) : null}
                                 </div>
@@ -412,7 +427,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">保留热深度 (keepDepth)</div>
+                                    <div class="ag-field-label">保留最近楼层数</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px' }}
@@ -421,7 +436,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     </div>
                                     {overview ? (
                                         <div class="ag-field-hint">
-                                            已压平水位：Message #{overview.compactedWatermark}
+                                            已清理至：第 #{overview.compactedWatermark} 楼
                                         </div>
                                     ) : null}
                                 </div>
@@ -429,7 +444,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">触发阈值 (sizeThreshold)</div>
+                                    <div class="ag-field-label">自动清理阈值</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px' }}
@@ -442,30 +457,30 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                         <div class="ag-grid-2">
                             <FormField
-                                label="保留热窗口深度 (keepDepth / 轮)"
-                                hint="最近 N 条消息保留完整分支隔离与未压平增量层。"
+                                label="保留最近完整分支的楼层数"
+                                hint="keepDepth · 最近 N 条消息保留完整的重生成与切换版本记录，不会被合并清理。"
                             >
                                 <TextInput
                                     type="number"
                                     min={1}
                                     step={1}
                                     value={keepDepthDraft}
-                                    ariaLabel="保留热窗口深度"
+                                    ariaLabel="保留最近完整分支的楼层数"
                                     onInput={handleKeepDepthCommit}
                                     onChange={handleKeepDepthCommit}
                                 />
                             </FormField>
 
                             <FormField
-                                label="自动压平体积阈值 (sizeThreshold / KiB)"
-                                hint={`当前等价：${formatBytes(storageSettings.sizeThreshold)}（${storageSettings.sizeThreshold.toLocaleString()} bytes）`}
+                                label="自动清理体积阈值 (KiB)"
+                                hint={`sizeThreshold · 超过此大小时自动触发清理。当前等价：${formatBytes(storageSettings.sizeThreshold)}（${storageSettings.sizeThreshold.toLocaleString()} bytes）`}
                             >
                                 <TextInput
                                     type="number"
                                     min={16}
                                     step={16}
                                     value={thresholdKbDraft}
-                                    ariaLabel="体积触发阈值 KiB"
+                                    ariaLabel="自动清理体积阈值 KiB"
                                     onInput={handleThresholdKbCommit}
                                     onChange={handleThresholdKbCommit}
                                 />
@@ -474,8 +489,8 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                         <ToggleSwitch
                             checked={storageSettings.pruneLegacy}
-                            label="压平时同步清理旧版残留字段 (pruneLegacy)"
-                            description="压平冷层后移除已合并的旧版 cg_data / wi_overrides 冗余快照"
+                            label="清理时顺便移除旧版冗余数据"
+                            description="pruneLegacy · 清理完成后删掉已合并的旧版残留快照（cg_data / wi_overrides），进一步瘦身"
                             onChange={(checked) =>
                                 void updateStoragePatch({ pruneLegacy: checked })
                             }
@@ -495,22 +510,22 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 >
                                     <strong>
                                         {lastReport.dryRun
-                                            ? '压平预览报告 (Dry Run · 未实际写入)'
-                                            : '冷层物理压平执行报告'}
+                                            ? '清理效果预览（试算 · 未实际修改）'
+                                            : '存档体积清理执行报告'}
                                     </strong>
                                     <Badge tone={lastReport.dryRun ? 'primary' : 'success'}>
                                         释放 {formatBytes(lastReport.freedBytes)}
                                     </Badge>
                                 </div>
                                 <div class="ag-row-wrap" style={{ gap: '10px', fontSize: '12px' }}>
-                                    <span>压缩楼层：{lastReport.compactedMessages} 条</span>
-                                    <span>移除冷层：{lastReport.removedLayers} 个</span>
-                                    <span>压平条目：{lastReport.flattenedEntries} 条</span>
+                                    <span>合并楼层：{lastReport.compactedMessages} 条</span>
+                                    <span>回收旧层：{lastReport.removedLayers} 个</span>
+                                    <span>合并条目：{lastReport.flattenedEntries} 条</span>
                                     {lastReport.prunedScratchFiles !== undefined ? (
-                                        <span>清理冷草稿：{lastReport.prunedScratchFiles} 个</span>
+                                        <span>清理旧草稿：{lastReport.prunedScratchFiles} 个</span>
                                     ) : null}
                                     {lastReport.prunedCheckpoints !== undefined ? (
-                                        <span>裁剪检查点：{lastReport.prunedCheckpoints} 个</span>
+                                        <span>精简检查点：{lastReport.prunedCheckpoints} 个</span>
                                     ) : null}
                                     <span>
                                         体积：{formatBytes(lastReport.estimatedBytesBefore)} →{' '}
@@ -519,13 +534,13 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     {lastReport.trajectoryBytesBefore !== undefined
                                         && lastReport.trajectoryBytesAfter !== undefined ? (
                                             <span>
-                                                轨迹：{formatBytes(lastReport.trajectoryBytesBefore)} →{' '}
+                                                记忆快照：{formatBytes(lastReport.trajectoryBytesBefore)} →{' '}
                                                 {formatBytes(lastReport.trajectoryBytesAfter)}
                                             </span>
                                         ) : null}
                                     <span>
-                                        水位：#{lastReport.previousWatermark} → #
-                                        {lastReport.newWatermark}
+                                        清理进度：第 #{lastReport.previousWatermark} 楼 → 第 #
+                                        {lastReport.newWatermark} 楼
                                     </span>
                                 </div>
                             </div>
@@ -538,7 +553,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 loading={compactionBusy}
                                 onClick={() => void handlePreviewCompaction()}
                             >
-                                预览压平
+                                预览清理效果
                             </Button>
                             <Button
                                 variant="primary"
@@ -546,7 +561,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 loading={compactionBusy}
                                 onClick={() => void handleRunCompaction()}
                             >
-                                立即压平
+                                立即清理存档
                             </Button>
                         </div>
                     </div>

@@ -245,7 +245,11 @@ function buildSyncVfsReader(
 
         const rel = normalized.startsWith('/') ? normalized.slice(1) : normalized;
 
-        if (normalized === '/state/chat_variables.json' || rel === 'vars/chat') {
+        if (
+            normalized === '/chat/variables.json'
+            || normalized === '/state/chat_variables.json'
+            || rel === 'vars/chat'
+        ) {
             const staged = store
                 .listPending(target)
                 .find((item) => item.ns === DATA_NAMESPACES.VARIABLES && item.key === CHAT_VARIABLES_DOC_KEY);
@@ -255,7 +259,11 @@ function buildSyncVfsReader(
             return JSON.stringify(bridge.readChatVariables(), null, 2);
         }
 
-        if (normalized === '/state/global_variables.json' || rel === 'vars/global') {
+        if (
+            normalized === '/global/variables.json'
+            || normalized === '/state/global_variables.json'
+            || rel === 'vars/global'
+        ) {
             const staged = store
                 .listPending(target)
                 .find((item) => item.ns === DATA_NAMESPACES.VARIABLES && item.key === GLOBAL_VARIABLES_DOC_KEY);
@@ -263,6 +271,29 @@ function buildSyncVfsReader(
                 return staged.entry.deleted ? '{}' : staged.entry.content;
             }
             return JSON.stringify(bridge.readGlobalVariables(), null, 2);
+        }
+
+        if (normalized === '/state/last_user.md' || normalized === '/state/last_assistant.md') {
+            const wantUser = normalized === '/state/last_user.md';
+            const chatHistory = bridge.getChat();
+            const upperIdx = Math.min(target.messageId, chatHistory.length - 1);
+            for (let idx = upperIdx; idx >= 0; idx -= 1) {
+                const msg = chatHistory[idx];
+                if (!msg || msg.isSystem) {
+                    continue;
+                }
+                if (wantUser && !msg.isUser) {
+                    continue;
+                }
+                if (!wantUser && msg.isUser) {
+                    continue;
+                }
+                const text = typeof msg.mes === 'string' ? msg.mes.trim() : '';
+                if (text) {
+                    return text;
+                }
+            }
+            return '';
         }
 
         if (
@@ -310,6 +341,18 @@ function buildSyncVfsReader(
 
         if (rel.startsWith('chat/')) {
             const key = rel.slice('chat/'.length);
+            if (key === 'authors_note.md') {
+                return bridge.readAuthorsNote().prompt;
+            }
+            if (key === 'character/system_prompt.md') {
+                return bridge.readChatCharacterOverrides().system_prompt ?? '';
+            }
+            if (key === 'character/scenario.md') {
+                return bridge.readChatCharacterOverrides().scenario ?? '';
+            }
+            if (key === 'character/example_dialogue.md') {
+                return bridge.readChatCharacterOverrides().mes_example ?? '';
+            }
             return readNamespaceEntrySync(store, DATA_NAMESPACES.FILES, key, target) ?? '';
         }
 
@@ -326,6 +369,9 @@ function buildSyncVfsReader(
             }
             const fields = bridge.getCharacterFields();
             const fieldKey = key.replace(/\.md$/i, '');
+            if (fieldKey === 'example_dialogue') {
+                return fields.mes_example ?? fields[fieldKey] ?? '';
+            }
             return fields[key] ?? fields[fieldKey] ?? '';
         }
 

@@ -230,7 +230,7 @@ function FallbackConsoleView({
                                     </div>
                                     <div class="ag-field-hint">
                                         {Object.keys(activePreset.agents).length} 个智能体 ·{' '}
-                                        {activePreset.triggers.length} 条触发器
+                                        {activePreset.triggers.length} 条自动任务
                                     </div>
                                 </div>
                             </div>
@@ -249,12 +249,12 @@ function FallbackConsoleView({
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">因果锚点 / 轨迹</div>
+                                    <div class="ag-field-label">当前消息进度 / 运行记录</div>
                                     <div style={{ fontWeight: 600, marginTop: '4px' }} class="ag-mono">
                                         #{state.activeTarget.messageId}#{state.activeTarget.swipeId}
                                     </div>
                                     <div class="ag-field-hint">
-                                        {state.traces.length} 条运行轨迹 · {state.backgroundTasks.length} 个后台任务
+                                        {state.traces.length} 条运行日志 · {state.backgroundTasks.length} 个后台任务
                                     </div>
                                 </div>
                             </div>
@@ -351,9 +351,9 @@ function AgenticShellContent() {
     const runModeOptions = useMemo(
         () =>
             [
-                { value: 'off', label: '关闭', title: '扩展完全休眠' },
-                { value: 'companion', label: '伴生', title: '保留 ST 原生生成 + 后台触发' },
-                { value: 'takeover', label: '接管', title: 'ST-Agentic 全链路接管与缓存优化' },
+                { value: 'off', label: '关闭', title: '完全关闭扩展功能' },
+                { value: 'companion', label: '伴生', title: '保留酒馆原生回复，同时运行后台自动任务' },
+                { value: 'takeover', label: '接管', title: '由 ST-Agentic 接管回复生成，开启工具调用与缓存优化' },
             ] as const,
         [],
     );

@@ -1,5 +1,7 @@
 import type {
     AuthorUndoMeta,
+    BindLorebookInput,
+    BindLorebookResult,
     CreateSideSessionOptions,
     EmbedAgenticOptions,
     EmbedAgenticResult,
@@ -12,11 +14,13 @@ import type {
     HostExtensionCapabilities,
     HostImportUrlResult,
     HostPersonaEntry,
+    HostPersonaPatch,
     HostPresetInfo,
     HostRegexScript,
     HostRuntimeSyncOptions,
     HostRuntimeSyncResult,
     HostSettingsScope,
+    LorebookReferences,
     MessageTarget,
     RawLoreEntry,
     SideClueDelivery,
@@ -36,6 +40,7 @@ import type {
     WorldInfoBookSnapshot,
     WorldInfoEntryUpsert,
 } from '../types';
+export type { BindLorebookInput, BindLorebookResult, HostPersonaPatch, LorebookReferences };
 
 /**
  * Authoring anti-corruption bridge (`author` and `full` assistant modes + clue WI export).
@@ -60,6 +65,24 @@ export interface HostAuthorBridge {
 
     /** Return the active character's primary bound World Info book name, or `null` if none. */
     getPrimaryWorldName(): Promise<string | null>;
+
+    /** Return the current chat's bound World Info book name, or `null` if none. */
+    getChatWorldName?(): Promise<string | null>;
+
+    /** Bind or unbind the current chat's World Info lorebook (optionally creating it if missing). */
+    bindChatLorebook?(input: BindLorebookInput): Promise<BindLorebookResult>;
+
+    /** Bind or unbind the active character card's primary World Info lorebook (optionally creating it if missing). */
+    bindPrimaryLorebook?(input: BindLorebookInput): Promise<BindLorebookResult>;
+
+    /** Check where a World Info book is referenced (chat, character primary/extra, global). */
+    getLorebookReferences?(bookName: string): Promise<LorebookReferences>;
+
+    /** Read the currently active player persona, or `null` when unavailable. */
+    getActivePersona?(): Promise<HostPersonaEntry | null>;
+
+    /** Update the currently active player persona without requiring global `stAdmin` mode. */
+    updateActivePersona?(patch: HostPersonaPatch): Promise<HostPersonaEntry>;
 
     /** Read raw entries of a World Info book directly (preserving raw `@@` decorators & EJS). */
     readWorldInfoBook(bookName: string): Promise<WorldInfoBookSnapshot | null>;

@@ -32,6 +32,7 @@ export interface RadarCandidate {
     title: string;
     status: 'unread' | 'updated';
     matchedKeywords: string[];
+    secondaryKeys?: string[];
     charCount: number;
     contentHash: string;
     order: number;
@@ -43,4 +44,18 @@ export interface RadarScanResult {
     totalMatched: number;
     overflowCount: number;
     hintXml: string;
+}
+
+/** Global SillyTavern World Info scan & activation settings exposed via `HostBridge`. */
+export interface HostWorldInfoSettings {
+    scanDepth: number;
+    recursive: boolean;
+    maxRecursionSteps: number;
+    caseSensitive: boolean;
+    matchWholeWords: boolean;
+    useGroupScoring: boolean;
+    minActivations: number;
+    minActivationsDepthMax: number;
+    budgetPercent: number;
+    budgetCap: number;
 }

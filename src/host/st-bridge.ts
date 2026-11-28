@@ -22,6 +22,7 @@ import {
     updateMessageBlock,
     updateViewMessageIds,
 } from '@st/script.js';
+import * as stScriptModule from '@st/script.js';
 import { MEDIA_SOURCE, MEDIA_TYPE } from '@st/scripts/constants.js';
 import { eventSource, event_types } from '@st/scripts/events.js';
 import { extension_settings, saveMetadataDebounced } from '@st/scripts/extensions.js';
@@ -36,6 +37,7 @@ import {
     selected_world_info,
     world_info,
 } from '@st/scripts/world-info.js';
+import * as stWorldInfoModule from '@st/scripts/world-info.js';
 
 import {
     type CreateChatMessageInput,
@@ -72,7 +74,10 @@ import { AUTO_PROMPT_MACRO_ALIAS_LOWER_SET } from '@/core/context';
 import { applyRegexRules } from '@/core/regex';
 import type { ChatDataStore } from '@/core/store';
 import type {
+    ChatAuthorsNote,
+    ChatCharacterOverrides,
     ChatMessageSnapshot,
+    HostWorldInfoSettings,
     MediaAttachment,
     MessageTarget,
     RawLoreEntry,
@@ -91,7 +96,7 @@ import {
     isInternalMessageRenderEmit,
 } from './render-events';
 import { STAdminBridge } from './st-admin-bridge';
-import { STAuthorBridge } from './st-author-bridge';
+import { STAuthorBridge, convertRawStLoreEntry } from './st-author-bridge';
 
 export const DEFAULT_EXTENSION_SETTINGS_KEY = 'Agentic';
 export {
@@ -171,45 +176,7 @@ export interface STHostBridgeOptions {
     getEjsFeatures?: GetEjsFeaturesHook;
     reportCompatWarning?: ReportCompatWarningHook;
     executeSlashCommand?: ExecuteSlashCommandHook;
-}
-
-interface RawStLoreEntry {
-    uid?: number | string;
-    key?: string[] | string;
-    keys?: string[] | string;
-    keysecondary?: string[] | string;
-    secondaryKeys?: string[] | string;
-    comment?: string;
-    content?: string;
-    constant?: boolean;
-    selective?: boolean;
-    selectiveLogic?: number;
-    order?: number;
-    position?: number | string;
-    depth?: number;
-    role?: number;
-    disable?: boolean;
-    enabled?: boolean;
-    probability?: number;
-    useProbability?: boolean;
-    scanDepth?: number;
-    caseSensitive?: boolean | null;
-    matchWholeWords?: boolean | number | null;
-}
-
-function normalizeStringArray(value: unknown): string[] {
-    if (Array.isArray(value)) {
-        return value
-            .map((item) => (typeof item === 'string' ? item.trim() : String(item ?? '').trim()))
-            .filter(Boolean);
-    }
-    if (typeof value === 'string') {
-        return value
-            .split(',')
-            .map((item) => item.trim())
-            .filter(Boolean);
-    }
-    return [];
+    setFloatingPrompt?: () => void;
 }
 
 function parseNumericUid(rawUid: unknown, fallback: number): number {
@@ -261,42 +228,7 @@ function cloneChatSnapshot(raw: unknown, index: number): ChatMessageSnapshot {
 }
 
 function convertStLoreEntry(worldName: string, rawInput: unknown, fallbackIndex: number): RawLoreEntry {
-    const raw = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as RawStLoreEntry;
-    const keys = normalizeStringArray(raw.key ?? raw.keys);
-    const keysecondary = normalizeStringArray(raw.keysecondary ?? raw.secondaryKeys);
-
-    const ext = isPlainRecord(rawInput) && isPlainRecord((rawInput as { extensions?: unknown }).extensions)
-        ? ((rawInput as { extensions: Record<string, unknown> }).extensions)
-        : undefined;
-    const rawOutlet =
-        typeof (raw as { outletName?: unknown }).outletName === 'string'
-            ? (raw as { outletName: string }).outletName
-            : typeof ext?.outlet_name === 'string'
-                ? ext.outlet_name
-                : '';
-    const trimmedOutlet = rawOutlet.trim();
-
-    return {
-        world: worldName,
-        uid: parseNumericUid(raw.uid, fallbackIndex),
-        comment: typeof raw.comment === 'string' ? raw.comment : '',
-        content: typeof raw.content === 'string' ? raw.content : '',
-        keys,
-        keysecondary,
-        constant: Boolean(raw.constant),
-        selective: raw.selective !== undefined ? Boolean(raw.selective) : true,
-        selectiveLogic: typeof raw.selectiveLogic === 'number' ? raw.selectiveLogic : 0,
-        disable: raw.disable !== undefined ? Boolean(raw.disable) : raw.enabled === false,
-        position: typeof raw.position === 'number' ? raw.position : 0,
-        depth: typeof raw.depth === 'number' ? raw.depth : 4,
-        order: typeof raw.order === 'number' ? raw.order : 100,
-        role: typeof raw.role === 'number' ? raw.role : 0,
-        ...(trimmedOutlet ? { outletName: trimmedOutlet } : {}),
-        ...(raw.caseSensitive !== undefined ? { caseSensitive: raw.caseSensitive } : {}),
-        ...(raw.matchWholeWords !== undefined ? { matchWholeWords: raw.matchWholeWords } : {}),
-        ...(typeof raw.probability === 'number' ? { probability: raw.probability } : {}),
-        ...(typeof raw.useProbability === 'boolean' ? { useProbability: raw.useProbability } : {}),
-    };
+    return convertRawStLoreEntry(worldName, rawInput, fallbackIndex);
 }
 
 function resolveMediaType(mediaType?: MediaAttachment['type']): string {
@@ -335,6 +267,20 @@ function cloneHostValue<T>(value: T): T {
         return structuredClone(value);
     } catch {
         return JSON.parse(JSON.stringify(value)) as T;
+    }
+}
+
+function getOptionalModuleExport<T = unknown>(mod: unknown, key: string): T | undefined {
+    if (!mod || typeof mod !== 'object') {
+        return undefined;
+    }
+    try {
+        if (!(key in (mod as Record<string, unknown>))) {
+            return undefined;
+        }
+        return (mod as Record<string, unknown>)[key] as T | undefined;
+    } catch {
+        return undefined;
     }
 }
 
@@ -471,6 +417,7 @@ export class STHostBridge implements HostBridge {
     private getStoreFn?: () => ChatDataStore | undefined;
     private getSettingsFn?: () => Settings | undefined;
     private resolveFileMacroSyncFn?: (path: string) => string;
+    private setFloatingPromptFn?: () => void;
     private onAgenticSettingsReloadFn?: () => Promise<void> | void;
     private cachedLorebooks = new Map<string, RawLoreEntry[]>();
     private promptTransformDepth = 0;
@@ -499,6 +446,7 @@ export class STHostBridge implements HostBridge {
         this.getStoreFn = options.getStore;
         this.getSettingsFn = options.getSettings;
         this.resolveFileMacroSyncFn = options.resolveFileMacroSync;
+        this.setFloatingPromptFn = options.setFloatingPrompt;
         if (options.evaluateOptionalEjs) {
             this.evaluateOptionalEjs = options.evaluateOptionalEjs;
         }
@@ -517,6 +465,9 @@ export class STHostBridge implements HostBridge {
         this.author = new STAuthorBridge({
             getSettings: () => this.getSettingsFn?.(),
             getStore: () => this.getStoreFn?.(),
+            onLorebookChanged: () => {
+                this.clearLorebookCache();
+            },
         });
         this.admin = new STAdminBridge({
             getExecuteSlashCommand: () => this.executeSlashCommand,
@@ -1218,13 +1169,33 @@ export class STHostBridge implements HostBridge {
             return '';
         };
 
+        const chatMeta = (chat_metadata && typeof chat_metadata === 'object'
+            ? chat_metadata
+            : {}) as Record<string, unknown>;
+        const pickChatOverride = (value: unknown): string | undefined =>
+            typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+
         const mapped: Record<string, string> = {
             description: pickString(v2.description, currentChar?.description, cardFields.description),
             personality: pickString(v2.personality, currentChar?.personality, cardFields.personality),
-            scenario: pickString(v2.scenario, currentChar?.scenario, cardFields.scenario),
-            mes_example: pickString(v2.mes_example, currentChar?.mes_example, cardFields.mesExamples),
+            scenario: pickString(
+                pickChatOverride(chatMeta.scenario),
+                v2.scenario,
+                currentChar?.scenario,
+                cardFields.scenario,
+            ),
+            mes_example: pickString(
+                pickChatOverride(chatMeta.mes_example),
+                v2.mes_example,
+                currentChar?.mes_example,
+                cardFields.mesExamples,
+            ),
             creator_notes: pickString(v2.creator_notes, currentChar?.creatorcomment),
-            system_prompt: pickString(v2.system_prompt, cardFields.system),
+            system_prompt: pickString(
+                pickChatOverride(chatMeta.system_prompt),
+                v2.system_prompt,
+                cardFields.system,
+            ),
             post_history_instructions: pickString(
                 v2.post_history_instructions,
                 cardFields.jailbreak,
@@ -1296,6 +1267,305 @@ export class STHostBridge implements HostBridge {
 
         this.cachedLorebooks = nextCache;
         return result;
+    }
+
+    getWorldInfoSettings(): HostWorldInfoSettings {
+        let snapshot: Record<string, unknown> | undefined;
+        const getSettingsFn = getOptionalModuleExport<unknown>(
+            stWorldInfoModule,
+            'getWorldInfoSettings',
+        );
+        if (typeof getSettingsFn === 'function') {
+            try {
+                const raw = (getSettingsFn as () => unknown)();
+                if (isPlainRecord(raw)) {
+                    snapshot = raw;
+                }
+            } catch {
+                // Fall back to direct module properties & ST defaults.
+            }
+        }
+
+        const readField = (key: string): unknown =>
+            snapshot && Object.prototype.hasOwnProperty.call(snapshot, key)
+                ? snapshot[key]
+                : getOptionalModuleExport<unknown>(stWorldInfoModule, key);
+
+        const readNum = (key: string, fallback: number): number => {
+            const val = readField(key);
+            if (typeof val === 'number' && Number.isFinite(val)) {
+                return val;
+            }
+            if (typeof val === 'string' && val.trim() !== '') {
+                const parsed = Number(val);
+                if (Number.isFinite(parsed)) {
+                    return parsed;
+                }
+            }
+            return fallback;
+        };
+        const readBool = (key: string, fallback: boolean): boolean => {
+            const val = readField(key);
+            return typeof val === 'boolean' ? val : fallback;
+        };
+
+        return {
+            scanDepth: Math.max(0, Math.trunc(readNum('world_info_depth', 2))),
+            recursive: readBool('world_info_recursive', false),
+            maxRecursionSteps: Math.max(0, Math.trunc(readNum('world_info_max_recursion_steps', 0))),
+            caseSensitive: readBool('world_info_case_sensitive', false),
+            matchWholeWords: readBool('world_info_match_whole_words', false),
+            useGroupScoring: readBool('world_info_use_group_scoring', false),
+            minActivations: Math.max(0, Math.trunc(readNum('world_info_min_activations', 0))),
+            minActivationsDepthMax: Math.max(
+                0,
+                Math.trunc(readNum('world_info_min_activations_depth_max', 0)),
+            ),
+            budgetPercent: Math.max(0, readNum('world_info_budget', 25)),
+            budgetCap: Math.max(0, Math.trunc(readNum('world_info_budget_cap', 0))),
+        };
+    }
+
+    readAuthorsNote(): ChatAuthorsNote {
+        const meta = this.getMetadata();
+        const extRoot = extension_settings as Record<string, unknown> | undefined;
+        const extNote = isPlainRecord(extRoot?.note) ? extRoot.note : {};
+
+        const readInt = (primary: unknown, secondary: unknown, fallback: number): number => {
+            if (typeof primary === 'number' && Number.isFinite(primary)) {
+                return Math.trunc(primary);
+            }
+            if (typeof primary === 'string' && primary.trim() !== '') {
+                const parsed = Number(primary);
+                if (Number.isFinite(parsed)) {
+                    return Math.trunc(parsed);
+                }
+            }
+            if (typeof secondary === 'number' && Number.isFinite(secondary)) {
+                return Math.trunc(secondary);
+            }
+            return fallback;
+        };
+
+        return {
+            prompt:
+                typeof meta.note_prompt === 'string'
+                    ? meta.note_prompt
+                    : typeof extNote.default === 'string'
+                      ? extNote.default
+                      : '',
+            interval: Math.max(0, readInt(meta.note_interval, extNote.defaultInterval, 1)),
+            depth: Math.max(0, readInt(meta.note_depth, extNote.defaultDepth, 4)),
+            position: readInt(meta.note_position, extNote.defaultPosition, 1),
+            role: readInt(meta.note_role, extNote.defaultRole, 0),
+        };
+    }
+
+    async writeAuthorsNote(note: Partial<ChatAuthorsNote>): Promise<void> {
+        if (chat_metadata && typeof chat_metadata === 'object') {
+            const meta = chat_metadata as Record<string, unknown>;
+            if (note.prompt !== undefined) {
+                meta.note_prompt = String(note.prompt);
+            }
+            if (note.interval !== undefined && Number.isFinite(Number(note.interval))) {
+                meta.note_interval = Math.max(0, Math.trunc(Number(note.interval)));
+            }
+            if (note.depth !== undefined && Number.isFinite(Number(note.depth))) {
+                meta.note_depth = Math.max(0, Math.trunc(Number(note.depth)));
+            }
+            if (note.position !== undefined && Number.isFinite(Number(note.position))) {
+                meta.note_position = Math.trunc(Number(note.position));
+            }
+            if (note.role !== undefined && Number.isFinite(Number(note.role))) {
+                meta.note_role = Math.trunc(Number(note.role));
+            }
+        }
+
+        const current = this.readAuthorsNote();
+
+        if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+            const promptEl = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+                '#extension_floating_prompt',
+            );
+            if (promptEl) {
+                promptEl.value = current.prompt;
+            }
+            const intervalEl = document.querySelector<HTMLInputElement>('#extension_floating_interval');
+            if (intervalEl) {
+                intervalEl.value = String(current.interval);
+            }
+            const depthEl = document.querySelector<HTMLInputElement>('#extension_floating_depth');
+            if (depthEl) {
+                depthEl.value = String(current.depth);
+            }
+            const roleEl = document.querySelector<HTMLSelectElement | HTMLInputElement>(
+                '#extension_floating_role',
+            );
+            if (roleEl) {
+                roleEl.value = String(current.role);
+            }
+            const posRadio = document.querySelector<HTMLInputElement>(
+                `input[name="extension_floating_position"][value="${current.position}"]`,
+            );
+            if (posRadio) {
+                posRadio.checked = true;
+            }
+        }
+
+        let calledSetFloatingPrompt = false;
+        if (typeof this.setFloatingPromptFn === 'function') {
+            this.setFloatingPromptFn();
+            calledSetFloatingPrompt = true;
+        } else {
+            const globalFn = (globalThis as { setFloatingPrompt?: unknown }).setFloatingPrompt;
+            if (typeof globalFn === 'function') {
+                try {
+                    (globalFn as () => void)();
+                    calledSetFloatingPrompt = true;
+                } catch {
+                    // Ignore host floating prompt sync errors.
+                }
+            }
+        }
+
+        if (!calledSetFloatingPrompt && typeof window !== 'undefined') {
+            try {
+                const authorsNoteUrl = '/scripts/authors-note.js';
+                const authorsNoteMod = (await import(
+                    /* webpackIgnore: true */ authorsNoteUrl
+                )) as {
+                    setFloatingPrompt?: () => void;
+                };
+                if (typeof authorsNoteMod?.setFloatingPrompt === 'function') {
+                    authorsNoteMod.setFloatingPrompt();
+                    calledSetFloatingPrompt = true;
+                }
+            } catch {
+                // Ignore when ST authors-note module is unavailable in headless/test runs.
+            }
+        }
+
+        if (!calledSetFloatingPrompt) {
+            const ctxSetExtPrompt = (
+                globalThis as {
+                    SillyTavern?: { getContext?: () => { setExtensionPrompt?: unknown } | undefined };
+                }
+            ).SillyTavern?.getContext?.()?.setExtensionPrompt;
+            const setExtPromptFn =
+                getOptionalModuleExport<unknown>(stScriptModule, 'setExtensionPrompt')
+                ?? ctxSetExtPrompt;
+            if (typeof setExtPromptFn === 'function') {
+                const extRoot = extension_settings as Record<string, unknown> | undefined;
+                const extNote = isPlainRecord(extRoot?.note) ? extRoot.note : {};
+                const enabled = current.interval > 0;
+                (
+                    setExtPromptFn as (
+                        key: string,
+                        value: string,
+                        position: number,
+                        depth: number,
+                        scan?: boolean,
+                        role?: number,
+                    ) => void
+                )(
+                    '2_floating_prompt',
+                    enabled ? current.prompt : '',
+                    enabled ? current.position : -1,
+                    current.depth,
+                    Boolean(extNote.allowWIScan),
+                    current.role,
+                );
+            }
+        }
+
+        if (typeof saveMetadataDebounced === 'function') {
+            saveMetadataDebounced();
+        } else {
+            const saveMetadataFn = getOptionalModuleExport<unknown>(stScriptModule, 'saveMetadata');
+            if (typeof saveMetadataFn === 'function') {
+                await (saveMetadataFn as () => Promise<void> | void)();
+            } else {
+                saveChatDebounced();
+            }
+        }
+    }
+
+    readChatCharacterOverrides(): ChatCharacterOverrides {
+        const meta = this.getMetadata();
+        const result: ChatCharacterOverrides = {};
+        if (typeof meta.system_prompt === 'string' && meta.system_prompt.length > 0) {
+            result.system_prompt = meta.system_prompt;
+        }
+        if (typeof meta.scenario === 'string' && meta.scenario.length > 0) {
+            result.scenario = meta.scenario;
+        }
+        if (typeof meta.mes_example === 'string' && meta.mes_example.length > 0) {
+            result.mes_example = meta.mes_example;
+        }
+        return result;
+    }
+
+    async writeChatCharacterOverrides(overrides: Partial<ChatCharacterOverrides>): Promise<void> {
+        if (chat_metadata && typeof chat_metadata === 'object') {
+            const meta = chat_metadata as Record<string, unknown>;
+            if (overrides.system_prompt !== undefined) {
+                meta.system_prompt = String(overrides.system_prompt);
+            }
+            if (overrides.scenario !== undefined) {
+                meta.scenario = String(overrides.scenario);
+            }
+            if (overrides.mes_example !== undefined) {
+                meta.mes_example = String(overrides.mes_example);
+            }
+        }
+
+        const saveMetadataFn = getOptionalModuleExport<unknown>(stScriptModule, 'saveMetadata');
+        if (typeof saveMetadataFn === 'function') {
+            await (saveMetadataFn as () => Promise<void> | void)();
+        } else if (typeof saveMetadataDebounced === 'function') {
+            saveMetadataDebounced();
+        } else {
+            saveChatDebounced();
+        }
+    }
+
+    getChatWorldName(): string | null {
+        const meta = this.getMetadata();
+        const metadataKey = typeof METADATA_KEY === 'string' && METADATA_KEY ? METADATA_KEY : 'world_info';
+        const raw = meta[metadataKey];
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        return trimmed || null;
+    }
+
+    async setChatWorldName(bookName: string | null): Promise<void> {
+        const metadataKey = typeof METADATA_KEY === 'string' && METADATA_KEY ? METADATA_KEY : 'world_info';
+        const trimmed = typeof bookName === 'string' ? bookName.trim() : '';
+
+        if (chat_metadata && typeof chat_metadata === 'object') {
+            const meta = chat_metadata as Record<string, unknown>;
+            if (trimmed) {
+                meta[metadataKey] = trimmed;
+            } else {
+                delete meta[metadataKey];
+            }
+        }
+
+        if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll<HTMLElement>('.chat_lorebook_button').forEach((btn) => {
+                btn.classList?.toggle?.('world_set', Boolean(trimmed));
+            });
+        }
+
+        this.clearLorebookCache();
+
+        const saveMetadataFn = getOptionalModuleExport<unknown>(stScriptModule, 'saveMetadata');
+        if (typeof saveMetadataFn === 'function') {
+            await (saveMetadataFn as () => Promise<void> | void)();
+        } else if (typeof saveMetadataDebounced === 'function') {
+            saveMetadataDebounced();
+        } else {
+            saveChatDebounced();
+        }
     }
 
     substituteMacros(text: string, overrides?: Record<string, string>): string {

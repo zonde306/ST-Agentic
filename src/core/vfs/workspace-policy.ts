@@ -51,7 +51,33 @@ export function isInstructionDocPath(rawPath: string): boolean {
     if (lower.startsWith('/preset/') && lower !== '/preset/agents.md') {
         return true;
     }
-    if (lower.startsWith('/global/') && lower !== '/global/agents.md') {
+    if (
+        lower.startsWith('/global/')
+        && lower !== '/global/agents.md'
+        && lower !== '/global/variables.json'
+    ) {
+        return true;
+    }
+    return false;
+}
+
+const INTERNAL_SCRIPT_DIR_RE = /^\/(?:preset|workspace)\/(?:triggers|scripts|tools)\//i;
+const INTERNAL_CONTROL_HEADER_RE =
+    /^\s*(?:@@(?:trigger[\w-]*|tool[\w-]*|script[\w-]*|replace[\w-]*|variables_[\w-]*|append_output[\w-]*|replace_output[\w-]*|evaluate_ejs[\w-]*|json_schema|zod_schema|agent|generate_before|generate_after|render_before|render_after|only_preload|dont_activate|initial_variables)\b|\[(?:generate:(?:before|after)|initvar|initialvariables)\])/i;
+
+/**
+ * Whether a `/preset/*` or `/workspace/*` file is an internal trigger, tool, or script
+ * definition that should be hidden from non-editable listing and searching.
+ */
+export function isInternalTriggerOrScriptFile(rawPath: string, content?: string): boolean {
+    const normalized = safeNormalizePath(rawPath);
+    if (!normalized) {
+        return false;
+    }
+    if (INTERNAL_SCRIPT_DIR_RE.test(normalized)) {
+        return true;
+    }
+    if (typeof content === 'string' && content.length > 0 && INTERNAL_CONTROL_HEADER_RE.test(content)) {
         return true;
     }
     return false;

@@ -10,12 +10,14 @@ import {
     compileRegexPattern,
     type CompiledRegexResult,
     type RegexSender,
+    ruleMatchesStage,
     shouldApplyRegexRule,
     testRegexRule,
 } from '@/core/regex';
 import type { RegexRule, RegexStage } from '@/core/types';
 import {
     Badge,
+    type BadgeTone,
     Button,
     Card,
     CodeEditor,
@@ -113,30 +115,89 @@ function collectHighlightSegments(
     }
 }
 
-function stageTone(stage: RegexStage): 'success' | 'primary' | 'warning' {
-    if (stage === 'display') {
-        return 'success';
+const ALL_REGEX_STAGES: readonly RegexStage[] = ['display', 'ingest', 'lore_read', 'compact'];
+
+interface RegexStageMeta {
+    value: RegexStage;
+    label: string;
+    shortLabel: string;
+    description: string;
+    tone: BadgeTone;
+}
+
+const REGEX_STAGE_META: Record<RegexStage, RegexStageMeta> = {
+    display: {
+        value: 'display',
+        label: '展示清洗',
+        shortLabel: '展示清洗',
+        description: '仅在界面展示时替换，不改写发给 AI 的持久历史',
+        tone: 'success',
+    },
+    ingest: {
+        value: 'ingest',
+        label: '入库清洗',
+        shortLabel: '入库清洗',
+        description: '消息进入上下文轨时清洗一次并固化，保持缓存命中',
+        tone: 'primary',
+    },
+    lore_read: {
+        value: 'lore_read',
+        label: '世界书读取清洗',
+        shortLabel: '世界书读取',
+        description: '读取世界书条目并完成模板求值后执行清洗',
+        tone: 'warning',
+    },
+    compact: {
+        value: 'compact',
+        label: '历史归档过滤',
+        shortLabel: '历史归档过滤',
+        description: '高水位分块归档至历史记录及生成摘要前过滤冗余内容',
+        tone: 'neutral',
+    },
+};
+
+function getRuleStages(rule: Pick<RegexRule, 'stage' | 'stages'>): RegexStage[] {
+    if (Array.isArray(rule.stages) && rule.stages.length > 0) {
+        const deduped: RegexStage[] = [];
+        for (const s of rule.stages) {
+            if (ALL_REGEX_STAGES.includes(s) && !deduped.includes(s)) {
+                deduped.push(s);
+            }
+        }
+        if (deduped.length > 0) {
+            return deduped;
+        }
     }
-    if (stage === 'ingest') {
-        return 'primary';
-    }
-    return 'warning';
+    return [ALL_REGEX_STAGES.includes(rule.stage) ? rule.stage : 'display'];
+}
+
+function stageTone(stage: RegexStage): BadgeTone {
+    return REGEX_STAGE_META[stage]?.tone ?? 'neutral';
 }
 
 function stageLabel(stage: RegexStage): string {
-    if (stage === 'display') {
-        return 'display (展示美化)';
+    return REGEX_STAGE_META[stage]?.label ?? stage;
+}
+
+function stageShortLabel(stage: RegexStage): string {
+    return REGEX_STAGE_META[stage]?.shortLabel ?? stage;
+}
+
+function senderLabel(sender: RegexSender): string {
+    if (sender === 'user') {
+        return '用户消息';
     }
-    if (stage === 'ingest') {
-        return 'ingest (入轨固化)';
+    if (sender === 'lore') {
+        return '世界书';
     }
-    return 'lore_read (世界书读取)';
+    return '助手回复';
 }
 
 interface RegexLiveComparisonProps {
     rule: RegexRule;
     allRules: readonly RegexRule[];
     sampleText: string;
+    previewStage: RegexStage;
     sender: RegexSender;
     previewMode: 'single' | 'stage_pipeline';
 }
@@ -145,6 +206,7 @@ function RegexLiveComparison({
     rule,
     allRules,
     sampleText,
+    previewStage,
     sender,
     previewMode,
 }: RegexLiveComparisonProps) {
@@ -158,7 +220,8 @@ function RegexLiveComparison({
         [compiled, sampleText],
     );
 
-    const wouldRunInPipeline = shouldApplyRegexRule(rule, rule.stage, sender);
+    const matchesSelectedStage = ruleMatchesStage(rule, previewStage);
+    const wouldRunInPipeline = shouldApplyRegexRule(rule, previewStage, sender);
 
     const effectiveRules = useMemo(
         () => allRules.map((item) => (item.id === rule.id ? rule : item)),
@@ -170,15 +233,18 @@ function RegexLiveComparison({
             return null;
         }
         return applyRegexRulesWithReport(sampleText, effectiveRules, {
-            stage: rule.stage,
+            stage: previewStage,
             sender,
         });
-    }, [effectiveRules, previewMode, rule.stage, sampleText, sender]);
+    }, [effectiveRules, previewMode, previewStage, sampleText, sender]);
 
     const outputText =
         previewMode === 'stage_pipeline' && pipelineReport
             ? pipelineReport.output
             : singleResult.output;
+
+    const previewStageName = stageLabel(previewStage);
+    const previewSenderName = senderLabel(sender);
 
     return (
         <div class="ag-stack-v">
@@ -194,8 +260,10 @@ function RegexLiveComparison({
                 )}
                 <Badge tone={wouldRunInPipeline ? 'primary' : 'warning'}>
                     {wouldRunInPipeline
-                        ? `当前 ${rule.stage} + ${sender} 生效`
-                        : `当前 ${rule.stage} + ${sender} 不触发（受启用/发送方开关过滤）`}
+                        ? `当前「${previewStageName} · ${previewSenderName}」生效`
+                        : !matchesSelectedStage
+                            ? `当前规则未勾选「${previewStageName}」阶段`
+                            : `当前「${previewStageName} · ${previewSenderName}」不触发（受启用或来源开关过滤）`}
                 </Badge>
                 {compiled.ok && compiled.isLiteral ? (
                     <Badge tone="neutral">纯文本字面匹配</Badge>
@@ -211,7 +279,7 @@ function RegexLiveComparison({
             <div class="ag-grid-2">
                 <div style={{ minWidth: 0 }}>
                     <div class="ag-field-label" style={{ marginBottom: '6px' }}>
-                        样本命中高亮 (Input Match Highlight)
+                        样本命中高亮
                     </div>
                     <pre class="ag-pre" style={{ minHeight: '110px' }}>
                         {highlights.segments.map((seg, idx) =>
@@ -238,8 +306,8 @@ function RegexLiveComparison({
                 <div style={{ minWidth: 0 }}>
                     <div class="ag-field-label" style={{ marginBottom: '6px' }}>
                         {previewMode === 'stage_pipeline'
-                            ? `阶段管线串联输出 (${rule.stage})`
-                            : '单条规则替换后输出 (Replaced Output)'}
+                            ? `阶段管线串联输出（${previewStageName}）`
+                            : '单条规则替换后输出'}
                     </div>
                     <pre
                         class="ag-pre"
@@ -279,6 +347,10 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
 
     // Live test state kept local so typing in pattern/replace/sample never remounts inputs.
     const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_TEXT);
+    const [previewStage, setPreviewStage] = useState<RegexStage>(() => {
+        const firstRule = activePreset.regexRules[0];
+        return firstRule ? getRuleStages(firstRule)[0] : 'display';
+    });
     const [sender, setSender] = useState<RegexSender>('assistant');
     const [previewMode, setPreviewMode] = useState<'single' | 'stage_pipeline'>('single');
 
@@ -298,6 +370,25 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
     const activeRule: RegexRule | undefined =
         activePreset.regexRules.find((r) => r.id === selectedRuleId)
         ?? activePreset.regexRules[0];
+
+    const activeStages = useMemo(
+        () => (activeRule ? getRuleStages(activeRule) : ['display'] as RegexStage[]),
+        [activeRule],
+    );
+
+    const activeRuleIdForSync = activeRule?.id ?? '';
+    useEffect(() => {
+        if (!activeRule) {
+            return;
+        }
+        const primaryStage = getRuleStages(activeRule)[0];
+        setPreviewStage(primaryStage);
+        if (primaryStage === 'lore_read') {
+            setSender('lore');
+        } else {
+            setSender((prev) => (prev === 'lore' ? 'assistant' : prev));
+        }
+    }, [activeRuleIdForSync]);
 
     const mutatePreset = (updater: (preset: typeof activePreset) => typeof activePreset) => {
         void store.updateSettings((prev) => {
@@ -528,11 +619,14 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                 {activePreset.regexRules.length === 0 ? (
                     <EmptyState
                         title="暂无正则规则"
-                        description="点击上方「新增规则」创建 display / ingest / lore_read 规则。"
+                        description="点击上方「新增规则」创建展示清洗、入库清洗、世界书读取清洗或历史归档过滤规则。"
                     />
                 ) : (
                     activePreset.regexRules.map((rule, index) => {
                         const selected = activeRule?.id === rule.id;
+                        const stages = getRuleStages(rule);
+                        const shownStages = stages.slice(0, 2);
+                        const extraStageCount = stages.length - shownStages.length;
                         return (
                             <button
                                 key={rule.id}
@@ -554,7 +648,20 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                     <span class="ag-list-item-title">
                                         #{index + 1} · {rule.name}
                                     </span>
-                                    <Badge tone={stageTone(rule.stage)}>{rule.stage}</Badge>
+                                    <span
+                                        class="ag-row-wrap"
+                                        style={{ gap: '4px' }}
+                                        title={stages.map((s) => `${stageLabel(s)} (${s})`).join('、')}
+                                    >
+                                        {shownStages.map((s) => (
+                                            <Badge key={s} tone={stageTone(s)}>
+                                                {stageShortLabel(s)}
+                                            </Badge>
+                                        ))}
+                                        {extraStageCount > 0 ? (
+                                            <Badge tone="neutral">+{extraStageCount}</Badge>
+                                        ) : null}
+                                    </span>
                                 </div>
                                 <div class="ag-list-item-meta">
                                     <span class="ag-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -582,6 +689,40 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         }
         : undefined;
 
+    const handleToggleRuleStage = (targetStage: RegexStage) => {
+        if (!activeRule) {
+            return;
+        }
+        const current = getRuleStages(activeRule);
+        const alreadySelected = current.includes(targetStage);
+        if (alreadySelected && current.length <= 1) {
+            store.pushToast('每条规则至少需保留一个生效阶段', 'warning');
+            return;
+        }
+        const nextStages = alreadySelected
+            ? current.filter((s) => s !== targetStage)
+            : ALL_REGEX_STAGES.filter((s) => current.includes(s) || s === targetStage);
+
+        mutateActiveRule((r) => ({
+            ...r,
+            stage: nextStages[0],
+            stages: nextStages,
+        }));
+
+        const nextPreviewStage = alreadySelected
+            ? (previewStage === targetStage ? nextStages[0] : previewStage)
+            : targetStage;
+        setPreviewStage(nextPreviewStage);
+        if (nextPreviewStage === 'lore_read') {
+            setSender('lore');
+        } else if (sender === 'lore') {
+            setSender('assistant');
+        }
+    };
+
+    const hasChatStage = activeStages.some((s) => s !== 'lore_read');
+    const hasLoreStage = activeStages.includes('lore_read');
+
     const detailPane = activeRule && effectivePreviewRule ? (
         <div class="ag-view-scroll ag-thin-scroll">
             <div class="ag-stack-v">
@@ -589,12 +730,17 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                     title={
                         <span class="ag-row-wrap">
                             <span>{activeRule.name}</span>
-                            <Badge tone={stageTone(activeRule.stage)}>
-                                {stageLabel(activeRule.stage)}
-                            </Badge>
+                            {activeStages.slice(0, 3).map((s) => (
+                                <Badge key={s} tone={stageTone(s)}>
+                                    {stageLabel(s)}
+                                </Badge>
+                            ))}
+                            {activeStages.length > 3 ? (
+                                <Badge tone="neutral">+{activeStages.length - 3}</Badge>
+                            ) : null}
                         </span>
                     }
-                    subtitle="自研独立正则引擎（无深度回改，100% 守护 Prefix KV Cache）"
+                    subtitle="独立正则过滤引擎（按阶段精准清洗，不回改历史前缀以守护缓存命中）"
                     actions={
                         <div class="ag-row-wrap">
                             <ToggleSwitch
@@ -653,6 +799,41 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                     }
                 >
                     <div class="ag-stack-v">
+                        <FormField
+                            label="生效阶段（可多选）"
+                            hint={activeStages
+                                .map((s) => `${stageLabel(s)} (${s})：${REGEX_STAGE_META[s].description}`)
+                                .join('；')}
+                        >
+                            <div
+                                class="ag-row-wrap"
+                                role="group"
+                                aria-label="生效阶段选择"
+                            >
+                                {ALL_REGEX_STAGES.map((stage) => {
+                                    const meta = REGEX_STAGE_META[stage];
+                                    const selected = activeStages.includes(stage);
+                                    return (
+                                        <button
+                                            key={stage}
+                                            type="button"
+                                            aria-pressed={selected}
+                                            data-regex-stage-toggle={stage}
+                                            title={`${meta.label} (${meta.value})：${meta.description}`}
+                                            class={
+                                                selected
+                                                    ? 'ag-btn ag-btn-secondary ag-btn-sm ag-btn-active'
+                                                    : 'ag-btn ag-btn-secondary ag-btn-sm'
+                                            }
+                                            onClick={() => handleToggleRuleStage(stage)}
+                                        >
+                                            <span class="ag-btn-label">{meta.label}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </FormField>
+
                         <div class="ag-grid-2">
                             <FormField label="规则名称" required>
                                 <TextInput
@@ -664,30 +845,8 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="执行阶段 (缓存安全三档)"
-                                hint="display 仅美化 DOM；ingest 入轨固化进轨迹；lore_read 读世界书后清洗"
-                            >
-                                <SelectInput<RegexStage>
-                                    value={activeRule.stage}
-                                    options={[
-                                        { value: 'display', label: 'display (纯 DOM 美化，不改持久轨)' },
-                                        { value: 'ingest', label: 'ingest (入轨一次性清洗并永久固化)' },
-                                        { value: 'lore_read', label: 'lore_read (VFS 读世界书后清洗)' },
-                                    ]}
-                                    onChange={(stage) => {
-                                        if (stage === 'lore_read') {
-                                            setSender('lore');
-                                        } else if (sender === 'lore') {
-                                            setSender('assistant');
-                                        }
-                                        mutateActiveRule((r) => ({ ...r, stage }));
-                                    }}
-                                />
-                            </FormField>
-
-                            <FormField
-                                label="查找正则 (/pattern/flags 或纯文本)"
-                                hint="支持 /.../gimsuy 语法；不含首尾斜杠则按纯文本字面匹配"
+                                label="查找正则"
+                                hint="支持 /pattern/gimsuy 语法；不含首尾斜杠则按纯文本字面匹配"
                             >
                                 <TextInput
                                     id="regex-pattern-input"
@@ -698,54 +857,56 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                     onChange={patternDraft.onChange}
                                 />
                             </FormField>
-
-                            <FormField
-                                label="替换为 (支持 $1, $2, $<name>)"
-                                hint="留空即删除匹配片段"
-                            >
-                                <TextInput
-                                    id="regex-replace-input"
-                                    className="ag-mono"
-                                    value={replaceDraft.value}
-                                    placeholder="[思考已折叠: $1]"
-                                    onInput={replaceDraft.onInput}
-                                    onChange={replaceDraft.onChange}
-                                />
-                            </FormField>
                         </div>
 
-                        {activeRule.stage !== 'lore_read' ? (
+                        <FormField
+                            label="替换为"
+                            hint="支持 $1、$2、$<name> 捕获组引用；留空即删除匹配片段"
+                        >
+                            <TextInput
+                                id="regex-replace-input"
+                                className="ag-mono"
+                                value={replaceDraft.value}
+                                placeholder="[思考已折叠: $1]"
+                                onInput={replaceDraft.onInput}
+                                onChange={replaceDraft.onChange}
+                            />
+                        </FormField>
+
+                        {hasChatStage ? (
                             <div class="ag-grid-2">
                                 <ToggleSwitch
                                     checked={activeRule.applyToUser}
                                     onChange={(applyToUser) =>
                                         mutateActiveRule((r) => ({ ...r, applyToUser }))
                                     }
-                                    label="作用于用户消息 (applyToUser)"
-                                    description="发送或渲染用户楼层时匹配"
+                                    label="作用于用户消息"
+                                    description="applyToUser · 展示、入库或历史归档过滤用户楼层时匹配"
                                 />
                                 <ToggleSwitch
                                     checked={activeRule.applyToAssistant}
                                     onChange={(applyToAssistant) =>
                                         mutateActiveRule((r) => ({ ...r, applyToAssistant }))
                                     }
-                                    label="作用于助手回复 (applyToAssistant)"
-                                    description="生成落盘或渲染 AI 回复楼层时匹配"
+                                    label="作用于助手回复"
+                                    description="applyToAssistant · 展示、入库或历史归档过滤助手回复时匹配"
                                 />
                             </div>
-                        ) : (
+                        ) : null}
+
+                        {hasLoreStage ? (
                             <div class="ag-banner ag-banner-warning">
-                                <span class="ag-mono">lore_read</span> 阶段专门在 VFS 读取{' '}
-                                <span class="ag-mono">/lorebooks/*</span> 完成宏/EJS 求值后执行一次，不受用户/助手发送方开关影响。
+                                <strong>世界书读取清洗</strong>（<span class="ag-mono">lore_read</span>）在读取{' '}
+                                <span class="ag-mono">/lorebooks/*</span> 并完成宏与模板求值后执行，不受用户/助手来源开关限制。
                             </div>
-                        )}
+                        ) : null}
                     </div>
                 </Card>
 
                 {/* Focus-Preserving Live Sample Comparison Pane */}
                 <Card
-                    title="实时正则替换对比测试（防失焦局部刷新）"
-                    subtitle="输入正则表达式、替换文本或测试样本时，光标准确保留在原输入框内"
+                    title="实时正则替换对比测试"
+                    subtitle="支持按阶段（含历史归档过滤）和消息来源即时预览单条规则或完整管线效果"
                     actions={
                         <SegmentedControl<'single' | 'stage_pipeline'>
                             ariaLabel="正则预览模式"
@@ -759,20 +920,39 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                     }
                 >
                     <div class="ag-stack-v">
-                        <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
-                            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-foreground)' }}>
-                                模拟来源 (Sender)
-                            </span>
-                            <SegmentedControl<RegexSender>
-                                ariaLabel="模拟消息来源"
-                                value={sender}
-                                options={[
-                                    { value: 'assistant', label: 'Assistant 回复' },
-                                    { value: 'user', label: 'User 输入' },
-                                    { value: 'lore', label: 'Lore 世界书' },
-                                ]}
-                                onChange={setSender}
-                            />
+                        <div class="ag-grid-2">
+                            <FormField label="测试阶段" htmlFor="regex-preview-stage-select">
+                                <SelectInput<RegexStage>
+                                    id="regex-preview-stage-select"
+                                    ariaLabel="测试阶段"
+                                    value={previewStage}
+                                    options={ALL_REGEX_STAGES.map((stage) => ({
+                                        value: stage,
+                                        label: `${stageLabel(stage)} (${stage})`,
+                                    }))}
+                                    onChange={(nextStage) => {
+                                        setPreviewStage(nextStage);
+                                        if (nextStage === 'lore_read') {
+                                            setSender('lore');
+                                        } else if (sender === 'lore') {
+                                            setSender('assistant');
+                                        }
+                                    }}
+                                />
+                            </FormField>
+
+                            <FormField label="模拟消息来源">
+                                <SegmentedControl<RegexSender>
+                                    ariaLabel="模拟消息来源"
+                                    value={sender}
+                                    options={[
+                                        { value: 'assistant', label: '助手回复' },
+                                        { value: 'user', label: '用户消息' },
+                                        { value: 'lore', label: '世界书' },
+                                    ]}
+                                    onChange={setSender}
+                                />
+                            </FormField>
                         </div>
 
                         <FormField label="测试样本文本">
@@ -781,7 +961,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 className="ag-mono"
                                 rows={4}
                                 value={sampleText}
-                                placeholder="粘贴需要测试的对话或世界书片段..."
+                                placeholder="粘贴需要测试的对话、世界书或历史归档片段..."
                                 onInput={setSampleText}
                             />
                         </FormField>
@@ -790,6 +970,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             rule={effectivePreviewRule}
                             allRules={activePreset.regexRules}
                             sampleText={sampleText}
+                            previewStage={previewStage}
                             sender={sender}
                             previewMode={previewMode}
                         />

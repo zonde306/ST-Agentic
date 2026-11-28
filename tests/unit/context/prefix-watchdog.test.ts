@@ -564,7 +564,7 @@ describe('KV Cache Prefix Watchdog (15 Continuous Turns)', () => {
             prevRequestForAssert: null, // Post-compaction baseline turn
         });
         expect(String(t9.firstReq.messages[t9.firstReq.messages.length - 1].content)).toContain('<lore-hint>');
-        expect(String(t9.firstReq.messages[t9.firstReq.messages.length - 1].content)).toContain('[未读] /lorebooks/霜烬纪元/银莲花结社档案-5.md');
+        expect(String(t9.firstReq.messages[t9.firstReq.messages.length - 1].content)).toContain('[未读] 银莲花结社档案 (/lorebooks/霜烬纪元/银莲花结社档案-5.md)');
 
         // Turn 10
         bridge.setVariable('hp', 72);

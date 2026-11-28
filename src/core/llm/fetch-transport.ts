@@ -495,6 +495,7 @@ export class FetchLLMTransport implements LLMTransport {
                                 chunk.type === 'text_delta'
                                 || chunk.type === 'reasoning_delta'
                                 || chunk.type === 'tool_call_delta'
+                                || chunk.type === 'media_part'
                             ) {
                                 hasYieldedObservableChunk = true;
                             }
@@ -520,6 +521,7 @@ export class FetchLLMTransport implements LLMTransport {
                             chunk.type === 'text_delta'
                             || chunk.type === 'reasoning_delta'
                             || chunk.type === 'tool_call_delta'
+                            || chunk.type === 'media_part'
                         ) {
                             hasYieldedObservableChunk = true;
                         }
@@ -802,6 +804,20 @@ export class FetchLLMTransport implements LLMTransport {
         }
         if (result.content) {
             yield { type: 'text_delta', textDelta: result.content };
+        }
+        const mediaCount = Math.max(result.mediaParts?.length ?? 0, result.media?.length ?? 0);
+        for (let i = 0; i < mediaCount; i += 1) {
+            const mediaPart = result.mediaParts?.[i];
+            const media = result.media?.[i];
+            if (mediaPart || media) {
+                const sig = mediaPart?.thoughtSignature ?? media?.thoughtSignature;
+                yield {
+                    type: 'media_part',
+                    ...(mediaPart ? { mediaPart } : {}),
+                    ...(media ? { media } : {}),
+                    ...(sig ? { thoughtSignature: sig } : {}),
+                };
+            }
         }
         for (let i = 0; i < result.toolCalls.length; i += 1) {
             const tc = result.toolCalls[i];

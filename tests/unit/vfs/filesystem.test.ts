@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { RawLoreEntry } from '@/core/types';
+import type { HostBridge } from '@/core/bridge';
+import type { ChatAuthorsNote, ChatCharacterOverrides, RawLoreEntry } from '@/core/types';
 import {
+    isInstructionDocPath,
     OUTPUT_FILE_PATH,
+    scopeToVariablesPath,
     VfsError,
     VfsInvalidPathError,
     VfsNotFoundError,
@@ -43,6 +46,7 @@ describe('VirtualFileSystem', () => {
         expect(rootNames).toEqual(
             expect.arrayContaining([
                 'character',
+                'chat',
                 'global',
                 'history',
                 'lorebooks',
@@ -63,16 +67,16 @@ describe('VirtualFileSystem', () => {
             sanity: 85,
         });
 
-        // Workspace / files + /state/generated_context.md co-exist with /state/variables.json
+        // Workspace / files + /state/generated_context.md co-exist with /state/variables.json and /state/last_*.md
         await vfs.writeFile('/notes/clue.md', '第一条线索\n第二行\n第三行');
         await vfs.writeFile('/state/generated_context.md', '动态摘要');
         expect(await vfs.readFile('/notes/clue.md', { startLine: 2, endLine: 3 })).toBe('第二行\n第三行');
 
         const stateEntries = await vfs.listDir('/state');
         expect(stateEntries.map((e) => e.name)).toEqual([
-            'chat_variables.json',
             'generated_context.md',
-            'global_variables.json',
+            'last_assistant.md',
+            'last_user.md',
             'variables.json',
         ]);
 
@@ -85,11 +89,16 @@ describe('VirtualFileSystem', () => {
         expect((await vfs.readVariables({ target: { messageId: 1, swipeId: 1 } })).hp).toBe(100);
         expect(bridge.chat[1].variables?.[0]?.hp).toBe(75);
 
-        // /state/chat_variables.json <-> bridge.metadata.variables & /state/global_variables.json <-> bridge.metadata.globalVariables
+        // Legacy silent aliases /state/chat_variables.json & /state/global_variables.json stay compatible with /chat & /global
         await vfs.writeFile('/state/chat_variables.json', JSON.stringify({ gold: 120, quest: 'active' }));
         expect(bridge.metadata.variables).toEqual({ gold: 120, quest: 'active' });
         bridge.setVariable('externalChatKey', 'hello');
         expect(JSON.parse(await vfs.readFile('/state/chat_variables.json'))).toEqual({
+            externalChatKey: 'hello',
+            gold: 120,
+            quest: 'active',
+        });
+        expect(JSON.parse(await vfs.readFile('/chat/variables.json'))).toEqual({
             externalChatKey: 'hello',
             gold: 120,
             quest: 'active',
@@ -99,6 +108,10 @@ describe('VirtualFileSystem', () => {
         expect(bridge.metadata.globalVariables).toEqual({ globalMode: 'hardcore' });
         bridge.setGlobalVariable('externalGlobal', 42);
         expect(JSON.parse(await vfs.readFile('/state/global_variables.json'))).toEqual({
+            externalGlobal: 42,
+            globalMode: 'hardcore',
+        });
+        expect(JSON.parse(await vfs.readFile('/global/variables.json'))).toEqual({
             externalGlobal: 42,
             globalMode: 'hardcore',
         });
@@ -161,19 +174,31 @@ describe('VirtualFileSystem', () => {
 
         const bookEntries = await vfs.listDir('/lorebooks/霜烬纪元');
         const names = bookEntries.map((e) => e.name);
-        // Plain entries (uid 2..7) and @@replace (uid 9) exist; @@skill (uid 12), [InitVar] (uid 8), @@agent (uid 13) do not
+        // Non-editable listing hides Category ④ (@@replace uid 9) as well as @@skill (12), [InitVar] (8), @@agent (13)
         expect(names).toContain('银莲花结社档案-5.md');
-        expect(names).toContain('动态事件日志-9.md');
+        expect(names).not.toContain('动态事件日志-9.md');
         expect(names.some((n) => n.endsWith('-8.md'))).toBe(false);
         expect(names.some((n) => n.endsWith('-12.md'))).toBe(false);
         expect(names.some((n) => n.endsWith('-13.md'))).toBe(false);
 
+        // Editable listing exposes Category ④ (@@replace uid 9)
+        const editableBookEntries = await vfs.listDir('/lorebooks/霜烬纪元', { editable: true });
+        expect(editableBookEntries.map((e) => e.name)).toContain('动态事件日志-9.md');
+
         const targetPath = '/lorebooks/霜烬纪元/银莲花结社档案-5.md';
         const initialContent = await vfs.readFile(targetPath, { target: { messageId: 1, swipeId: 0 } });
-        expect(initialContent).toContain('world: 霜烬纪元');
-        expect(initialContent).toContain('uid: 5');
+        expect(initialContent).not.toContain('world: 霜烬纪元');
         expect(initialContent).toContain('三瓣银莲花铜徽');
         expect(loreHook).toHaveBeenCalledTimes(1);
+
+        const editableInitial = await vfs.readFile(targetPath, {
+            target: { messageId: 1, swipeId: 0 },
+            editable: true,
+        });
+        expect(editableInitial).toContain('world: 霜烬纪元');
+        expect(editableInitial).toContain('uid: 5');
+        expect(editableInitial).toContain('三瓣银莲花铜徽');
+        expect(loreHook).toHaveBeenCalledTimes(2);
 
         // Write override with leading @@ escalation attempt -> escaped in storage, restored on read
         await vfs.writeFile(targetPath, '@@replace\n新线索：{{user}} 已取得铜徽。', {
@@ -184,7 +209,7 @@ describe('VirtualFileSystem', () => {
 
         const overriddenRead = await vfs.readFile(targetPath, { target: { messageId: 1, swipeId: 0 } });
         expect(overriddenRead).toContain('新线索：沈默 已取得铜徽。');
-        expect(hookCalls[1].overridden).toContain('新线索：{{user}} 已取得铜徽。');
+        expect(hookCalls[hookCalls.length - 1].overridden).toContain('新线索：{{user}} 已取得铜徽。');
 
         // Frontmatter mismatch rejection
         await expect(
@@ -679,10 +704,17 @@ describe('VirtualFileSystem', () => {
         expect(skillText).toContain('技能摘要：铃木丸太 查看 65');
         expect(skillText).toContain('正文：爱丽丝 的细节。');
 
-        // /lorebooks/* fallback evaluation without LoreReadHook
+        // /lorebooks/* fallback evaluation without LoreReadHook (non-editable omits frontmatter; editable keeps frontmatter & raw templates)
         const loreText = await vfs.readFile('/lorebooks/BookA/Lore-Entry-1.md', { target, staged: true });
-        expect(loreText).toContain('world: BookA');
+        expect(loreText).not.toContain('world: BookA');
         expect(loreText).toContain('档案：爱丽丝 与 铃木丸太，trust=65');
+        const editableLoreText = await vfs.readFile('/lorebooks/BookA/Lore-Entry-1.md', {
+            target,
+            staged: true,
+            editable: true,
+        });
+        expect(editableLoreText).toContain('world: BookA');
+        expect(editableLoreText).toContain('档案：{{char}} 与 {{user}}，trust=<%= vars.trust %>');
 
         // { raw: true } preserves verbatim templates across all evaluated mounts
         expect(await vfs.readFile('/character/description.md', { target, staged: true, raw: true })).toContain('{{char}}');
@@ -892,5 +924,322 @@ describe('VirtualFileSystem', () => {
         });
         expect(third).toBe('[t2] Hello 沈默');
         expect(transformCalls).toBe(2);
+    });
+
+    it('implements unified /state/* projections, /chat/* mount (variables, authors_note, character overrides), and /global/variables.json', async () => {
+        const bridge = new MemoryHostBridge({
+            identity: {
+                userName: '沈默',
+                charName: '林晚',
+                characterAvatar: 'linwan.png',
+            },
+            characterFields: {
+                description: '林晚角色描述。',
+                systemPrompt: '卡面默认系统提示。',
+                scenario: '卡面默认场景。',
+                exampleDialogue: '卡面默认示例对话。',
+            },
+        });
+        bridge.pushMessage({ name: '沈默', isUser: true, mes: '第一句用户输入' });
+        bridge.pushMessage({
+            name: '林晚',
+            isUser: false,
+            mes: '<think>内心推理不应泄露</think>\n第一句完整助手回复。',
+            swipes: ['<think>内心推理不应泄露</think>\n第一句完整助手回复。', '另一条分支回复。'],
+            swipeInfo: [{}, {}],
+        });
+        bridge.pushMessage({ name: '沈默', isUser: true, mes: '第二句用户输入' });
+        bridge.pushMessage({
+            name: '林晚',
+            isUser: false,
+            mes: '   <thinking>仅思考空壳</thinking>  ',
+            swipes: ['   <thinking>仅思考空壳</thinking>  '],
+            swipeInfo: [{}],
+        });
+
+        // Wire explicit HostBridge optional methods to test direct bridge contract
+        let authorsNoteState: ChatAuthorsNote = {
+            prompt: '当前氛围：雨夜悬疑。',
+            interval: 2,
+            depth: 3,
+            position: 1,
+            role: 0,
+        };
+        let chatCharOverrides: ChatCharacterOverrides = {
+            scenario: '聊天覆盖场景：灰港灯塔。',
+        };
+        const hostBridge = bridge as HostBridge;
+        hostBridge.readAuthorsNote = () => ({ ...authorsNoteState });
+        hostBridge.writeAuthorsNote = async (patch: Partial<ChatAuthorsNote>) => {
+            authorsNoteState = { ...authorsNoteState, ...patch };
+        };
+        hostBridge.readChatCharacterOverrides = () => ({ ...chatCharOverrides });
+        hostBridge.writeChatCharacterOverrides = async (patch: Partial<ChatCharacterOverrides>) => {
+            const next: ChatCharacterOverrides = { ...chatCharOverrides };
+            for (const [k, v] of Object.entries(patch) as Array<
+                [keyof ChatCharacterOverrides, string | undefined]
+            >) {
+                if (v === undefined || v === '') {
+                    delete next[k];
+                } else {
+                    next[k] = v;
+                }
+            }
+            chatCharOverrides = next;
+        };
+
+        const vfs = new VirtualFileSystem({ bridge });
+
+        // scopeToVariablesPath maps cleanly to /state, /chat, /global
+        expect(scopeToVariablesPath('message')).toBe('/state/variables.json');
+        expect(scopeToVariablesPath('chat')).toBe('/chat/variables.json');
+        expect(scopeToVariablesPath('global')).toBe('/global/variables.json');
+        expect(isInstructionDocPath('/global/variables.json')).toBe(false);
+
+        // /state/* exposes virtual read-only projections last_user.md & last_assistant.md (and zero attachments.json)
+        const stateList = await vfs.listDir('/state', { target: { messageId: 3, swipeId: 0 } });
+        const stateNames = stateList.map((e) => e.name);
+        expect(stateNames).toContain('variables.json');
+        expect(stateNames).toContain('last_user.md');
+        expect(stateNames).toContain('last_assistant.md');
+        expect(stateNames).not.toContain('attachments.json');
+        expect(stateNames).not.toContain('chat_variables.json');
+        expect(stateNames).not.toContain('global_variables.json');
+
+        // At target message 3 (empty stub assistant), last_user is msg 2 and last_assistant falls back to completed msg 1 with <think> stripped
+        expect(await vfs.readFile('/state/last_user.md', { target: { messageId: 3, swipeId: 0 } })).toBe(
+            '第二句用户输入',
+        );
+        expect(await vfs.readFile('/state/last_assistant.md', { target: { messageId: 3, swipeId: 0 } })).toBe(
+            '第一句完整助手回复。',
+        );
+        // At target message 1 swipe 1, projection respects swipe and target cap
+        expect(await vfs.readFile('/state/last_user.md', { target: { messageId: 1, swipeId: 1 } })).toBe(
+            '第一句用户输入',
+        );
+        expect(await vfs.readFile('/state/last_assistant.md', { target: { messageId: 1, swipeId: 1 } })).toBe(
+            '另一条分支回复。',
+        );
+        await expect(vfs.writeFile('/state/last_user.md', 'tamper')).rejects.toBeInstanceOf(VfsReadOnlyError);
+        await expect(vfs.writeFile('/state/last_assistant.md', 'tamper')).rejects.toBeInstanceOf(VfsReadOnlyError);
+
+        // /chat/* lists directories before files: character/, authors_note.md, variables.json
+        const chatList = await vfs.listDir('/chat');
+        expect(chatList.map((e) => e.name)).toEqual(['character', 'authors_note.md', 'variables.json']);
+
+        // /chat/authors_note.md: non-editable read returns clean prompt only; editable/raw returns frontmatter
+        expect(await vfs.readFile('/chat/authors_note.md')).toBe('当前氛围：雨夜悬疑。');
+        const editableNote = await vfs.readFile('/chat/authors_note.md', { editable: true });
+        expect(editableNote).toContain('interval: 2');
+        expect(editableNote).toContain('depth: 3');
+        expect(editableNote).toContain('position: 1');
+        expect(editableNote).toContain('role: 0');
+        expect(editableNote).toContain('当前氛围：雨夜悬疑。');
+
+        // Writing plain text preserves metadata; writing frontmatter updates metadata
+        await vfs.writeFile('/chat/authors_note.md', '新氛围：黎明前夕。');
+        expect(authorsNoteState).toEqual({
+            prompt: '新氛围：黎明前夕。',
+            interval: 2,
+            depth: 3,
+            position: 1,
+            role: 0,
+        });
+        await vfs.writeFile(
+            '/chat/authors_note.md',
+            '---\ninterval: 1\ndepth: 0\nposition: 1\nrole: 1\n---\n前线突击。',
+        );
+        expect(authorsNoteState).toEqual({
+            prompt: '前线突击。',
+            interval: 1,
+            depth: 0,
+            position: 1,
+            role: 1,
+        });
+
+        // /chat/character/* overrides reflect in /character/* and clearing falls back to card defaults
+        const chatCharFiles = await vfs.listDir('/chat/character');
+        expect(chatCharFiles.map((e) => e.name)).toEqual([
+            'example_dialogue.md',
+            'scenario.md',
+            'system_prompt.md',
+        ]);
+        expect(await vfs.readFile('/chat/character/scenario.md')).toBe('聊天覆盖场景：灰港灯塔。');
+        expect(await vfs.readFile('/character/scenario.md')).toBe('聊天覆盖场景：灰港灯塔。');
+
+        await vfs.writeFile('/chat/character/system_prompt.md', '聊天专属系统指令。');
+        expect(await vfs.readFile('/character/system_prompt.md')).toBe('聊天专属系统指令。');
+
+        // Clearing override restores card default in /character/*
+        await vfs.writeFile('/chat/character/scenario.md', '   ');
+        expect(chatCharOverrides.scenario).toBeUndefined();
+        expect(await vfs.readFile('/character/scenario.md')).toBe('卡面默认场景。');
+
+        // /global/variables.json coexists with regular /global/* docs and skips template evaluation
+        await vfs.writeFile('/global/notes.md', '全局用户：{{user}}');
+        await vfs.writeFile('/global/variables.json', JSON.stringify({ templateLiteral: '{{user}}', count: 3 }));
+        const globalEntries = await vfs.listDir('/global');
+        expect(globalEntries.map((e) => e.name)).toEqual(['notes.md', 'variables.json']);
+        expect(await vfs.readFile('/global/notes.md')).toBe('全局用户：沈默');
+        expect(JSON.parse(await vfs.readFile('/global/variables.json'))).toEqual({
+            count: 3,
+            templateLiteral: '{{user}}',
+        });
+    });
+
+    it('exposes WI title/keys/keysecondary in listDir & stat, aligns non-editable search line numbers, and hides Category ④ & internal scripts when !editable', async () => {
+        const bridge = new MemoryHostBridge({
+            identity: { userName: '沈默', charName: '林晚' },
+            lorebooks: {
+                DemoBook: [
+                    {
+                        world: 'DemoBook',
+                        uid: 1,
+                        comment: '灰港密档',
+                        content: '第一行：灰港旧码头\n第二行：密道入口在三号灯柱下\n第三行：暗号为霜烬',
+                        keys: ['灰港', '旧码头'],
+                        keysecondary: ['密道', '灯柱'],
+                        constant: false,
+                        selective: true,
+                        selectiveLogic: 0,
+                        disable: false,
+                        position: 1,
+                        depth: 4,
+                        order: 100,
+                        role: 0,
+                    },
+                    {
+                        world: 'DemoBook',
+                        uid: 2,
+                        comment: '触发器条目',
+                        content: '@@trigger_after_turn\n仅内部触发器逻辑',
+                        keys: ['触发'],
+                        keysecondary: [],
+                        constant: false,
+                        selective: false,
+                        disable: false,
+                        position: 1,
+                        depth: 4,
+                        order: 10,
+                        role: 0,
+                    },
+                    {
+                        world: 'DemoBook',
+                        uid: 3,
+                        comment: '替换触发条目',
+                        content: '@@replace\n替换生成内容',
+                        keys: ['替换'],
+                        keysecondary: [],
+                        constant: false,
+                        selective: false,
+                        disable: false,
+                        position: 1,
+                        depth: 4,
+                        order: 10,
+                        role: 0,
+                    },
+                    {
+                        world: 'DemoBook',
+                        uid: 4,
+                        comment: '纯EJS逻辑',
+                        content: '<% const x = 1; setvar("flag", x); %>',
+                        keys: ['逻辑'],
+                        keysecondary: [],
+                        constant: false,
+                        selective: false,
+                        disable: false,
+                        position: 1,
+                        depth: 4,
+                        order: 10,
+                        role: 0,
+                    },
+                    {
+                        world: 'DemoBook',
+                        uid: 5,
+                        comment: '脚本逻辑条目',
+                        content: '@@script\n<% setvar("hp", 50); %>',
+                        keys: ['脚本'],
+                        keysecondary: [],
+                        constant: false,
+                        selective: false,
+                        disable: false,
+                        position: 1,
+                        depth: 4,
+                        order: 10,
+                        role: 0,
+                    },
+                ],
+            },
+        });
+        const vfs = new VirtualFileSystem({
+            bridge,
+            getPresetFiles: () => ({
+                'guide.md': '普通预设文风指南',
+                'triggers/auto-hook.md': '@@trigger\n内部预设触发器',
+            }),
+        });
+        await vfs.writeFile('/workspace/notes.md', '普通工作区笔记');
+        await vfs.writeFile('/workspace/internal-hook.md', '@@script\n[GENERATE:BEFORE]\n内部脚本');
+
+        // 1. listDir / stat on /lorebooks/DemoBook expose title, keys, keysecondary and hide Category ④ when !editable
+        const roLoreEntries = await vfs.listDir('/lorebooks/DemoBook');
+        expect(roLoreEntries).toHaveLength(1);
+        expect(roLoreEntries[0]).toMatchObject({
+            name: '灰港密档-1.md',
+            title: '灰港密档',
+            keys: ['灰港', '旧码头'],
+            keysecondary: ['密道', '灯柱'],
+        });
+        const loreStat = await vfs.stat('/lorebooks/DemoBook/灰港密档-1.md');
+        expect(loreStat).toMatchObject({
+            title: '灰港密档',
+            keys: ['灰港', '旧码头'],
+            keysecondary: ['密道', '灯柱'],
+        });
+
+        // Editable listing & globbing include mountable Category ④ entries (while @@script stays non-mounted)
+        const rwLoreEntries = await vfs.listDir('/lorebooks/DemoBook', { editable: true });
+        expect(rwLoreEntries.map((e) => e.name).sort()).toEqual([
+            '替换触发条目-3.md',
+            '灰港密档-1.md',
+            '纯EJS逻辑-4.md',
+            '触发器条目-2.md',
+        ]);
+        expect(await vfs.globFiles('/lorebooks/DemoBook/*.md')).toEqual(['/lorebooks/DemoBook/灰港密档-1.md']);
+        expect((await vfs.globFiles('/lorebooks/DemoBook/*.md', { editable: true })).length).toBe(4);
+
+        // 2. Non-editable grepSearch & searchFiles align 1:1 with readFile line numbers (line 2 = 密道入口) and omit Category ④
+        const roRead = await vfs.readFile('/lorebooks/DemoBook/灰港密档-1.md');
+        expect(roRead.split('\n')[1]).toBe('第二行：密道入口在三号灯柱下');
+        const roGrep = await vfs.grepSearch('密道入口', { pathPrefix: '/lorebooks/DemoBook' });
+        expect(roGrep).toHaveLength(1);
+        expect(roGrep[0].line).toBe(2);
+
+        const rwRead = await vfs.readFile('/lorebooks/DemoBook/灰港密档-1.md', { editable: true });
+        const rwExpectedLine = rwRead.split('\n').findIndex((l) => l.includes('密道入口')) + 1;
+        expect(rwExpectedLine).toBeGreaterThan(2);
+        const rwGrep = await vfs.grepSearch('密道入口', { pathPrefix: '/lorebooks/DemoBook', editable: true });
+        expect(rwGrep).toHaveLength(1);
+        expect(rwGrep[0].line).toBe(rwExpectedLine);
+
+        // Category ④ is invisible to non-editable grepSearch & searchFiles, visible to editable
+        expect(await vfs.grepSearch('内部触发器逻辑', { pathPrefix: '/lorebooks' })).toEqual([]);
+        expect(await vfs.searchFiles('内部触发器逻辑', { pathPrefix: '/lorebooks' })).toEqual([]);
+        expect(await vfs.grepSearch('内部触发器逻辑', { pathPrefix: '/lorebooks', editable: true })).toHaveLength(1);
+
+        // 3. /preset/* and /workspace/* hide internal trigger/script files when !editable, while preserving normal docs
+        expect((await vfs.listDir('/preset')).map((e) => e.name)).toEqual(['guide.md']);
+        expect((await vfs.globFiles('/preset/**')).sort()).toEqual(['/preset/guide.md']);
+        expect((await vfs.globFiles('/preset/**', { editable: true })).sort()).toEqual([
+            '/preset/guide.md',
+            '/preset/triggers/auto-hook.md',
+        ]);
+        expect((await vfs.listDir('/workspace')).map((e) => e.name)).toEqual(['notes.md']);
+        expect((await vfs.listDir('/workspace', { editable: true })).map((e) => e.name)).toEqual([
+            'internal-hook.md',
+            'notes.md',
+        ]);
+        expect(await vfs.grepSearch('内部脚本', { pathPrefix: '/workspace' })).toEqual([]);
+        expect(await vfs.grepSearch('内部脚本', { pathPrefix: '/workspace', editable: true })).toHaveLength(1);
     });
 });

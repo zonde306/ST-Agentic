@@ -754,9 +754,9 @@ describe('ST-Agentic E2E Golden Paths against Real SillyTavern', () => {
         await dialog.locator('.ag-banner-success').waitFor({ state: 'visible', timeout: 10000 });
 
         // Add an after_turn trigger so Path 1 exercises detached background execution.
-        await dialog.locator('.ag-sidebar button.ag-nav-item', { hasText: '管线' }).click();
-        await dialog.locator('button[aria-label="在 Phase 3: After Turn 新增规则"]').click();
-        await dialog.locator('text=新触发规则 (after_turn)').first().waitFor({ state: 'visible', timeout: 5000 });
+        await dialog.locator('.ag-sidebar button.ag-nav-item', { hasText: '自动任务' }).click();
+        await dialog.locator('button[aria-label="在 3. 生成回复后 新增任务"]').click();
+        await dialog.locator('text=新自动任务 (3. 生成回复后)').first().waitFor({ state: 'visible', timeout: 5000 });
 
         await closeConsoleIfOpen(page);
 
@@ -889,7 +889,7 @@ describe('ST-Agentic E2E Golden Paths against Real SillyTavern', () => {
                 presets[presetId] = {
                     ...preset,
                     triggers: preset.triggers.map((trigger) =>
-                        trigger.label === '新触发规则 (after_turn)'
+                        trigger.label === '新自动任务 (3. 生成回复后)'
                             ? { ...trigger, enabled: false }
                             : trigger,
                     ),
@@ -956,7 +956,7 @@ describe('ST-Agentic E2E Golden Paths against Real SillyTavern', () => {
         await dialog.waitFor({ state: 'visible', timeout: 10000 });
         await dialog.getByRole('button', { name: '变量', exact: true }).click();
         await dialog.locator('.ag-list-item', { hasText: '/state/variables.json' }).first().click();
-        await dialog.getByRole('radio', { name: 'Diff 对比' }).click();
+        await dialog.getByRole('radio', { name: '改动对比' }).click();
         await waitForLocatorText(dialog.locator('.ag-card-body').last(), 'from-swipe-1', 5000);
         await closeConsoleIfOpen(page);
 

@@ -9,7 +9,8 @@ export type Layer2AutoPromptMacroKey =
     | 'workspaceNotice'
     | 'dynamicReminders'
     | 'loreHint'
-    | 'sideHint';
+    | 'sideHint'
+    | 'authorsNote';
 
 export type OffMainlineAutoPromptMacroKey = 'assistantSystemPrompt';
 
@@ -31,6 +32,7 @@ export const LAYER2_AUTO_PROMPT_KEYS: readonly Layer2AutoPromptMacroKey[] = [
     'dynamicReminders',
     'loreHint',
     'sideHint',
+    'authorsNote',
 ];
 
 export const OFF_MAINLINE_AUTO_PROMPT_KEYS: readonly OffMainlineAutoPromptMacroKey[] = [
@@ -53,6 +55,7 @@ export const AUTO_PROMPT_MACRO_ALIASES: Readonly<Record<AutoPromptMacroKey, read
     dynamicReminders: ['dynamicReminders', 'dynamic_reminders', 'dynamic-reminders'],
     loreHint: ['loreHint', 'lore_hint', 'lore-hint'],
     sideHint: ['sideHint', 'side_hint', 'side-hint'],
+    authorsNote: ['authorsNote', 'authors_note', 'authors-note'],
     assistantSystemPrompt: [
         'assistantSystemPrompt',
         'assistant_system_prompt',

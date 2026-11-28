@@ -258,7 +258,12 @@ function mergeTwoContents(
     if (partsA.length > 0 && partsB.length > 0) {
         const lastA = partsA[partsA.length - 1];
         const firstB = partsB[0];
-        if (lastA.type === 'text' && firstB.type === 'text') {
+        if (
+            lastA.type === 'text'
+            && firstB.type === 'text'
+            && !lastA.thoughtSignature
+            && !firstB.thoughtSignature
+        ) {
             partsA[partsA.length - 1] = {
                 type: 'text',
                 text: lastA.text && firstB.text ? `${lastA.text}\n\n${firstB.text}` : `${lastA.text}${firstB.text}`,
@@ -280,9 +285,9 @@ function applyNamePrefixToContent(msg: CanonicalMessage): string | CanonicalCont
     const parts = msg.content.map((p) => ({ ...p }));
     const firstTextIdx = parts.findIndex((p) => p.type === 'text');
     if (firstTextIdx >= 0) {
-        const textPart = parts[firstTextIdx] as { type: 'text'; text: string };
+        const textPart = parts[firstTextIdx] as Extract<CanonicalContentPart, { type: 'text' }>;
         if (!textPart.text.startsWith(prefix)) {
-            parts[firstTextIdx] = { type: 'text', text: `${prefix}${textPart.text}` };
+            parts[firstTextIdx] = { ...textPart, text: `${prefix}${textPart.text}` };
         }
     } else {
         parts.unshift({ type: 'text', text: prefix.trimEnd() });
@@ -731,6 +736,56 @@ function stripDataUrlPrefix(value: string): string {
     return commaIdx >= 0 ? value.slice(commaIdx + 1) : value;
 }
 
+function resolveMediaUrlOrDataUrl(
+    data: string | undefined,
+    url: string | undefined,
+    mimeType: string | undefined,
+    fallbackMime: string,
+): string {
+    const trimmedUrl = url?.trim();
+    if (trimmedUrl) {
+        return trimmedUrl;
+    }
+    const trimmedData = data?.trim() ?? '';
+    if (!trimmedData) {
+        return '';
+    }
+    if (
+        trimmedData.startsWith('data:')
+        || /^(?:https?:\/\/|gs:\/\/)/i.test(trimmedData)
+    ) {
+        return trimmedData;
+    }
+    const cleanMime = mimeType?.split(';', 1)[0].trim() || fallbackMime;
+    return `data:${cleanMime};base64,${trimmedData}`;
+}
+
+function inferOpenAIAudioFormat(mimeType?: string): string {
+    const base = mimeType?.split(';', 1)[0].trim().toLowerCase() ?? '';
+    if (base === 'audio/wav' || base === 'audio/x-wav' || base === 'audio/wave') {
+        return 'wav';
+    }
+    if (base === 'audio/mpeg' || base === 'audio/mp3') {
+        return 'mp3';
+    }
+    if (base === 'audio/ogg' || base === 'audio/opus') {
+        return 'ogg';
+    }
+    if (base === 'audio/flac') {
+        return 'flac';
+    }
+    if (base === 'audio/aac') {
+        return 'aac';
+    }
+    if (base === 'audio/webm') {
+        return 'webm';
+    }
+    if (base.startsWith('audio/')) {
+        return base.slice('audio/'.length) || 'wav';
+    }
+    return 'wav';
+}
+
 function convertPartToOpenAI(part: CanonicalContentPart): Record<string, unknown> {
     if (part.type === 'text') {
         return { type: 'text', text: part.text };
@@ -744,6 +799,14 @@ function convertPartToOpenAI(part: CanonicalContentPart): Record<string, unknown
             },
         };
     }
+    if (part.type === 'image') {
+        return {
+            type: 'image_url',
+            image_url: {
+                url: resolveMediaUrlOrDataUrl(part.data, part.url, part.mimeType, 'image/png'),
+            },
+        };
+    }
     if (part.type === 'input_audio') {
         return {
             type: 'input_audio',
@@ -753,11 +816,42 @@ function convertPartToOpenAI(part: CanonicalContentPart): Record<string, unknown
             },
         };
     }
+    if (part.type === 'audio') {
+        const inlineSource =
+            part.data?.trim()
+            || (part.url?.trim().startsWith('data:') ? part.url.trim() : '');
+        if (inlineSource && !/^(?:https?:\/\/|gs:\/\/)/i.test(inlineSource)) {
+            const parsed = parseDataUrl(inlineSource);
+            return {
+                type: 'input_audio',
+                input_audio: {
+                    data: parsed ? parsed.data : stripDataUrlPrefix(inlineSource),
+                    format: inferOpenAIAudioFormat(part.mimeType ?? parsed?.mimeType),
+                },
+            };
+        }
+        return {
+            type: 'file',
+            file: {
+                file_data: part.url ?? part.data ?? '',
+                ...(part.filename !== undefined ? { filename: part.filename } : {}),
+                ...(part.mimeType !== undefined ? { mime_type: part.mimeType } : {}),
+            },
+        };
+    }
     if (part.type === 'video_url') {
         return {
             type: 'video_url',
             video_url: {
                 url: part.videoUrl,
+            },
+        };
+    }
+    if (part.type === 'video') {
+        return {
+            type: 'video_url',
+            video_url: {
+                url: resolveMediaUrlOrDataUrl(part.data, part.url, part.mimeType, 'video/mp4'),
             },
         };
     }
@@ -816,6 +910,34 @@ function parseAnthropicMediaSource(
     };
 }
 
+function buildAnthropicCanonicalMediaSource(
+    data: string | undefined,
+    url: string | undefined,
+    mimeType: string | undefined,
+    fallbackMime: string,
+): Record<string, unknown> {
+    const trimmedData = data?.trim() ?? '';
+    if (trimmedData) {
+        if (trimmedData.startsWith('data:') || /^(?:https?:\/\/|gs:\/\/)/i.test(trimmedData)) {
+            return parseAnthropicMediaSource(trimmedData, mimeType ?? fallbackMime);
+        }
+        return {
+            type: 'base64',
+            media_type: mimeType ?? fallbackMime,
+            data: trimmedData,
+        };
+    }
+    const trimmedUrl = url?.trim() ?? '';
+    if (trimmedUrl) {
+        return parseAnthropicMediaSource(trimmedUrl, mimeType ?? fallbackMime);
+    }
+    return {
+        type: 'base64',
+        media_type: mimeType ?? fallbackMime,
+        data: '',
+    };
+}
+
 function convertPartToAnthropic(part: CanonicalContentPart): Record<string, unknown> {
     if (part.type === 'text') {
         return { type: 'text', text: part.text || '\u200b' };
@@ -824,6 +946,12 @@ function convertPartToAnthropic(part: CanonicalContentPart): Record<string, unkn
         return {
             type: 'image',
             source: parseAnthropicMediaSource(part.imageUrl, 'image/png'),
+        };
+    }
+    if (part.type === 'image') {
+        return {
+            type: 'image',
+            source: buildAnthropicCanonicalMediaSource(part.data, part.url, part.mimeType, 'image/png'),
         };
     }
     if (part.type === 'input_audio') {
@@ -836,10 +964,22 @@ function convertPartToAnthropic(part: CanonicalContentPart): Record<string, unkn
             },
         };
     }
+    if (part.type === 'audio') {
+        return {
+            type: 'document',
+            source: buildAnthropicCanonicalMediaSource(part.data, part.url, part.mimeType, 'audio/wav'),
+        };
+    }
     if (part.type === 'video_url') {
         return {
             type: 'document',
             source: parseAnthropicMediaSource(part.videoUrl, part.mimeType ?? 'video/mp4'),
+        };
+    }
+    if (part.type === 'video') {
+        return {
+            type: 'document',
+            source: buildAnthropicCanonicalMediaSource(part.data, part.url, part.mimeType, 'video/mp4'),
         };
     }
     return {
@@ -1326,69 +1466,180 @@ function mapAudioFormatToMime(format: string | undefined): string {
     return `audio/${normalized || 'mpeg'}`;
 }
 
+function withGeminiThoughtSignature(
+    compiled: Record<string, unknown>,
+    thoughtSignature?: string,
+): Record<string, unknown> {
+    return thoughtSignature ? { ...compiled, thoughtSignature } : compiled;
+}
+
 function convertPartToGemini(part: CanonicalContentPart): Record<string, unknown> {
+    const sig = part.thoughtSignature;
     if (part.type === 'text') {
-        return { text: part.text || '\u200b' };
+        return withGeminiThoughtSignature(
+            { text: part.text || (sig ? '' : '\u200b') },
+            sig,
+        );
     }
     if (part.type === 'image_url') {
         const parsed = parseDataUrl(part.imageUrl);
         if (parsed) {
-            return {
-                inlineData: {
-                    mimeType: parsed.mimeType || 'image/png',
-                    data: parsed.data,
+            return withGeminiThoughtSignature(
+                {
+                    inlineData: {
+                        mimeType: parsed.mimeType || 'image/png',
+                        data: parsed.data,
+                    },
                 },
-            };
+                sig,
+            );
         }
-        return {
-            fileData: {
-                mimeType: inferMimeFromUrl(part.imageUrl, 'image/png'),
-                fileUri: part.imageUrl,
+        return withGeminiThoughtSignature(
+            {
+                fileData: {
+                    mimeType: inferMimeFromUrl(part.imageUrl, 'image/png'),
+                    fileUri: part.imageUrl,
+                },
             },
-        };
+            sig,
+        );
     }
     if (part.type === 'input_audio') {
         const parsed = parseDataUrl(part.data);
-        return {
-            inlineData: {
-                mimeType: part.mimeType ?? parsed?.mimeType ?? mapAudioFormatToMime(part.format),
-                data: parsed ? parsed.data : stripDataUrlPrefix(part.data),
+        return withGeminiThoughtSignature(
+            {
+                inlineData: {
+                    mimeType: part.mimeType ?? parsed?.mimeType ?? mapAudioFormatToMime(part.format),
+                    data: parsed ? parsed.data : stripDataUrlPrefix(part.data),
+                },
             },
-        };
+            sig,
+        );
     }
     if (part.type === 'video_url') {
         const parsed = parseDataUrl(part.videoUrl);
         if (parsed) {
-            return {
-                inlineData: {
-                    mimeType: part.mimeType ?? parsed.mimeType ?? 'video/mp4',
-                    data: parsed.data,
+            return withGeminiThoughtSignature(
+                {
+                    inlineData: {
+                        mimeType: part.mimeType ?? parsed.mimeType ?? 'video/mp4',
+                        data: parsed.data,
+                    },
                 },
-            };
+                sig,
+            );
         }
-        return {
-            fileData: {
-                mimeType: part.mimeType ?? inferMimeFromUrl(part.videoUrl, 'video/mp4'),
-                fileUri: part.videoUrl,
+        return withGeminiThoughtSignature(
+            {
+                fileData: {
+                    mimeType: part.mimeType ?? inferMimeFromUrl(part.videoUrl, 'video/mp4'),
+                    fileUri: part.videoUrl,
+                },
             },
-        };
+            sig,
+        );
+    }
+    if (part.type === 'image' || part.type === 'audio' || part.type === 'video') {
+        const fallbackMime =
+            part.type === 'image'
+                ? 'image/png'
+                : part.type === 'audio'
+                    ? 'audio/wav'
+                    : 'video/mp4';
+        const trimmedData = part.data?.trim() ?? '';
+        const trimmedUrl = part.url?.trim() ?? '';
+
+        if (trimmedData) {
+            const parsedData = parseDataUrl(trimmedData);
+            if (parsedData) {
+                return withGeminiThoughtSignature(
+                    {
+                        inlineData: {
+                            mimeType: part.mimeType ?? parsedData.mimeType ?? fallbackMime,
+                            data: parsedData.data,
+                        },
+                    },
+                    sig,
+                );
+            }
+            if (/^(?:https?:\/\/|gs:\/\/)/i.test(trimmedData)) {
+                return withGeminiThoughtSignature(
+                    {
+                        fileData: {
+                            mimeType: part.mimeType ?? inferMimeFromUrl(trimmedData, fallbackMime),
+                            fileUri: trimmedData,
+                        },
+                    },
+                    sig,
+                );
+            }
+            return withGeminiThoughtSignature(
+                {
+                    inlineData: {
+                        mimeType: part.mimeType ?? fallbackMime,
+                        data: trimmedData,
+                    },
+                },
+                sig,
+            );
+        }
+
+        if (trimmedUrl) {
+            const parsedUrl = parseDataUrl(trimmedUrl);
+            if (parsedUrl) {
+                return withGeminiThoughtSignature(
+                    {
+                        inlineData: {
+                            mimeType: part.mimeType ?? parsedUrl.mimeType ?? fallbackMime,
+                            data: parsedUrl.data,
+                        },
+                    },
+                    sig,
+                );
+            }
+            return withGeminiThoughtSignature(
+                {
+                    fileData: {
+                        mimeType: part.mimeType ?? inferMimeFromUrl(trimmedUrl, fallbackMime),
+                        fileUri: trimmedUrl,
+                    },
+                },
+                sig,
+            );
+        }
+
+        return withGeminiThoughtSignature(
+            {
+                inlineData: {
+                    mimeType: part.mimeType ?? fallbackMime,
+                    data: '',
+                },
+            },
+            sig,
+        );
     }
     if (/^(?:https?:\/\/|gs:\/\/)/i.test(part.data)) {
         const mimeType = part.mimeType ?? inferMimeFromUrl(part.data, '');
-        return {
-            fileData: {
-                ...(mimeType ? { mimeType } : {}),
-                fileUri: part.data,
+        return withGeminiThoughtSignature(
+            {
+                fileData: {
+                    ...(mimeType ? { mimeType } : {}),
+                    fileUri: part.data,
+                },
             },
-        };
+            sig,
+        );
     }
     const parsed = parseDataUrl(part.data);
-    return {
-        inlineData: {
-            mimeType: part.mimeType ?? parsed?.mimeType ?? 'application/pdf',
-            data: parsed ? parsed.data : stripDataUrlPrefix(part.data),
+    return withGeminiThoughtSignature(
+        {
+            inlineData: {
+                mimeType: part.mimeType ?? parsed?.mimeType ?? 'application/pdf',
+                data: parsed ? parsed.data : stripDataUrlPrefix(part.data),
+            },
         },
-    };
+        sig,
+    );
 }
 
 /**
@@ -1620,7 +1871,7 @@ function compileGeminiPayload(
                 }
             } else {
                 for (const part of contentWithPrefix) {
-                    if (part.type === 'text' && !part.text) {
+                    if (part.type === 'text' && !part.text && !part.thoughtSignature) {
                         continue;
                     }
                     parts.push(convertPartToGemini(part));

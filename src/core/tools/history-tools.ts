@@ -7,6 +7,7 @@ import {
     VfsError,
     formatFileReadResult,
     grepLinesInText,
+    stripFormattedReadLineNumbers,
 } from '@/core/vfs';
 import type { ToolDefinition } from './registry';
 import { createAbortError, isAbortError, throwIfAborted } from './script-sandbox';
@@ -68,7 +69,7 @@ async function grepHistoryFallback(
         throwIfAborted(ctx.signal);
         let content: string;
         try {
-            content = await ctx.fs.read(filePath);
+            content = stripFormattedReadLineNumbers(await ctx.fs.read(filePath));
         } catch {
             continue;
         }
@@ -248,7 +249,7 @@ export function createHistoryTools(): ToolDefinition[] {
 
             try {
                 const targetPath = resolveHistoryPath(args.chunk);
-                const rawContent = await ctx.fs.read(targetPath);
+                const rawContent = stripFormattedReadLineNumbers(await ctx.fs.read(targetPath));
                 return formatFileReadResult({
                     path: targetPath,
                     rawContent,

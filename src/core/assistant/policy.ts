@@ -1,4 +1,4 @@
-import type { AssistantMode, HostExtensionCapabilities } from '../types';
+import type { AssistantMode, HostExtensionCapabilities, LorebookReferences } from '../types';
 import { isPathAllowed, normalizeVfsPath } from '../utils/glob';
 import { isAgentsMdApprovalRequiredPath } from '../vfs/workspace-policy';
 
@@ -20,6 +20,7 @@ const MODE_RANK: Record<AssistantMode, number> = {
 export const ADJUST_ALLOWED_VFS_PATTERNS = [
     '/workspace/**',
     '/state/**',
+    '/chat/**',
     '/lorebooks/**',
     '/side/**',
 ] as const;
@@ -55,14 +56,25 @@ export const ADJUST_WRITE_TOOLS = [
     'chat_delete_message',
     'chat_toggle_hide_message',
     'message_override_display',
+    'chat_read_authors_note',
+    'chat_update_authors_note',
+    'chat_read_character_overrides',
+    'chat_update_character_overrides',
+    'wi_bind_chat_book',
+    'wi_read_chat_book',
+    'wi_upsert_chat_entry',
+    'wi_delete_chat_entry',
 ] as const;
 
 export const AUTHOR_TOOLS = [
     'card_read_full',
     'card_patch_active',
     'wi_read_raw_book',
+    'wi_bind_primary_book',
     'wi_upsert_primary_entry',
     'wi_delete_primary_entry',
+    'persona_read',
+    'persona_update',
     'regex_list_scoped',
     'regex_upsert_scoped',
     'regex_delete_scoped',
@@ -330,8 +342,80 @@ const TOOL_CATALOG: Record<string, ToolPolicySpec> = {
         baseRiskLevel: 'low',
         defaultScopeLabel: 'Display Override',
     },
+    chat_read_authors_note: {
+        requiredMode: 'adjust',
+        requiresAdmin: false,
+        mutating: false,
+        baseRequiresApproval: false,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'low',
+        defaultScopeLabel: "Chat Author's Note",
+    },
+    chat_update_authors_note: {
+        requiredMode: 'adjust',
+        requiresAdmin: false,
+        mutating: true,
+        baseRequiresApproval: false,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'low',
+        defaultScopeLabel: "Chat Author's Note",
+    },
+    chat_read_character_overrides: {
+        requiredMode: 'adjust',
+        requiresAdmin: false,
+        mutating: false,
+        baseRequiresApproval: false,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'low',
+        defaultScopeLabel: 'Chat Character Overrides',
+    },
+    chat_update_character_overrides: {
+        requiredMode: 'adjust',
+        requiresAdmin: false,
+        mutating: true,
+        baseRequiresApproval: false,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'low',
+        defaultScopeLabel: 'Chat Character Overrides',
+    },
+    wi_bind_chat_book: {
+        requiredMode: 'adjust',
+        requiresAdmin: false,
+        mutating: true,
+        baseRequiresApproval: true,
+        baseMandatoryConfirm: true,
+        baseRiskLevel: 'high',
+        defaultScopeLabel: 'Chat WI Bind',
+    },
+    wi_read_chat_book: {
+        requiredMode: 'adjust',
+        requiresAdmin: false,
+        mutating: false,
+        baseRequiresApproval: false,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'low',
+        defaultScopeLabel: 'Chat WI',
+    },
+    wi_upsert_chat_entry: {
+        requiredMode: 'adjust',
+        requiresAdmin: false,
+        mutating: true,
+        baseRequiresApproval: false,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'low',
+        defaultScopeLabel: 'Chat WI',
+    },
+    wi_delete_chat_entry: {
+        requiredMode: 'adjust',
+        requiresAdmin: false,
+        mutating: true,
+        baseRequiresApproval: true,
+        baseMandatoryConfirm: true,
+        baseRiskLevel: 'high',
+        defaultScopeLabel: 'Chat WI',
+    },
 
-    // 3. author permanent active-card / primary-WI / scoped-regex tools
+    // 3. author permanent active-card / primary-WI / persona / scoped-regex tools
     card_read_full: {
         requiredMode: 'author',
         requiresAdmin: false,
@@ -359,6 +443,15 @@ const TOOL_CATALOG: Record<string, ToolPolicySpec> = {
         baseRiskLevel: 'low',
         defaultScopeLabel: 'Raw WI',
     },
+    wi_bind_primary_book: {
+        requiredMode: 'author',
+        requiresAdmin: false,
+        mutating: true,
+        baseRequiresApproval: true,
+        baseMandatoryConfirm: true,
+        baseRiskLevel: 'high',
+        defaultScopeLabel: 'Primary WI Bind',
+    },
     wi_upsert_primary_entry: {
         requiredMode: 'author',
         requiresAdmin: false,
@@ -376,6 +469,24 @@ const TOOL_CATALOG: Record<string, ToolPolicySpec> = {
         baseMandatoryConfirm: true,
         baseRiskLevel: 'high',
         defaultScopeLabel: 'Primary WI',
+    },
+    persona_read: {
+        requiredMode: 'author',
+        requiresAdmin: false,
+        mutating: false,
+        baseRequiresApproval: false,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'low',
+        defaultScopeLabel: 'Active Persona',
+    },
+    persona_update: {
+        requiredMode: 'author',
+        requiresAdmin: false,
+        mutating: true,
+        baseRequiresApproval: true,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'medium',
+        defaultScopeLabel: 'Active Persona',
     },
     regex_list_scoped: {
         requiredMode: 'author',
@@ -742,6 +853,44 @@ export interface PolicyEvaluationContext {
     autoApproveAuthor?: boolean;
     autoApproveChatDelete?: boolean;
     extensionCapabilities?: HostExtensionCapabilities;
+    /** Optional bound chat lorebook name for scope labels & shared-book warnings. */
+    chatBookName?: string | null;
+    /** Optional reference flags for the bound chat lorebook (escalates shared-book mutations in `adjust` mode). */
+    chatLorebookReferences?: LorebookReferences | null;
+}
+
+/**
+ * Return `true` when a chat-bound lorebook is also referenced as a permanent
+ * character primary book, character extra book, or global lorebook.
+ */
+export function isSharedLorebookReferences(refs?: LorebookReferences | null): boolean {
+    if (!refs) {
+        return false;
+    }
+    return Boolean(refs.isPrimaryBook || refs.isExtraCardBook || refs.isGlobalBook);
+}
+
+/**
+ * Build a clear Chinese warning explaining why modifying a shared chat lorebook
+ * requires explicit user confirmation.
+ */
+export function describeSharedLorebookWarning(
+    bookName: string | null | undefined,
+    refs: LorebookReferences,
+): string {
+    const scopes: string[] = [];
+    if (refs.isPrimaryBook) {
+        scopes.push('角色主世界书');
+    }
+    if (refs.isExtraCardBook) {
+        scopes.push('角色附加世界书');
+    }
+    if (refs.isGlobalBook) {
+        scopes.push('全局世界书');
+    }
+    const label = bookName?.trim() ? `「${bookName.trim()}」` : '当前聊天世界书';
+    const scopeText = scopes.length > 0 ? scopes.join('、') : '永久世界书';
+    return `注意：${label}同时被用作${scopeText}，修改条目将影响共享的永久世界书内容，请人工确认后再执行。`;
 }
 
 /**
@@ -757,12 +906,16 @@ export function isToolAutoApproved(
             ? Boolean(ctx.autoApproveChatDelete)
             : Boolean(ctx.autoApproveAuthor || ctx.autoApproveChatDelete);
     }
+    if (ctx.mode === 'adjust') {
+        return false;
+    }
     return Boolean(ctx.autoApproveAuthor);
 }
 
 export interface ToolPolicyResult {
     allowed: boolean;
     reason?: string;
+    warning?: string;
     toolName: string;
     requiredMode?: AssistantMode;
     requiresAdmin: boolean;
@@ -822,9 +975,12 @@ export function isMandatoryConfirmTool(
     args?: Record<string, unknown>,
 ): boolean {
     // Current-chat message deletion is gated by per-session opt-in approval (+ UndoRecord),
-    // whereas permanent asset/admin deletes remain non-bypassable mandatoryConfirm.
+    // whereas permanent asset/admin deletes and explicit lorebook bindings remain mandatoryConfirm.
     if (toolName === 'chat_delete_message') {
         return false;
+    }
+    if (toolName === 'wi_bind_chat_book' || toolName === 'wi_bind_primary_book') {
+        return true;
     }
     if (isDeleteToolName(toolName)) {
         return true;
@@ -866,7 +1022,7 @@ export function isMandatoryConfirmTool(
 
 /**
  * Validate whether a VFS path falls within the strict `adjust` write allowlist
- * (`/workspace/**`, `/state/**`, `/lorebooks/**`, `/side/**`) with zero traversal.
+ * (`/workspace/**`, `/state/**`, `/chat/**`, `/lorebooks/**`, `/side/**`) with zero traversal.
  */
 export function isVfsWritePathAllowed(targetPath: string): boolean {
     if (typeof targetPath !== 'string' || targetPath.trim() === '') {
@@ -904,7 +1060,44 @@ function buildScopeLabel(
     toolName: string,
     spec: ToolPolicySpec,
     args?: Record<string, unknown>,
+    chatBookName?: string | null,
 ): string {
+    if (toolName === 'wi_bind_chat_book') {
+        if (args?.unbind === true) {
+            return 'Chat WI: unbind';
+        }
+        if (typeof args?.bookName === 'string' && args.bookName.trim() !== '') {
+            return `Chat WI Bind: ${args.bookName.trim()}`;
+        }
+        return spec.defaultScopeLabel;
+    }
+
+    if (toolName === 'wi_bind_primary_book') {
+        if (args?.unbind === true) {
+            return 'Primary WI: unbind';
+        }
+        if (typeof args?.bookName === 'string' && args.bookName.trim() !== '') {
+            return `Primary WI Bind: ${args.bookName.trim()}`;
+        }
+        return spec.defaultScopeLabel;
+    }
+
+    if (
+        toolName === 'wi_read_chat_book'
+        || toolName === 'wi_upsert_chat_entry'
+        || toolName === 'wi_delete_chat_entry'
+    ) {
+        const uidSuffix =
+            typeof args?.uid === 'number' || typeof args?.uid === 'string'
+                ? ` / #${args.uid}`
+                : '';
+        const cleanBook = chatBookName?.trim();
+        if (cleanBook) {
+            return `Chat WI: ${cleanBook}${uidSuffix}`;
+        }
+        return uidSuffix ? `Chat WI${uidSuffix}` : spec.defaultScopeLabel;
+    }
+
     if (!args) {
         return spec.defaultScopeLabel;
     }
@@ -1087,11 +1280,27 @@ export function evaluateToolPolicy(
         };
     }
 
-    const mandatoryConfirm =
+    let mandatoryConfirm =
         spec.baseMandatoryConfirm || isMandatoryConfirmTool(toolName, args);
-    const baseRequiresApproval = spec.baseRequiresApproval || mandatoryConfirm;
-    const riskLevel: PolicyRiskLevel = mandatoryConfirm ? 'high' : spec.baseRiskLevel;
-    const scopeLabel = buildScopeLabel(toolName, spec, args);
+    let baseRequiresApproval = spec.baseRequiresApproval || mandatoryConfirm;
+    let riskLevel: PolicyRiskLevel = mandatoryConfirm ? 'high' : spec.baseRiskLevel;
+    let warning: string | undefined;
+
+    if (
+        (toolName === 'wi_upsert_chat_entry' || toolName === 'wi_delete_chat_entry')
+        && isSharedLorebookReferences(ctx.chatLorebookReferences)
+    ) {
+        warning = describeSharedLorebookWarning(ctx.chatBookName, ctx.chatLorebookReferences!);
+        baseRequiresApproval = true;
+        if (ctx.mode === 'adjust') {
+            mandatoryConfirm = true;
+            riskLevel = 'high';
+        } else if (riskLevel === 'low') {
+            riskLevel = 'medium';
+        }
+    }
+
+    const scopeLabel = buildScopeLabel(toolName, spec, args, ctx.chatBookName);
 
     const stAdminEnabled = Boolean(ctx.stAdminEnabled);
     const effectiveAutoApprove = isToolAutoApproved(toolName, ctx);
@@ -1100,6 +1309,7 @@ export function evaluateToolPolicy(
         return {
             allowed: false,
             reason: `Tool "${toolName}" requires "${spec.requiredMode}" mode (current mode: "${ctx.mode}").`,
+            ...(warning ? { warning } : {}),
             toolName,
             requiredMode: spec.requiredMode,
             requiresAdmin: spec.requiresAdmin,
@@ -1116,6 +1326,7 @@ export function evaluateToolPolicy(
         return {
             allowed: false,
             reason: `Tool "${toolName}" requires "full" mode with ST Admin (stAdminEnabled: true).`,
+            ...(warning ? { warning } : {}),
             toolName,
             requiredMode: spec.requiredMode,
             requiresAdmin: true,
@@ -1136,6 +1347,7 @@ export function evaluateToolPolicy(
         return {
             allowed: false,
             reason: `Tool "${toolName}" is unavailable because optional host extension capability "${spec.requiredCapability}" is not installed or active.`,
+            ...(warning ? { warning } : {}),
             toolName,
             requiredMode: spec.requiredMode,
             requiresAdmin: spec.requiresAdmin,
@@ -1155,8 +1367,8 @@ export function evaluateToolPolicy(
                 allowed: false,
                 reason:
                     targetPath.trim() === ''
-                        ? `Tool "${toolName}" requires a valid VFS "path" within /workspace/**, /state/**, /lorebooks/**, or /side/**.`
-                        : `VFS write path "${targetPath}" is outside allowed scopes (/workspace/**, /state/**, /lorebooks/**, /side/**).`,
+                        ? `Tool "${toolName}" requires a valid VFS "path" within /workspace/**, /state/**, /chat/**, /lorebooks/**, or /side/**.`
+                        : `VFS write path "${targetPath}" is outside allowed scopes (/workspace/**, /state/**, /chat/**, /lorebooks/**, /side/**).`,
                 toolName,
                 requiredMode: spec.requiredMode,
                 requiresAdmin: false,
@@ -1176,6 +1388,7 @@ export function evaluateToolPolicy(
 
     return {
         allowed: true,
+        ...(warning ? { warning } : {}),
         toolName,
         requiredMode: spec.requiredMode,
         requiresAdmin: spec.requiresAdmin,

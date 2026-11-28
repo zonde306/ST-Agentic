@@ -39,8 +39,8 @@ export interface SdkPlaygroundPaneProps {
 type SdkMode = 'send' | 'runOnce';
 
 const SDK_MODE_OPTIONS: readonly { value: SdkMode; label: string }[] = [
-    { value: 'send', label: 'send() — 持久线外会话' },
-    { value: 'runOnce', label: 'runOnce() — 一次性小插曲' },
+    { value: 'send', label: '向已有支线对话发消息 (send)' },
+    { value: 'runOnce', label: '单次临时调用，不留记录 (runOnce)' },
 ];
 
 const CUSTOM_SESSION_SENTINEL = '__custom__';
@@ -78,9 +78,9 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
 
     // Optional `/side/*` bridge configuration for `runOnce()`.
     const [enableBridge, setEnableBridge] = useState<boolean>(false);
-    const [bridgePath, setBridgePath] = useState<string>('/side/notes/playground-clue.md');
+    const [bridgePath, setBridgePath] = useState<string>('/side/playground-note.md');
     const [bridgeDelivery, setBridgeDelivery] = useState<SideClueDelivery>(defaultDelivery);
-    const [bridgeTitle, setBridgeTitle] = useState<string>('线外试跑线索');
+    const [bridgeTitle, setBridgeTitle] = useState<string>('调试生成笔记');
     const [bridgeKeywordsText, setBridgeKeywordsText] = useState<string>('老码头, 灯塔');
 
     // Live execution state.
@@ -139,15 +139,15 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
         opts.push({
             value: CUSTOM_SESSION_SENTINEL,
             label: sideSessions.length === 0
-                ? '自定义会话 ID（当前暂无已建会话）'
-                : '手动输入其他会话 ID…',
+                ? '手动输入对话 ID（当前暂无支线对话）'
+                : '手动输入其他对话 ID…',
         });
         return opts;
     }, [sideSessions]);
 
     const connectionOptions = useMemo(
         () => [
-            { value: 'inherit', label: '跟随主连接 (inherit)' },
+            { value: 'inherit', label: '跟随主连接' },
             ...Object.values(settings.connections).map((conn) => ({
                 value: conn.id,
                 label: `${conn.name}${conn.model ? ` (${conn.model})` : ''}`,
@@ -230,7 +230,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
     const handleCopySnippet = async () => {
         const ok = await copyTextSafe(generatedSnippet);
         store.pushToast(
-            ok ? '已复制 Agentic.sideGen JS 代码片段' : '复制失败，请手动选中复制',
+            ok ? '已复制调用代码' : '复制失败，请手动选中复制',
             ok ? 'success' : 'warning',
         );
     };
@@ -246,24 +246,24 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
         const activeRuntime = store.getSideGenRuntime();
         if (!activeRuntime) {
             setLastError(
-                'SideGen 运行时尚未接入当前控制台（预览或未装配状态）。你仍可调整参数并点击「复制 JS 代码」粘贴至角色卡脚本使用。',
+                '支线运行时尚未接入当前控制台（如预览状态）。你仍可调整参数并点击「复制调用代码」粘贴到角色卡脚本中使用。',
             );
-            store.pushToast('SideGen 运行时未就绪', 'warning');
+            store.pushToast('支线运行时未就绪', 'warning');
             return;
         }
 
         if (!prompt.trim()) {
-            setLastError('请输入提示词 / 消息内容后再试跑。');
+            setLastError('请输入消息内容后再运行。');
             return;
         }
 
         if (mode === 'send' && !effectiveSessionId) {
-            setLastError('请先选择或输入目标持久会话 ID，或切换为 runOnce() 模式。');
+            setLastError('请先选择或输入目标支线对话 ID，或切换为单次临时调用模式。');
             return;
         }
 
         if (mode === 'runOnce' && enableBridge && !bridgePath.trim().startsWith('/side/')) {
-            setLastError('桥接路径必须以 /side/ 开头（例如 /side/notes/clue.md）。');
+            setLastError('暗线笔记路径必须以 /side/ 开头（例如 /side/note.md）。');
             return;
         }
 
@@ -317,7 +317,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
         } catch (err) {
             const msg = formatErrorMessage(err);
             setLastError(msg);
-            store.pushToast(`SDK 试跑失败：${msg}`, 'error');
+            store.pushToast(`接口调试失败：${msg}`, 'error');
         } finally {
             abortControllerRef.current = null;
             setRunning(false);
@@ -340,19 +340,19 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
             <div class="ag-stack-v">
                 {!runtime ? (
                     <div class="ag-banner ag-banner-warning">
-                        当前处于未连接 SideGen 运行时状态（如独立 UI 预览）。你可以自由配置参数并一键复制标准{' '}
-                        <code class="ag-mono">Agentic.sideGen.*</code> JS 代码；实跑调用需先完成运行时装配与 API 连接配置。
+                        当前尚未连接支线运行时（如独立 UI 预览）。你可以先调整参数并一键复制{' '}
+                        <code class="ag-mono">Agentic.sideGen.*</code> 代码；实际运行需先连接运行时并配置 API。
                     </div>
                 ) : !hasConfiguredConnection ? (
                     <div class="ag-banner ag-banner-warning">
-                        尚未检测到可用的 API 连接，请先在「API 连接」页签配置模型连接后再试跑。
+                        尚未检测到可用的 API 连接，请先在「API 连接」页签配置模型连接后再调试。
                     </div>
                 ) : null}
 
                 <div class="ag-grid-2">
-                    <FormField label="调用模式">
+                    <FormField label="调用方式">
                         <SelectInput<SdkMode>
-                            ariaLabel="SDK 调用模式"
+                            ariaLabel="调用方式"
                             value={mode}
                             options={SDK_MODE_OPTIONS}
                             disabled={running}
@@ -363,9 +363,9 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         />
                     </FormField>
 
-                    <FormField label="API 连接 (connectionId)">
+                    <FormField label="API 连接">
                         <SelectInput
-                            ariaLabel="试跑 API 连接"
+                            ariaLabel="调试 API 连接"
                             value={connectionId}
                             options={connectionOptions}
                             disabled={running}
@@ -377,11 +377,11 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                 {mode === 'send' ? (
                     <div class="ag-stack-v">
                         <FormField
-                            label="目标线外会话 (sessionId)"
-                            hint="复用 TrajectoryStore 线程键 side:<id>，0 占用主线上下文"
+                            label="目标支线对话"
+                            hint="在独立支线对话中交流，不占用主聊天上下文"
                         >
                             <SelectInput
-                                ariaLabel="目标线外会话"
+                                ariaLabel="目标支线对话"
                                 value={
                                     sideSessions.length === 0
                                         ? CUSTOM_SESSION_SENTINEL
@@ -396,15 +396,15 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         {(selectedSessionId === CUSTOM_SESSION_SENTINEL
                             || sideSessions.length === 0) ? (
                             <FormField
-                                label="手动指定会话 ID"
+                                label="手动指定对话 ID"
                                 hint={
                                     sideSessions.length === 0
-                                        ? '提示：请先在「线外会话」页签新建会话，或切换为 runOnce() 一次性试跑。'
-                                        : '输入已存在的 SideSession ID'
+                                        ? '提示：请先在「支线对话」页签新建对话，或切换为单次临时调用。'
+                                        : '输入已有的支线对话 ID'
                                 }
                             >
                                 <TextInput
-                                    ariaLabel="手动指定会话 ID"
+                                    ariaLabel="手动指定对话 ID"
                                     value={customSessionId}
                                     placeholder="例如：phone:linwan"
                                     disabled={running}
@@ -415,26 +415,26 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                     </div>
                 ) : (
                     <FormField
-                        label="系统提示词 (systemPrompt)"
-                        hint="仅本次 runOnce() 生效，不建立持久线程，默认 0 状态残留"
+                        label="系统设定"
+                        hint="仅本次临时调用生效，不留历史记录"
                     >
                         <TextAreaInput
-                            ariaLabel="系统提示词"
+                            ariaLabel="系统设定"
                             value={systemPrompt}
                             rows={3}
-                            placeholder="描述线外场景角色与视角隔离规则…"
+                            placeholder="描述支线角色设定与信息隔离要求…"
                             disabled={running}
                             onInput={setSystemPrompt}
                         />
                     </FormField>
                 )}
 
-                <FormField label="输入提示词 / 消息 (prompt)" required>
+                <FormField label="输入内容" required>
                     <TextAreaInput
-                        ariaLabel="输入提示词"
+                        ariaLabel="输入内容"
                         value={prompt}
                         rows={3}
-                        placeholder="输入发给线外模型的内容…"
+                        placeholder="输入发给 AI 的消息内容…"
                         disabled={running}
                         onInput={setPrompt}
                     />
@@ -442,11 +442,11 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
 
                 <div class="ag-grid-2">
                     <FormField
-                        label="只读附带主线最近楼层数 (mainChatDepth)"
-                        hint="0 表示不附带主线消息，仅纯线外上下文"
+                        label="附带主聊天最近几条消息"
+                        hint="mainChatDepth · 设为 0 表示完全不附带主聊天内容"
                     >
                         <TextInput
-                            ariaLabel="附带主线楼层数"
+                            ariaLabel="附带主聊天消息条数"
                             type="number"
                             min={0}
                             max={50}
@@ -460,8 +460,8 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         <ToggleSwitch
                             checked={includeVars}
                             disabled={running}
-                            label="附带分支变量快照 (includeVars)"
-                            description="以只读方式注入当前 /state/variables.json"
+                            label="附带当前变量数据"
+                            description="includeVars · 只读附带当前分支的变量快照 (/state/variables.json)"
                             onChange={setIncludeVars}
                         />
                     </div>
@@ -472,8 +472,8 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         <ToggleSwitch
                             checked={enableBridge}
                             disabled={running}
-                            label="将本次结果桥接沉淀到 /side/* 线索 (bridge)"
-                            description="开启后按所选投递策略写入当前分支 /side/* 文件"
+                            label="将本次结果自动存为暗线笔记"
+                            description="开启后按所选可见方式写入当前分支的 /side/* 笔记"
                             onChange={setEnableBridge}
                         />
 
@@ -488,18 +488,18 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                 }}
                             >
                                 <div class="ag-grid-2">
-                                    <FormField label="桥接路径 (/side/*)" required>
+                                    <FormField label="暗线笔记路径 (/side/*)" required>
                                         <TextInput
-                                            ariaLabel="桥接路径"
+                                            ariaLabel="暗线笔记路径"
                                             value={bridgePath}
-                                            placeholder="/side/notes/playground-clue.md"
+                                            placeholder="/side/playground-note.md"
                                             disabled={running}
                                             onInput={setBridgePath}
                                         />
                                     </FormField>
-                                    <FormField label="投递策略 (delivery)">
+                                    <FormField label="AI 如何看到这条笔记">
                                         <SelectInput<SideClueDelivery>
-                                            ariaLabel="桥接投递策略"
+                                            ariaLabel="暗线笔记可见方式"
                                             value={bridgeDelivery}
                                             options={DELIVERY_SELECT_OPTIONS}
                                             disabled={running}
@@ -508,18 +508,18 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                     </FormField>
                                 </div>
                                 <div class="ag-grid-2">
-                                    <FormField label="线索标题 (title)">
+                                    <FormField label="笔记标题">
                                         <TextInput
-                                            ariaLabel="桥接线索标题"
+                                            ariaLabel="暗线笔记标题"
                                             value={bridgeTitle}
                                             placeholder="可选"
                                             disabled={running}
                                             onInput={setBridgeTitle}
                                         />
                                     </FormField>
-                                    <FormField label="雷达关键词 (keywords)" hint="逗号分隔">
+                                    <FormField label="触发关键词" hint="逗号分隔">
                                         <TextInput
-                                            ariaLabel="桥接关键词"
+                                            ariaLabel="暗线笔记关键词"
                                             value={bridgeKeywordsText}
                                             placeholder="例如：老码头, 灯塔"
                                             disabled={running}
@@ -540,7 +540,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                             icon={<IconClose size={14} />}
                             onClick={handleAbort}
                         >
-                            ■ 取消试跑
+                            停止调试
                         </Button>
                     ) : (
                         <Button
@@ -551,7 +551,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                 void handleRun();
                             }}
                         >
-                            ▶ 执行 SDK 试跑
+                            运行调试
                         </Button>
                     )}
 
@@ -563,7 +563,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                             void handleCopySnippet();
                         }}
                     >
-                        📋 复制 Agentic.sideGen 代码
+                        复制调用代码
                     </Button>
                 </div>
 
@@ -602,9 +602,9 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                 耗时 {formatDurationMs(lastResult.durationMs)}
                             </Badge>
                             {lastResult.sessionId ? (
-                                <Badge tone="primary">会话 {lastResult.sessionId}</Badge>
+                                <Badge tone="primary">支线 {lastResult.sessionId}</Badge>
                             ) : (
-                                <Badge tone="neutral">一次性 · 0 线程残留</Badge>
+                                <Badge tone="neutral">单次调用 · 不留记录</Badge>
                             )}
                             {lastResult.usage ? (
                                 <Badge tone="neutral">
@@ -620,7 +620,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                     size="sm"
                                     onClick={() => handleJumpToBridgedClue(lastResult.bridgedPath!)}
                                 >
-                                    已桥接：{lastResult.bridgedPath} →
+                                    已保存：{lastResult.bridgedPath} →
                                 </Button>
                             ) : null}
                         </div>

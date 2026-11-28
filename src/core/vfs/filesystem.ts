@@ -31,11 +31,15 @@ import {
 import { countLines, grepLinesInText, lineNumberAtOffset } from './text-ops';
 import {
     CHARACTER_MOUNT,
+    CHAT_MOUNT,
+    ChatMount,
     GLOBAL_MOUNT,
     GlobalMount,
     HISTORY_MOUNT,
     HistoryMount,
     HybridMount,
+    LAST_ASSISTANT_FILE_NAME,
+    LAST_USER_FILE_NAME,
     OUTPUT_FILE_NAME,
     OUTPUT_FILE_PATH,
     OutputMount,
@@ -43,6 +47,8 @@ import {
     PRESET_MOUNT,
     PresetMount,
     STATE_MOUNT,
+    StateProjectionMount,
+    VARIABLES_FILE_NAME,
     VARIABLES_FILE_NAMES,
     VariablesMount,
     WorkspaceMount,
@@ -93,6 +99,8 @@ interface RoutedTarget {
     relPath: string;
     normalizedPath: string;
     isVirtualStateDir?: boolean;
+    isVirtualGlobalDir?: boolean;
+    isGlobalVariables?: boolean;
 }
 
 /**
@@ -322,6 +330,8 @@ export class VirtualFileSystem {
     private readonly workspaceMount: WorkspaceMount;
     private readonly outputMount: OutputMount;
     private readonly variablesMount: VariablesMount;
+    private readonly stateProjectionMount: StateProjectionMount;
+    private readonly chatMount: ChatMount;
     private readonly characterMount: HybridMount;
     private readonly personaMount: HybridMount;
     private readonly worldInfoMount: WorldInfoMount;
@@ -346,6 +356,7 @@ export class VirtualFileSystem {
         this.workspaceMount = new WorkspaceMount(this.store);
         this.outputMount = new OutputMount(this.bridge);
         this.variablesMount = new VariablesMount(this.bridge, this.store);
+        this.stateProjectionMount = new StateProjectionMount(this.bridge);
         this.characterMount = new HybridMount(
             CHARACTER_MOUNT,
             () => characterSnapshot(this.bridge),
@@ -362,6 +373,7 @@ export class VirtualFileSystem {
         );
         const templateEvaluator: VfsTemplateEvaluator = (text, evalOpts) =>
             this.evaluateTemplateText(text, evalOpts);
+        this.chatMount = new ChatMount(this.bridge, this.variablesMount, templateEvaluator);
         this.worldInfoMount = new WorldInfoMount(
             this.bridge,
             this.store,
@@ -376,6 +388,7 @@ export class VirtualFileSystem {
         this.docsMount = new BuiltinDocsMount(options.docsRegistry);
 
         this.namedMounts = new Map<string, VfsMount>([
+            [CHAT_MOUNT, this.chatMount],
             [CHARACTER_MOUNT, this.characterMount],
             [PERSONA_MOUNT, this.personaMount],
             [LOREBOOK_MOUNT, this.worldInfoMount],
@@ -415,6 +428,7 @@ export class VirtualFileSystem {
     }
 
     async stat(path: string, opts?: VfsTargetOptions): Promise<VfsEntryStat | null> {
+        const merged = this.mergeReadOpts(opts);
         const routed = this.route(path);
         if (routed.isVirtualStateDir) {
             return {
@@ -426,7 +440,15 @@ export class VirtualFileSystem {
                 mount: STATE_MOUNT,
             };
         }
-        return await routed.mount.stat(routed.relPath, this.mergeReadOpts(opts));
+        if (routed.isGlobalVariables) {
+            return await this.variablesMount.statForScope(
+                'global',
+                `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`,
+                merged,
+                GLOBAL_MOUNT,
+            );
+        }
+        return await routed.mount.stat(routed.relPath, merged);
     }
 
     async exists(path: string, opts?: VfsTargetOptions): Promise<boolean> {
@@ -469,10 +491,16 @@ export class VirtualFileSystem {
         }
 
         if (routed.isVirtualStateDir) {
-            const varEntries = await this.variablesMount.listDir('', merged);
-            const wsEntries = await this.workspaceMount.listDir(STATE_MOUNT, merged);
+            const [varEntries, projectionEntries, wsEntries] = await Promise.all([
+                this.variablesMount.listDir('', merged),
+                this.stateProjectionMount.listDir('', merged),
+                this.workspaceMount.listDir(STATE_MOUNT, merged),
+            ]);
             const combined = new Map<string, VfsEntryStat>();
             for (const item of wsEntries) {
+                combined.set(item.name, item);
+            }
+            for (const item of projectionEntries) {
                 combined.set(item.name, item);
             }
             for (const item of varEntries) {
@@ -481,18 +509,43 @@ export class VirtualFileSystem {
             return sortStats(Array.from(combined.values()));
         }
 
+        if (routed.isVirtualGlobalDir) {
+            const [globalEntries, globalVarsStat] = await Promise.all([
+                this.globalMount.listDir('', merged),
+                this.variablesMount.statForScope(
+                    'global',
+                    `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`,
+                    merged,
+                    GLOBAL_MOUNT,
+                ),
+            ]);
+            const combined = new Map<string, VfsEntryStat>();
+            for (const item of globalEntries) {
+                combined.set(item.name, item);
+            }
+            combined.set(globalVarsStat.name, globalVarsStat);
+            return sortStats(Array.from(combined.values()));
+        }
+
         return await routed.mount.listDir(routed.relPath, merged);
     }
 
     async readFile(path: string, opts?: VfsReadOptions): Promise<string> {
         const routed = this.route(path);
-        if (routed.isVirtualStateDir || (!routed.relPath && routed.mount !== this.workspaceMount)) {
+        if (
+            routed.isVirtualStateDir
+            || routed.isVirtualGlobalDir
+            || (!routed.relPath && routed.mount !== this.workspaceMount)
+        ) {
             throw new VfsError(`Path is a directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
         if (routed.normalizedPath === '/') {
             throw new VfsError('Path is a directory: /', 'EISDIR', '/');
         }
         const merged = this.mergeReadOpts(opts);
+        if (routed.isGlobalVariables) {
+            return await this.variablesMount.readFileForScope('global', merged);
+        }
         if (!merged.raw && this.shouldEvaluatePlainMount(routed.mount)) {
             const { startLine, endLine, ...fullReadOpts } = merged;
             const rawContent = await routed.mount.readFile(routed.relPath, fullReadOpts);
@@ -508,21 +561,44 @@ export class VirtualFileSystem {
 
     async writeFile(path: string, content: string, opts?: VfsWriteOptions): Promise<void> {
         const routed = this.route(path);
-        if (routed.isVirtualStateDir || !routed.relPath) {
+        if (routed.isVirtualStateDir || routed.isVirtualGlobalDir || !routed.relPath) {
             throw new VfsError(`Cannot write to directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
-        await routed.mount.writeFile(routed.relPath, content, this.mergeWriteOpts(opts));
+        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        if (routed.isGlobalVariables) {
+            await this.variablesMount.writeFileForScope(
+                'global',
+                `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`,
+                content,
+                mergedWriteOpts,
+            );
+            return;
+        }
+        await routed.mount.writeFile(routed.relPath, content, mergedWriteOpts);
     }
 
     async appendFile(path: string, content: string, opts?: VfsWriteOptions): Promise<void> {
         const routed = this.route(path);
-        if (routed.isVirtualStateDir || !routed.relPath) {
+        if (routed.isVirtualStateDir || routed.isVirtualGlobalDir || !routed.relPath) {
             throw new VfsError(`Cannot append to directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
         if (!routed.mount.writable) {
             throw new VfsReadOnlyError(routed.normalizedPath);
         }
         const mergedWriteOpts = this.mergeWriteOpts(opts);
+        if (routed.isGlobalVariables) {
+            const current = await this.variablesMount.readFileForScope('global', {
+                ...this.mergeReadOpts(opts),
+                raw: true,
+            });
+            await this.variablesMount.writeFileForScope(
+                'global',
+                `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`,
+                `${current}${content}`,
+                mergedWriteOpts,
+            );
+            return;
+        }
         if (typeof routed.mount.appendFile === 'function') {
             await routed.mount.appendFile(routed.relPath, content, mergedWriteOpts);
             return;
@@ -548,18 +624,32 @@ export class VirtualFileSystem {
         opts?: VfsEditOptions,
     ): Promise<ToolEditResult> {
         const routed = this.route(path);
-        if (routed.isVirtualStateDir || !routed.relPath) {
+        if (routed.isVirtualStateDir || routed.isVirtualGlobalDir || !routed.relPath) {
             throw new VfsError(`Cannot edit directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
-        return await routed.mount.editFile(routed.relPath, oldText, newText, this.mergeWriteOpts(opts));
+        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        if (routed.isGlobalVariables) {
+            return await this.variablesMount.editFileForScope(
+                'global',
+                `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`,
+                oldText,
+                newText,
+                mergedWriteOpts,
+            );
+        }
+        return await routed.mount.editFile(routed.relPath, oldText, newText, mergedWriteOpts);
     }
 
     async deleteFile(path: string, opts?: VfsWriteOptions): Promise<boolean> {
         const routed = this.route(path);
-        if (routed.isVirtualStateDir || !routed.relPath) {
+        if (routed.isVirtualStateDir || routed.isVirtualGlobalDir || !routed.relPath) {
             throw new VfsError(`Cannot delete directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
-        return await routed.mount.deleteFile(routed.relPath, this.mergeWriteOpts(opts));
+        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        if (routed.isGlobalVariables) {
+            return await this.variablesMount.deleteFileForScope('global', mergedWriteOpts);
+        }
+        return await routed.mount.deleteFile(routed.relPath, mergedWriteOpts);
     }
 
     async globFiles(pattern: string, opts?: VfsTargetOptions): Promise<string[]> {
@@ -733,6 +823,7 @@ export class VirtualFileSystem {
             staged?: boolean;
             source?: string;
             emitRenderEvent?: boolean;
+            canEditFiles?: boolean;
         },
     ): ScopedToolGuard {
         return new ScopedToolGuard(this, permissions, {
@@ -742,6 +833,7 @@ export class VirtualFileSystem {
             ...(opts?.emitRenderEvent !== undefined
                 ? { emitRenderEvent: opts.emitRenderEvent }
                 : {}),
+            ...(opts?.canEditFiles !== undefined ? { canEditFiles: opts.canEditFiles } : {}),
         });
     }
 
@@ -762,6 +854,13 @@ export class VirtualFileSystem {
         const normalized = this.normalizePath(rawPath);
         if (normalized.startsWith(`/${STATE_MOUNT}/`)) {
             const relState = normalized.slice(STATE_MOUNT.length + 2);
+            if (relState === LAST_USER_FILE_NAME || relState === LAST_ASSISTANT_FILE_NAME) {
+                return {
+                    mount: this.stateProjectionMount,
+                    relPath: relState,
+                    normalizedPath: normalized,
+                };
+            }
             if (variablesFileNameToScope(relState) !== null) {
                 return {
                     mount: this.variablesMount,
@@ -769,6 +868,24 @@ export class VirtualFileSystem {
                     normalizedPath: normalized,
                 };
             }
+        }
+
+        if (normalized === `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`) {
+            return {
+                mount: this.variablesMount,
+                relPath: VARIABLES_FILE_NAME,
+                normalizedPath: normalized,
+                isGlobalVariables: true,
+            };
+        }
+
+        if (normalized === `/${GLOBAL_MOUNT}`) {
+            return {
+                mount: this.globalMount,
+                relPath: '',
+                normalizedPath: normalized,
+                isVirtualGlobalDir: true,
+            };
         }
 
         if (normalized === OUTPUT_FILE_PATH) {
@@ -819,6 +936,8 @@ export class VirtualFileSystem {
             this.workspaceMount,
             this.outputMount,
             this.variablesMount,
+            this.stateProjectionMount,
+            this.chatMount,
             this.characterMount,
             this.personaMount,
             this.worldInfoMount,
@@ -832,17 +951,51 @@ export class VirtualFileSystem {
     }
 
     private async collectAllFileStats(opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
-        const lists = await Promise.all(this.allMounts().map((m) => m.listFiles(opts)));
-        return lists.flat();
+        const [lists, globalVarsStat] = await Promise.all([
+            Promise.all(this.allMounts().map((m) => m.listFiles(opts))),
+            this.variablesMount.statForScope(
+                'global',
+                `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`,
+                opts,
+                GLOBAL_MOUNT,
+            ),
+        ]);
+        const byPath = new Map<string, VfsEntryStat>();
+        for (const stat of lists.flat()) {
+            byPath.set(stat.path, stat);
+        }
+        byPath.set(globalVarsStat.path, globalVarsStat);
+        return Array.from(byPath.values());
     }
 
     private async collectScopedSearchDocs(
         prefix: string,
         opts?: VfsTargetOptions,
     ): Promise<VfsSearchDocument[]> {
+        const globalVarsPath = `/${GLOBAL_MOUNT}/${VARIABLES_FILE_NAME}`;
+        if (prefix === globalVarsPath) {
+            return [await this.variablesMount.searchDocForScope('global', globalVarsPath, opts)];
+        }
         const targetMounts = this.selectMountsForPrefix(prefix);
         const docLists = await Promise.all(targetMounts.map((m) => m.collectSearchDocs(opts)));
         const all = docLists.flat();
+
+        const includeGlobalVars =
+            prefix === '/' || prefix === `/${GLOBAL_MOUNT}`;
+        if (includeGlobalVars) {
+            const globalVarsDoc = await this.variablesMount.searchDocForScope(
+                'global',
+                globalVarsPath,
+                opts,
+            );
+            const filtered = all.filter((doc) => doc.path !== globalVarsPath);
+            filtered.push(globalVarsDoc);
+            if (prefix === '/') {
+                return filtered;
+            }
+            const dirPrefix = `${prefix}/`;
+            return filtered.filter((doc) => doc.path === prefix || doc.path.startsWith(dirPrefix));
+        }
 
         if (prefix === '/') {
             return all;
@@ -859,11 +1012,17 @@ export class VirtualFileSystem {
         if (prefix === OUTPUT_FILE_PATH) {
             return [this.outputMount];
         }
+        if (
+            prefix === `/${STATE_MOUNT}/${LAST_USER_FILE_NAME}`
+            || prefix === `/${STATE_MOUNT}/${LAST_ASSISTANT_FILE_NAME}`
+        ) {
+            return [this.stateProjectionMount];
+        }
         if (VARIABLES_FILE_NAMES.some((name) => prefix === `/${STATE_MOUNT}/${name}`)) {
             return [this.variablesMount];
         }
         if (prefix === `/${STATE_MOUNT}`) {
-            return [this.variablesMount, this.workspaceMount];
+            return [this.variablesMount, this.stateProjectionMount, this.workspaceMount];
         }
 
         const slash = prefix.indexOf('/', 1);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { HostBridge } from '@/core/bridge';
 import { createDefaultConnection, createDefaultMainAgent } from '@/core/config';
 import {
     ContextAssembler,
@@ -1149,5 +1150,123 @@ describe('ContextAssembler', () => {
         });
         expect(turn2.layer0Messages).toEqual(turn1.layer0Messages);
         expect(turn2.floatingTailMessages[0].content).toBe('STYLE=[文风:日常写实]|MOOD=[calm]|VAR=[calm]');
+    });
+
+    it('wires HostBridge.getWorldInfoSettings, extraMatchSources, and timedEffectTracker into TailRadar during assembleWithHost', async () => {
+        const bridge = new MemoryHostBridge({
+            identity: { userName: '沈默', charName: '林晚' },
+            characterFields: {
+                description:
+                    '一段足够长的角色描述文本，包含特殊地点星港旧轨，超过八十个字符因此不会触发空壳角色卡提示，用于验证额外匹配源。',
+                scenario: '当前场景：寒雾封港。',
+                creatorNotes: '创作者注记：暗线关键字青铜钥匙。',
+            },
+            personaDescription: '玩家人设：来自北境观星台。',
+        });
+        const hostBridge = bridge as HostBridge;
+        hostBridge.getWorldInfoSettings = () => ({
+            scanDepth: 2,
+            caseSensitive: true,
+            matchWholeWords: false,
+            recursive: true,
+            maxRecursionSteps: 2,
+            minActivations: 0,
+            minActivationsDepthMax: 0,
+            budgetPercent: 25,
+            budgetCap: 0,
+            useGroupScoring: false,
+        });
+        hostBridge.readAuthorsNote = () => ({
+            prompt: '作者注释提到深海信标。',
+            interval: 1,
+            depth: 2,
+            position: 1,
+            role: 0,
+        });
+
+        const loreEntries: RawLoreEntry[] = [
+            {
+                world: 'W',
+                uid: 1,
+                comment: '人设触发条目',
+                content: '观星台直连星环秘室。',
+                keys: ['北境观星台'],
+                keysecondary: [],
+                constant: false,
+                selective: false,
+                disable: false,
+                position: 1,
+                depth: 4,
+                order: 100,
+                role: 0,
+                matchPersonaDescription: true,
+            },
+            {
+                world: 'W',
+                uid: 2,
+                comment: '递归条目',
+                content: '星环秘室的详细资料。',
+                keys: ['星环秘室'],
+                keysecondary: [],
+                constant: false,
+                selective: false,
+                disable: false,
+                position: 1,
+                depth: 4,
+                order: 90,
+                role: 0,
+            },
+            {
+                world: 'W',
+                uid: 3,
+                comment: '注释联动条目',
+                content: '深海信标档案。',
+                keys: ['深海信标'],
+                keysecondary: [],
+                constant: false,
+                selective: false,
+                disable: false,
+                position: 1,
+                depth: 4,
+                order: 80,
+                role: 0,
+                matchCharacterDepthPrompt: true,
+            },
+            {
+                world: 'W',
+                uid: 4,
+                comment: '大小写敏感过滤',
+                content: '不应被小写命中。',
+                keys: ['ExactToken'],
+                keysecondary: [],
+                constant: false,
+                selective: false,
+                disable: false,
+                position: 1,
+                depth: 4,
+                order: 70,
+                role: 0,
+            },
+        ];
+
+        const radar = TailRadar.fromBridge(bridge);
+        const assembler = new ContextAssembler();
+        const agent = createDefaultMainAgent();
+
+        const assembled = await assembler.assembleWithHost({
+            agent,
+            hostBridge: bridge,
+            tailRadar: radar,
+            loreEntries,
+            userInput: '检查 exacttoken',
+            target: { messageId: 1, swipeId: 0 },
+        });
+
+        const layer2Content = String(assembled.layer2Messages[0].content);
+        expect(layer2Content).toContain('<lore-hint>');
+        expect(layer2Content).toContain('人设触发条目 (/lorebooks/W/人设触发条目-1.md)');
+        expect(layer2Content).toContain('递归条目 (/lorebooks/W/递归条目-2.md)');
+        expect(layer2Content).toContain('注释联动条目 (/lorebooks/W/注释联动条目-3.md)');
+        expect(layer2Content).not.toContain('大小写敏感过滤');
     });
 });

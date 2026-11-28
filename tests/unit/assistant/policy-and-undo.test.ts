@@ -260,24 +260,128 @@ describe('policy.ts — 4-Mode Permission Matrix & Mandatory Confirm', () => {
         const allowedList = getAllowedToolsForMode('adjust', false);
         expect(allowedList).toEqual([...CHAT_READONLY_TOOLS, ...ADJUST_WRITE_TOOLS]);
 
+        const readOnlyAdjustTools = new Set([
+            'chat_read_authors_note',
+            'chat_read_character_overrides',
+            'wi_read_chat_book',
+        ]);
+        const mandatoryAdjustTools = new Set([
+            'wi_bind_chat_book',
+            'wi_delete_chat_entry',
+        ]);
+
         for (const tool of ADJUST_WRITE_TOOLS) {
             const args = ['write_file', 'append_file', 'edit_file'].includes(tool)
                 ? { path: '/workspace/notes.md' }
                 : tool === 'chat_create_message'
                   ? { role: 'assistant', content: '新增对白' }
-                  : { messageId: 1 };
+                  : tool === 'wi_bind_chat_book'
+                    ? { bookName: '本局世界书' }
+                    : tool === 'wi_upsert_chat_entry'
+                      ? { keys: ['雾港'], content: '条目内容' }
+                      : tool === 'wi_delete_chat_entry'
+                        ? { uid: 1 }
+                        : { messageId: 1 };
             const res = evaluateToolPolicy(tool, args, { mode: 'adjust' });
             expect(res.allowed, `adjust should allow ${tool}`).toBe(true);
-            expect(res.mutating).toBe(true);
-            expect(res.mandatoryConfirm).toBe(false);
-            if (tool === 'chat_delete_message') {
+            if (readOnlyAdjustTools.has(tool)) {
+                expect(res.mutating, `${tool} should be read-only`).toBe(false);
+                expect(res.mandatoryConfirm).toBe(false);
+                expect(res.requiresApproval).toBe(false);
+                expect(res.riskLevel).toBe('low');
+            } else if (mandatoryAdjustTools.has(tool)) {
+                expect(res.mutating).toBe(true);
+                expect(res.mandatoryConfirm, `${tool} must require mandatoryConfirm`).toBe(true);
+                expect(res.requiresApproval).toBe(true);
+                expect(res.baseRequiresApproval).toBe(true);
+                expect(res.riskLevel).toBe('high');
+            } else if (tool === 'chat_delete_message') {
+                expect(res.mutating).toBe(true);
+                expect(res.mandatoryConfirm).toBe(false);
                 expect(res.requiresApproval).toBe(true);
                 expect(res.baseRequiresApproval).toBe(true);
                 expect(res.riskLevel).toBe('medium');
             } else {
+                expect(res.mutating, `${tool} should be mutating`).toBe(true);
+                expect(res.mandatoryConfirm).toBe(false);
                 expect(res.requiresApproval).toBe(false);
             }
         }
+
+        // wi_bind_chat_book is mandatoryConfirm even with autoApprove flags enabled
+        const bindChatPolicy = evaluateToolPolicy(
+            'wi_bind_chat_book',
+            { bookName: '雾港本局设定' },
+            { mode: 'adjust', autoApproveChatDelete: true, autoApproveAuthor: true },
+        );
+        expect(bindChatPolicy.allowed).toBe(true);
+        expect(bindChatPolicy.mandatoryConfirm).toBe(true);
+        expect(bindChatPolicy.requiresApproval).toBe(true);
+        expect(bindChatPolicy.riskLevel).toBe('high');
+        expect(shouldRequireApproval(bindChatPolicy, true)).toBe(true);
+
+        // Shared chat lorebook safety escalation in adjust mode
+        const chatOnlyBookPolicy = evaluateToolPolicy(
+            'wi_upsert_chat_entry',
+            { keys: ['码头'], content: '本局临时设定' },
+            {
+                mode: 'adjust',
+                chatBookName: '本局专属世界书',
+                chatLorebookReferences: {
+                    isChatBook: true,
+                    isPrimaryBook: false,
+                    isExtraCardBook: false,
+                    isGlobalBook: false,
+                },
+            },
+        );
+        expect(chatOnlyBookPolicy.allowed).toBe(true);
+        expect(chatOnlyBookPolicy.requiresApproval).toBe(false);
+        expect(chatOnlyBookPolicy.mandatoryConfirm).toBe(false);
+        expect(chatOnlyBookPolicy.warning).toBeUndefined();
+
+        const sharedPrimaryBookPolicy = evaluateToolPolicy(
+            'wi_upsert_chat_entry',
+            { keys: ['码头'], content: '尝试修改共享世界书' },
+            {
+                mode: 'adjust',
+                autoApproveChatDelete: true,
+                autoApproveAuthor: true,
+                chatBookName: '雾港侦探录',
+                chatLorebookReferences: {
+                    isChatBook: true,
+                    isPrimaryBook: true,
+                    isExtraCardBook: false,
+                    isGlobalBook: false,
+                },
+            },
+        );
+        expect(sharedPrimaryBookPolicy.allowed).toBe(true);
+        expect(sharedPrimaryBookPolicy.requiresApproval).toBe(true);
+        expect(sharedPrimaryBookPolicy.baseRequiresApproval).toBe(true);
+        expect(sharedPrimaryBookPolicy.mandatoryConfirm).toBe(true);
+        expect(sharedPrimaryBookPolicy.riskLevel).toBe('high');
+        expect(sharedPrimaryBookPolicy.warning).toContain('雾港侦探录');
+        expect(sharedPrimaryBookPolicy.warning).toContain('角色主世界书');
+
+        const sharedGlobalExtraPolicy = evaluateToolPolicy(
+            'wi_upsert_chat_entry',
+            { keys: ['规则'], content: '改全局' },
+            {
+                mode: 'adjust',
+                chatBookName: '公共规则集',
+                chatLorebookReferences: {
+                    isChatBook: true,
+                    isPrimaryBook: false,
+                    isExtraCardBook: true,
+                    isGlobalBook: true,
+                },
+            },
+        );
+        expect(sharedGlobalExtraPolicy.requiresApproval).toBe(true);
+        expect(sharedGlobalExtraPolicy.mandatoryConfirm).toBe(true);
+        expect(sharedGlobalExtraPolicy.warning).toContain('角色附加世界书');
+        expect(sharedGlobalExtraPolicy.warning).toContain('全局世界书');
 
         // chat_delete_message auto-approve gating in adjust / author / full
         const deleteAdjustDefault = evaluateToolPolicy(
@@ -303,16 +407,23 @@ describe('policy.ts — 4-Mode Permission Matrix & Mandatory Confirm', () => {
         );
         expect(deleteAuthorAuto.requiresApproval).toBe(false);
 
-        // VFS path scoping checks
+        // VFS path scoping checks (including full /chat/** scope in adjust+)
         expect(isVfsWritePathAllowed('/workspace/draft.md')).toBe(true);
+        expect(isVfsWritePathAllowed('/state/variables.json')).toBe(true);
         expect(isVfsWritePathAllowed('/state/vars.json')).toBe(true);
+        expect(isVfsWritePathAllowed('/chat/variables.json')).toBe(true);
+        expect(isVfsWritePathAllowed('/chat/authors_note.md')).toBe(true);
+        expect(isVfsWritePathAllowed('/chat/character/scenario.md')).toBe(true);
         expect(isVfsWritePathAllowed('/lorebooks/chapter1.md')).toBe(true);
         expect(isVfsWritePathAllowed('/side/comms/linwan.md')).toBe(true);
 
         const disallowedPaths = [
             '/output.md',
             '/system/rules.md',
-            '/chat/0.md',
+            '/character/description.md',
+            '/global/variables.json',
+            '/chat',
+            '/chat/../system/rules.md',
             '/workspace/../system/rules.md',
             '/side/../../etc/passwd',
             '/workspace',
@@ -347,6 +458,7 @@ describe('policy.ts — 4-Mode Permission Matrix & Mandatory Confirm', () => {
             'wi_read_raw_book',
             'regex_list_scoped',
             'chat_reload_messages',
+            'persona_read',
         ]) {
             const res = evaluateToolPolicy(roTool, { bookName: '雾港侦探录' }, { mode: 'author' });
             expect(res.allowed).toBe(true);
@@ -361,6 +473,7 @@ describe('policy.ts — 4-Mode Permission Matrix & Mandatory Confirm', () => {
             'wi_upsert_primary_entry',
             'regex_upsert_scoped',
             'card_embed_agentic',
+            'persona_update',
         ]) {
             const defaultRes = evaluateToolPolicy(writeTool, { bookName: '雾港侦探录' }, { mode: 'author' });
             expect(defaultRes.allowed).toBe(true);
@@ -378,6 +491,17 @@ describe('policy.ts — 4-Mode Permission Matrix & Mandatory Confirm', () => {
             expect(autoRes.requiresApproval).toBe(false);
             expect(autoRes.mandatoryConfirm).toBe(false);
         }
+
+        // wi_bind_primary_book is mandatoryConfirm in author mode even with autoApproveAuthor
+        const bindPrimaryAuthor = evaluateToolPolicy(
+            'wi_bind_primary_book',
+            { bookName: '雾港主设定' },
+            { mode: 'author', autoApproveAuthor: true },
+        );
+        expect(bindPrimaryAuthor.allowed).toBe(true);
+        expect(bindPrimaryAuthor.mandatoryConfirm).toBe(true);
+        expect(bindPrimaryAuthor.requiresApproval).toBe(true);
+        expect(bindPrimaryAuthor.riskLevel).toBe('high');
 
         // Full and admin tools remain denied in author mode even if stAdminEnabled is true
         for (const tool of [
@@ -458,6 +582,9 @@ describe('policy.ts — 4-Mode Permission Matrix & Mandatory Confirm', () => {
 
     it('enforces non-bypassable mandatoryConfirm even when autoApproveAuthor === true', () => {
         const mandatoryCases: Array<{ tool: string; args?: Record<string, unknown> }> = [
+            { tool: 'wi_bind_chat_book', args: { bookName: '雾港本局世界书' } },
+            { tool: 'wi_delete_chat_entry', args: { uid: 3 } },
+            { tool: 'wi_bind_primary_book', args: { bookName: '雾港主世界书' } },
             { tool: 'wi_delete_primary_entry', args: { bookName: '雾港侦探录', uid: 7 } },
             { tool: 'regex_delete_scoped', args: { id: 'regex_1' } },
             { tool: 'wi_delete_enabled_entry', args: { bookName: '雾港侦探录', uid: 7 } },

@@ -71,6 +71,13 @@ const DEFAULT_JS_TOOL_TEMPLATE = `export default defineTool({
   },
 });`;
 
+const SCRIPT_PHASE_LABELS: Record<PipelinePhase, string> = {
+    before_turn: '1. 生成回复前',
+    main_turn: '2. 生成主回复时',
+    after_turn: '3. 生成回复后',
+    maintenance: '4. 历史过长整理时',
+};
+
 type ToolSelection =
     | { kind: 'custom'; id: string }
     | { kind: 'script'; triggerId: string }
@@ -165,7 +172,7 @@ function SlashParamRow({
             </div>
 
             <div class="ag-grid-2">
-                <FormField label="参数键名 (用于 {{name}} 插值)" required>
+                <FormField label="参数名称" hint="在斜杠命令中用 {{名称}} 引用" required>
                     <TextInput
                         className="ag-mono"
                         value={nameDraft.value}
@@ -179,17 +186,17 @@ function SlashParamRow({
                     <SelectInput<SlashToolParamType>
                         value={param.type}
                         options={[
-                            { value: 'string', label: 'string (文本)' },
-                            { value: 'number', label: 'number (数值)' },
-                            { value: 'boolean', label: 'boolean (布尔)' },
-                            { value: 'enum', label: 'enum (枚举选项)' },
+                            { value: 'string', label: '文本 (string)' },
+                            { value: 'number', label: '数字 (number)' },
+                            { value: 'boolean', label: '开关 (boolean)' },
+                            { value: 'enum', label: '下拉选项 (enum)' },
                         ]}
                         onChange={(type) => onUpdate({ type })}
                     />
                 </FormField>
             </div>
 
-            <FormField label="给大模型的参数说明 (description)">
+            <FormField label="参数说明（给 AI 看）">
                 <TextInput
                     value={descDraft.value}
                     placeholder="描述该参数用途"
@@ -640,7 +647,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     { value: 'all', label: '全部' },
                     { value: 'custom', label: '自定义' },
                     { value: 'script', label: '脚本' },
-                    { value: 'builtin', label: '内置参考' },
+                    { value: 'builtin', label: '内置工具' },
                 ]}
                 onChange={setFilterKind}
             />
@@ -652,7 +659,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     icon={<IconPlus size={14} />}
                     onClick={() => handleAddCustomTool('js')}
                 >
-                    JS defineTool
+                    JS 工具
                 </Button>
                 <Button
                     size="sm"
@@ -660,7 +667,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     icon={<IconPlus size={14} />}
                     onClick={() => handleAddCustomTool('slash_bridge')}
                 >
-                    斜杠桥接
+                    斜杠命令
                 </Button>
                 <Button
                     size="sm"
@@ -668,7 +675,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     icon={<IconPlus size={14} />}
                     onClick={handleAddScriptRule}
                 >
-                    @@script 脚本
+                    自动化脚本
                 </Button>
                 <Button
                     size="sm"
@@ -676,14 +683,14 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     icon={<IconRefresh size={14} />}
                     onClick={() => void refreshWiTools()}
                 >
-                    刷新 WI
+                    刷新世界书
                 </Button>
             </div>
 
             {(filterKind === 'all' || filterKind === 'custom') ? (
                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                        预设自定义工具 ({activePreset.customTools.length})
+                        自定义工具 ({activePreset.customTools.length})
                     </div>
                     {activePreset.customTools.map((tool) => {
                         const selected =
@@ -710,7 +717,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title ag-mono">{tool.name}</span>
                                     <Badge tone={tool.kind === 'slash_bridge' ? 'warning' : 'primary'}>
-                                        {tool.kind === 'slash_bridge' ? '斜杠桥接' : 'JS defineTool'}
+                                        {tool.kind === 'slash_bridge' ? '斜杠命令' : 'JS 工具'}
                                     </Badge>
                                 </div>
                                 <div class="ag-list-item-meta">
@@ -725,7 +732,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
             {(filterKind === 'all' || filterKind === 'script') ? (
                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                        确定性脚本 / WI @@tool ({scriptRules.length + wiToolEntries.length})
+                        自动化脚本与世界书工具 ({scriptRules.length + wiToolEntries.length})
                     </div>
                     {scriptRules.map((rule) => {
                         const selected =
@@ -750,10 +757,10 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title">{rule.label}</span>
-                                    <Badge tone="success">script</Badge>
+                                    <Badge tone="success">脚本</Badge>
                                 </div>
                                 <div class="ag-list-item-meta">
-                                    <span>{rule.phase}</span>
+                                    <span>{SCRIPT_PHASE_LABELS[rule.phase] ?? rule.phase}</span>
                                     <span>#{rule.order}</span>
                                 </div>
                             </button>
@@ -842,13 +849,13 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
         <Card
             title={
                 <span class="ag-row-wrap">
-                    <span>▶ 沙箱模拟调用测试</span>
+                    <span>沙箱模拟测试</span>
                     <Badge tone="primary" className="ag-mono">
-                        锚定 #{activeTarget.messageId}#{activeTarget.swipeId}
+                        进度 #{activeTarget.messageId}#{activeTarget.swipeId}
                     </Badge>
                 </span>
             }
-            subtitle="无需发送真实聊天消息，直接在受控沙箱校验参数并执行试跑"
+            subtitle="不发送真实聊天消息，直接在安全沙箱中试跑并检查参数与结果"
             actions={
                 <div class="ag-row-wrap">
                     <Button
@@ -871,14 +878,14 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         icon={<IconPlay size={14} />}
                         onClick={() => void handleRunSandboxTest()}
                     >
-                        ▶ 沙箱模拟调用测试
+                        运行模拟测试
                     </Button>
                 </div>
             }
         >
             <div class="ag-stack-v">
                 <CodeEditor
-                    label="调用参数 JSON (args)"
+                    label="测试参数 (JSON)"
                     languageHint="json"
                     rows={4}
                     minHeight="110px"
@@ -902,13 +909,13 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                             <div class="ag-row-wrap">
                                 <Badge tone={testResult.ok ? 'success' : 'error'}>
-                                    {testResult.ok ? '✓ 执行成功' : '✗ 执行失败'}
+                                    {testResult.ok ? '执行成功' : '执行失败'}
                                 </Badge>
                                 <Badge tone="neutral" className="ag-mono">
                                     耗时 {testResult.durationMs} ms
                                 </Badge>
                                 <Badge tone="neutral" className="ag-mono">
-                                    target: #{testResult.target.messageId}#{testResult.target.swipeId}
+                                    进度 #{testResult.target.messageId}#{testResult.target.swipeId}
                                 </Badge>
                             </div>
                         </div>
@@ -943,15 +950,15 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     }
                                 >
                                     {activeCustomTool.kind === 'slash_bridge'
-                                        ? 'slash_bridge'
-                                        : 'js_define_tool'}
+                                        ? '斜杠命令'
+                                        : 'JS 工具'}
                                 </Badge>
                             </span>
                         }
                         subtitle={
                             activeCustomTool.kind === 'slash_bridge'
-                                ? '零代码将 SillyTavern 斜杠命令包装为带 Zod 校验的 Tool'
-                                : '在受控 iframe 沙箱中执行标准现代 JS defineTool(...)'
+                                ? '无需写代码，将酒馆斜杠命令封装成 AI 可调用的工具'
+                                : '在隔离沙箱中运行的自定义 JavaScript 工具 (defineTool)'
                         }
                         actions={
                             <div class="ag-row-wrap">
@@ -975,7 +982,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     >
                         <div class="ag-stack-v">
                             <div class="ag-grid-2">
-                                <FormField label="工具名 (name)" required>
+                                <FormField label="工具名称" required>
                                     <TextInput
                                         className="ag-mono"
                                         value={toolNameDraft.value}
@@ -987,8 +994,8 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     <SelectInput<'js' | 'slash_bridge'>
                                         value={activeCustomTool.kind}
                                         options={[
-                                            { value: 'js', label: 'JS defineTool 工具' },
-                                            { value: 'slash_bridge', label: '零代码斜杠桥接 (slash_bridge)' },
+                                            { value: 'js', label: 'JS 自定义工具 (defineTool)' },
+                                            { value: 'slash_bridge', label: '斜杠命令工具（免写代码）' },
                                         ]}
                                         onChange={(kind) =>
                                             mutateActiveCustom((t) => ({
@@ -1006,7 +1013,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 </FormField>
                             </div>
 
-                            <FormField label="模型可见工具描述 (description)">
+                            <FormField label="工具说明（给 AI 看）">
                                 <TextInput
                                     value={toolDescDraft.value}
                                     onInput={toolDescDraft.onInput}
@@ -1021,11 +1028,11 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         onChange={(allowNetwork) =>
                                             mutateActiveCustom((t) => ({ ...t, allowNetwork }))
                                         }
-                                        label="允许沙箱内发起 fetch 网络请求 (allowNetwork)"
-                                        description="用于调用 ComfyUI / NAI / TTS 等本地或外部服务；关闭则强制禁网"
+                                        label="允许工具访问网络"
+                                        description="allowNetwork · 用于请求 ComfyUI / 生图 / 语音等外部服务；关闭则禁止联网"
                                     />
                                     <CodeEditor
-                                        label="JS 工具定义源码 (defineTool)"
+                                        label="JS 工具代码"
                                         languageHint="javascript"
                                         snippets={JS_TOOL_SNIPPETS}
                                         rows={12}
@@ -1037,8 +1044,8 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                             ) : (
                                 <div class="ag-stack-v">
                                     <FormField
-                                        label="斜杠命令模板 (commandTemplate)"
-                                        hint="使用 {{paramName}} 插入参数，自动防注入转义管道符与宏语法"
+                                        label="斜杠命令模板"
+                                        hint="commandTemplate · 用 {{参数名}} 插入参数，自动防注入转义"
                                     >
                                         <TextInput
                                             className="ag-mono"
@@ -1175,10 +1182,10 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         title={
                             <span class="ag-row-wrap">
                                 <span>{activeScriptRule.label}</span>
-                                <Badge tone="success">@@script (0 Token JS)</Badge>
+                                <Badge tone="success">自动化脚本 · 零消耗</Badge>
                             </span>
                         }
-                        subtitle="确定性脚本触发器，在指定管线阶段无 LLM 参与直接运行"
+                        subtitle="按指定时机直接运行的 JavaScript 脚本，不调用大模型"
                         actions={
                             <div class="ag-row-wrap">
                                 <ToggleSwitch
@@ -1208,14 +1215,14 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         onChange={scriptLabelDraft.onChange}
                                     />
                                 </FormField>
-                                <FormField label="执行阶段">
+                                <FormField label="执行时机">
                                     <SelectInput<PipelinePhase>
                                         value={activeScriptRule.phase}
                                         options={[
-                                            { value: 'before_turn', label: 'before_turn' },
-                                            { value: 'main_turn', label: 'main_turn' },
-                                            { value: 'after_turn', label: 'after_turn' },
-                                            { value: 'maintenance', label: 'maintenance' },
+                                            { value: 'before_turn', label: '1. 生成回复前' },
+                                            { value: 'main_turn', label: '2. 生成主回复时' },
+                                            { value: 'after_turn', label: '3. 生成回复后' },
+                                            { value: 'maintenance', label: '4. 历史过长整理时' },
                                         ]}
                                         onChange={(phase) =>
                                             mutateActiveScript((r) => ({ ...r, phase }))
@@ -1224,7 +1231,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 </FormField>
                             </div>
                             <CodeEditor
-                                label="确定性脚本代码 (@@script)"
+                                label="脚本代码"
                                 languageHint="javascript"
                                 snippets={JS_TOOL_SNIPPETS}
                                 rows={11}

@@ -342,6 +342,8 @@ export async function resolveTrajectoryLayer1Messages(params: {
 
 const VARIABLE_VFS_PATHS = new Set<string>([
     '/state/variables.json',
+    '/chat/variables.json',
+    '/global/variables.json',
     '/state/chat_variables.json',
     '/state/global_variables.json',
 ]);
@@ -401,16 +403,16 @@ export async function transformToolResultBeforeSend(params: {
         }
     } else if (params.toolName === 'read_variables') {
         source = 'variables_read';
-        mount = 'state';
         const scope =
             typeof params.toolArgs === 'object' && params.toolArgs !== null
                 ? params.toolArgs.scope
                 : undefined;
+        mount = scope === 'chat' ? 'chat' : scope === 'global' ? 'global' : 'state';
         filePath =
             scope === 'chat'
-                ? '/state/chat_variables.json'
+                ? '/chat/variables.json'
                 : scope === 'global'
-                    ? '/state/global_variables.json'
+                    ? '/global/variables.json'
                     : '/state/variables.json';
         editable = Boolean(params.canEditVariables);
         writable = Boolean(params.canEditVariables);
@@ -428,7 +430,11 @@ export async function transformToolResultBeforeSend(params: {
                     mount = 'history';
                 } else if (VARIABLE_VFS_PATHS.has(norm)) {
                     source = 'variables_read';
-                    mount = 'state';
+                    mount = norm.startsWith('/chat/')
+                        ? 'chat'
+                        : norm.startsWith('/global/')
+                            ? 'global'
+                            : 'state';
                     editable = Boolean(params.canEditVariables);
                     writable = Boolean(params.canEditVariables);
                 } else if (params.alreadyTransformedByVfs === false) {

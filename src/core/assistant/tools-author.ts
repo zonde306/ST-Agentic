@@ -4,8 +4,12 @@ import { DecoratorParser, parseDecoratorLine } from '@/core/lore';
 import type {
     HostCharacterFull,
     HostCharacterPatch,
+    HostPersonaEntry,
+    HostPersonaPatch,
     HostRegexScript,
+    LorebookReferences,
     RawLoreEntry,
+    WorldInfoBookSnapshot,
     WorldInfoEntryUpsert,
 } from '@/core/types';
 import { canonicalClone } from '@/core/utils';
@@ -153,7 +157,23 @@ export const WORLD_INFO_ENTRY_FIELDS_SHAPE = {
     group: z.string().optional(),
     groupOverride: z.boolean().optional(),
     groupWeight: z.number().optional(),
+    useGroupScoring: z.boolean().nullable().optional(),
     scanDepth: z.number().int().nullable().optional(),
+    excludeRecursion: z.boolean().optional(),
+    preventRecursion: z.boolean().optional(),
+    delayUntilRecursion: z.union([z.boolean(), z.number().int()]).optional(),
+    sticky: z.number().int().nullable().optional(),
+    cooldown: z.number().int().nullable().optional(),
+    delay: z.number().int().nullable().optional(),
+    matchPersonaDescription: z.boolean().optional(),
+    matchCharacterDescription: z.boolean().optional(),
+    matchCharacterPersonality: z.boolean().optional(),
+    matchCharacterDepthPrompt: z.boolean().optional(),
+    matchScenario: z.boolean().optional(),
+    matchCreatorNotes: z.boolean().optional(),
+    ignoreBudget: z.boolean().optional(),
+    triggers: z.array(z.string()).optional(),
+    outletName: z.string().optional(),
     extensions: z.record(z.string(), z.unknown()).optional(),
 };
 
@@ -179,7 +199,23 @@ export function toWorldInfoUpsertPayload(
         group?: string;
         groupOverride?: boolean;
         groupWeight?: number;
+        useGroupScoring?: boolean | null;
         scanDepth?: number | null;
+        excludeRecursion?: boolean;
+        preventRecursion?: boolean;
+        delayUntilRecursion?: boolean | number;
+        sticky?: number | null;
+        cooldown?: number | null;
+        delay?: number | null;
+        matchPersonaDescription?: boolean;
+        matchCharacterDescription?: boolean;
+        matchCharacterPersonality?: boolean;
+        matchCharacterDepthPrompt?: boolean;
+        matchScenario?: boolean;
+        matchCreatorNotes?: boolean;
+        ignoreBudget?: boolean;
+        triggers?: string[];
+        outletName?: string;
         extensions?: Record<string, unknown>;
     },
     existing?: RawLoreEntry,
@@ -205,9 +241,237 @@ export function toWorldInfoUpsertPayload(
         ...(args.group !== undefined ? { group: args.group } : {}),
         ...(args.groupOverride !== undefined ? { groupOverride: args.groupOverride } : {}),
         ...(args.groupWeight !== undefined ? { groupWeight: args.groupWeight } : {}),
+        ...(args.useGroupScoring !== undefined ? { useGroupScoring: args.useGroupScoring } : {}),
         ...(args.scanDepth !== undefined ? { scanDepth: args.scanDepth } : {}),
+        ...(args.excludeRecursion !== undefined ? { excludeRecursion: args.excludeRecursion } : {}),
+        ...(args.preventRecursion !== undefined ? { preventRecursion: args.preventRecursion } : {}),
+        ...(args.delayUntilRecursion !== undefined
+            ? { delayUntilRecursion: args.delayUntilRecursion }
+            : {}),
+        ...(args.sticky !== undefined ? { sticky: args.sticky } : {}),
+        ...(args.cooldown !== undefined ? { cooldown: args.cooldown } : {}),
+        ...(args.delay !== undefined ? { delay: args.delay } : {}),
+        ...(args.matchPersonaDescription !== undefined
+            ? { matchPersonaDescription: args.matchPersonaDescription }
+            : {}),
+        ...(args.matchCharacterDescription !== undefined
+            ? { matchCharacterDescription: args.matchCharacterDescription }
+            : {}),
+        ...(args.matchCharacterPersonality !== undefined
+            ? { matchCharacterPersonality: args.matchCharacterPersonality }
+            : {}),
+        ...(args.matchCharacterDepthPrompt !== undefined
+            ? { matchCharacterDepthPrompt: args.matchCharacterDepthPrompt }
+            : {}),
+        ...(args.matchScenario !== undefined ? { matchScenario: args.matchScenario } : {}),
+        ...(args.matchCreatorNotes !== undefined
+            ? { matchCreatorNotes: args.matchCreatorNotes }
+            : {}),
+        ...(args.ignoreBudget !== undefined ? { ignoreBudget: args.ignoreBudget } : {}),
+        ...(args.triggers !== undefined ? { triggers: [...args.triggers] } : {}),
+        ...(args.outletName !== undefined ? { outletName: args.outletName } : {}),
         ...(args.extensions !== undefined ? { extensions: canonicalClone(args.extensions) } : {}),
     };
+}
+
+export interface WorldInfoReadQueryArgs {
+    bookName?: string;
+    uid?: number;
+    query?: string;
+    regex?: boolean;
+    case_sensitive?: boolean;
+    context_lines?: number;
+    max_matches?: number;
+    summaryOnly?: boolean;
+    stripBase64?: boolean;
+    start_line?: number;
+    end_line?: number;
+    line_numbers?: boolean;
+    char_offset?: number;
+    char_limit?: number;
+}
+
+/**
+ * Shared read/search/paginate/catalog formatter for raw World Info book tools
+ * (`wi_read_raw_book` and `wi_read_chat_book`).
+ */
+export function formatWorldInfoBookReadResult(
+    snapshot: WorldInfoBookSnapshot,
+    args: WorldInfoReadQueryArgs,
+    options: {
+        toolName: 'wi_read_raw_book' | 'wi_read_chat_book';
+        signal?: AbortSignal;
+        includeBookArgInHint?: boolean;
+        references?: LorebookReferences | null;
+    },
+) {
+    if (
+        args.start_line !== undefined
+        && args.end_line !== undefined
+        && args.start_line > args.end_line
+    ) {
+        return finalizeToolError(
+            `Invalid line range: start_line (${args.start_line}) must be <= end_line (${args.end_line}).`,
+            options.signal,
+        );
+    }
+
+    const stripBase64 = args.stripBase64 !== false;
+    const refsExtra = options.references ? { references: options.references } : {};
+
+    if (args.query) {
+        const targetEntries =
+            args.uid !== undefined
+                ? snapshot.entries.filter((e) => e.uid === args.uid)
+                : snapshot.entries;
+        const maxMatches = args.max_matches ?? 30;
+        const matches: Array<Record<string, unknown>> = [];
+        for (const entry of targetEntries) {
+            if (matches.length >= maxMatches) {
+                break;
+            }
+            const rawText = entry.content ?? '';
+            const searchText = stripBase64 ? foldInlineBase64(rawText).text : rawText;
+            const hits = grepLinesInText({
+                path: `wi:${snapshot.name}#${entry.uid}`,
+                title: entry.comment,
+                content: searchText,
+                query: args.query,
+                caseSensitive: args.case_sensitive ?? false,
+                regex: args.regex ?? false,
+                contextLines: args.context_lines ?? 2,
+                maxMatches: maxMatches - matches.length,
+            });
+            for (const hit of hits) {
+                matches.push({
+                    uid: entry.uid,
+                    comment: entry.comment,
+                    line: hit.line,
+                    totalLines: hit.totalLines,
+                    snippet: hit.snippet,
+                    ...(hit.context ? { context: hit.context } : {}),
+                });
+            }
+        }
+        return finalizeReadToolResult({
+            ok: true,
+            mode: 'search',
+            bookName: snapshot.name,
+            ...refsExtra,
+            query: args.query,
+            entryCount: snapshot.entries.length,
+            matchCount: matches.length,
+            truncated: matches.length >= maxMatches,
+            matches,
+        });
+    }
+
+    if (args.uid !== undefined) {
+        const entry = snapshot.entries.find((e) => e.uid === args.uid);
+        if (!entry) {
+            return finalizeToolError(
+                `World Info entry uid=${args.uid} was not found in "${snapshot.name}". Available UIDs: ${snapshot.entries.map((e) => e.uid).slice(0, 30).join(', ')}`,
+                options.signal,
+            );
+        }
+        const rawContent = entry.content ?? '';
+        const rawBytes = utf8ByteLength(rawContent);
+        const folded = stripBase64
+            ? foldInlineBase64(rawContent)
+            : { text: rawContent, count: 0, bytes: 0 };
+        const formatted = formatFileReadResult({
+            path: `wi:${snapshot.name}#${entry.uid} (${entry.comment || 'untitled'})`,
+            rawContent: folded.text,
+            startLine: args.start_line,
+            endLine: args.end_line,
+            lineNumbers: args.line_numbers ?? true,
+            charOffset: args.char_offset,
+            charLimit: args.char_limit,
+        });
+        const bookArg = options.includeBookArgInHint
+            ? `, bookName: ${JSON.stringify(snapshot.name)}`
+            : '';
+        const nextEnd = Math.min(formatted.totalLines, formatted.shownEndLine + 200);
+        const renderedContent = rewriteReadFooterHint(
+            formatted.text,
+            `Use ${options.toolName}({ uid: ${entry.uid}${bookArg}, start_line: ${formatted.shownEndLine + 1}, end_line: ${nextEnd} }) to continue.`,
+        );
+        return finalizeReadToolResult({
+            ok: true,
+            mode: 'entry',
+            bookName: snapshot.name,
+            ...refsExtra,
+            uid: entry.uid,
+            comment: entry.comment,
+            keys: entry.keys,
+            keysecondary: entry.keysecondary,
+            disable: entry.disable,
+            constant: entry.constant,
+            position: entry.position,
+            depth: entry.depth,
+            order: entry.order,
+            rawBytes,
+            foldedBase64Count: folded.count,
+            totalLines: formatted.totalLines,
+            shownStartLine: formatted.shownStartLine,
+            shownEndLine: formatted.shownEndLine,
+            hasMore: formatted.hasMore,
+            content: renderedContent,
+        });
+    }
+
+    const totalBytes = utf8ByteLength(JSON.stringify(snapshot.entries));
+    const shouldSummarize =
+        args.summaryOnly === true || (args.summaryOnly !== false && totalBytes > 24 * 1024);
+
+    if (shouldSummarize) {
+        const catalog = snapshot.entries.map((entry) => {
+            const text = entry.content ?? '';
+            const cleanPreview = foldInlineBase64(text)
+                .text.replace(/\s+/g, ' ')
+                .trim();
+            const preview =
+                cleanPreview.length <= 100
+                    ? cleanPreview
+                    : `${cleanPreview.slice(0, 97).trimEnd()}...`;
+            return {
+                uid: entry.uid,
+                comment: entry.comment,
+                keys: entry.keys,
+                keysecondary: entry.keysecondary,
+                disable: entry.disable,
+                constant: entry.constant,
+                position: entry.position,
+                order: entry.order,
+                contentBytes: utf8ByteLength(text),
+                contentLines: countLines(text),
+                preview,
+            };
+        });
+        const catalogBookArg = options.includeBookArgInHint
+            ? `bookName: ${JSON.stringify(snapshot.name)}, `
+            : '';
+        return finalizeReadToolResult({
+            ok: true,
+            mode: 'catalog',
+            summaryOnly: true,
+            bookName: snapshot.name,
+            ...refsExtra,
+            entryCount: snapshot.entries.length,
+            totalBytes,
+            totalSize: formatByteSize(totalBytes),
+            hint: `Book exceeded 24 KB; returned entry catalog. Call ${options.toolName}({ ${catalogBookArg}uid, start_line?, end_line? }) to read raw content, or pass query to search.`,
+            entries: catalog,
+        });
+    }
+
+    return finalizeReadToolResult({
+        ok: true,
+        bookName: snapshot.name,
+        ...refsExtra,
+        entryCount: snapshot.entries.length,
+        entries: snapshot.entries,
+    });
 }
 
 export const REGEX_SCRIPT_OBJECT_SCHEMA = z.object({
@@ -333,6 +597,27 @@ const WI_READ_RAW_BOOK_SCHEMA = z.object({
     char_limit: z.number().int().min(200).max(20000).optional(),
 });
 
+const WI_BIND_PRIMARY_BOOK_SCHEMA = z.object({
+    bookName: z
+        .string()
+        .optional()
+        .describe(
+            'Explicit World Info book name to bind as the active character card primary World Info book (required unless unbind is true).',
+        ),
+    createIfMissing: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+            'When true and bookName does not exist yet, create a new empty World Info book before binding. Defaults to false.',
+        ),
+    unbind: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe('Set true to unbind the active character card primary World Info book.'),
+});
+
 const WI_UPSERT_PRIMARY_ENTRY_SCHEMA = z.object({
     bookName: z
         .string()
@@ -344,6 +629,14 @@ const WI_UPSERT_PRIMARY_ENTRY_SCHEMA = z.object({
 const WI_DELETE_PRIMARY_ENTRY_SCHEMA = z.object({
     bookName: z.string().optional(),
     uid: z.number().int().min(0).describe('UID of the primary World Info entry to permanently delete.'),
+});
+
+const PERSONA_READ_SCHEMA = z.object({});
+
+const PERSONA_UPDATE_SCHEMA = z.object({
+    name: z.string().optional().describe('Updated display name for the active player persona.'),
+    title: z.string().optional().describe('Updated title/memo for the active player persona.'),
+    description: z.string().optional().describe('Updated description text for the active player persona.'),
 });
 
 const REGEX_LIST_SCOPED_SCHEMA = z.object({});
@@ -386,7 +679,9 @@ async function resolvePrimaryBookName(
 ): Promise<string> {
     const primary = await author.getPrimaryWorldName();
     if (!primary) {
-        throw new Error('Active character has no primary bound World Info book.');
+        throw new Error(
+            'Active character has no primary bound World Info book. Call wi_bind_primary_book({ bookName, createIfMissing? }) first to bind one explicitly (requires manual user confirmation).',
+        );
     }
     if (requestedBookName && requestedBookName.trim() !== '' && requestedBookName !== primary) {
         throw new Error(
@@ -394,6 +689,53 @@ async function resolvePrimaryBookName(
         );
     }
     return primary;
+}
+
+async function readActivePersonaWithFallback(
+    ctx: AssistantToolContext,
+): Promise<HostPersonaEntry | null> {
+    if (ctx.bridge.author?.getActivePersona) {
+        const persona = await ctx.bridge.author.getActivePersona();
+        if (persona) {
+            return persona;
+        }
+    }
+    if (ctx.bridge.admin?.listPersonas) {
+        const personas = await ctx.bridge.admin.listPersonas();
+        const active = personas.find((p) => p.active);
+        if (active) {
+            return active;
+        }
+    }
+    const identity = ctx.bridge.getActiveIdentity();
+    const desc = ctx.bridge.getPersonaDescription();
+    if (!identity.personaAvatar && !identity.userName && !desc) {
+        return null;
+    }
+    return {
+        key: identity.personaAvatar || identity.userName || 'default',
+        name: identity.userName || 'User',
+        description: desc,
+        active: true,
+    };
+}
+
+async function updateActivePersonaWithFallback(
+    ctx: AssistantToolContext,
+    before: HostPersonaEntry,
+    patch: HostPersonaPatch,
+): Promise<HostPersonaEntry> {
+    if (ctx.bridge.author?.updateActivePersona) {
+        return await ctx.bridge.author.updateActivePersona(patch);
+    }
+    if (ctx.bridge.admin?.upsertPersona) {
+        const nextDesc = patch.description !== undefined ? patch.description : before.description;
+        const nextTitle = patch.title !== undefined ? patch.title : before.title;
+        return await ctx.bridge.admin.upsertPersona(before.key, nextDesc, nextTitle);
+    }
+    throw new Error(
+        'HostAuthorBridge.updateActivePersona is not available in this environment.',
+    );
 }
 
 async function resolveReadableRawBookName(
@@ -562,166 +904,108 @@ export function createAuthorTools(): AssistantToolDefinition[] {
                 );
             }
 
-            if (
-                args.start_line !== undefined
-                && args.end_line !== undefined
-                && args.start_line > args.end_line
-            ) {
+            return formatWorldInfoBookReadResult(snapshot, args, {
+                toolName: 'wi_read_raw_book',
+                signal: ctx.signal,
+                includeBookArgInHint: Boolean(args.bookName?.trim()),
+            });
+        },
+    };
+
+    const wiBindPrimaryBookTool: AssistantToolDefinition<typeof WI_BIND_PRIMARY_BOOK_SCHEMA> = {
+        name: 'wi_bind_primary_book',
+        description:
+            'Explicitly bind or unbind the active character card primary World Info book (extensions.world). ALWAYS requires manual user confirmation (mandatoryConfirm). Never auto-creates unless createIfMissing: true is explicitly requested and approved. Captures pre-write UndoRecord.',
+        parameters: WI_BIND_PRIMARY_BOOK_SCHEMA,
+        tier: 'author',
+        readOnly: false,
+        async preview(args, ctx) {
+            const author = requireAuthorBridge(ctx);
+            const previousBook = await author.getPrimaryWorldName();
+            const targetName = args.unbind ? null : args.bookName?.trim() || null;
+            const beforeText = `primaryWorld: ${previousBook ?? '(none)'}`;
+            const afterText = `primaryWorld: ${targetName ?? '(none)'}`;
+            const createNote =
+                !args.unbind && targetName && args.createIfMissing
+                    ? '（若该世界书不存在则同时新建空世界书）'
+                    : '';
+            const summary = args.unbind
+                ? `解绑当前角色卡主世界书（原绑定：${previousBook ?? '无'}）。`
+                : targetName
+                  ? `将当前角色卡主世界书绑定为「${targetName}」${createNote}（原绑定：${previousBook ?? '无'}）。`
+                  : '缺少明确的 bookName（或设置 unbind: true）。';
+            return {
+                title: args.unbind
+                    ? '解绑角色主世界书'
+                    : `绑定角色主世界书「${targetName ?? '未指定'}」`,
+                summary,
+                targetLabel: args.unbind
+                    ? 'Primary WI: unbind'
+                    : `Primary WI: ${targetName ?? '(missing)'}`,
+                beforeText,
+                afterText,
+                rawContent: afterText,
+                diffLines: computeDiffLines(beforeText, afterText),
+                ...(!args.unbind && !targetName
+                    ? { warnings: ['必须提供明确的 bookName，或设置 unbind: true。'] }
+                    : {}),
+            };
+        },
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const author = requireAuthorBridge(ctx);
+            if (!author.bindPrimaryLorebook) {
                 return finalizeToolError(
-                    `Invalid line range: start_line (${args.start_line}) must be <= end_line (${args.end_line}).`,
+                    'HostAuthorBridge.bindPrimaryLorebook is not available in this environment.',
+                    ctx.signal,
+                );
+            }
+            const targetName = args.unbind ? null : args.bookName?.trim() || null;
+            if (!args.unbind && !targetName) {
+                return finalizeToolError(
+                    'wi_bind_primary_book requires an explicit non-empty "bookName", or pass { unbind: true } to unbind.',
                     ctx.signal,
                 );
             }
 
-            const stripBase64 = args.stripBase64 !== false;
-
-            if (args.query) {
-                const targetEntries =
-                    args.uid !== undefined
-                        ? snapshot.entries.filter((e) => e.uid === args.uid)
-                        : snapshot.entries;
-                const maxMatches = args.max_matches ?? 30;
-                const matches: Array<Record<string, unknown>> = [];
-                for (const entry of targetEntries) {
-                    if (matches.length >= maxMatches) {
-                        break;
-                    }
-                    const rawText = entry.content ?? '';
-                    const searchText = stripBase64 ? foldInlineBase64(rawText).text : rawText;
-                    const hits = grepLinesInText({
-                        path: `wi:${snapshot.name}#${entry.uid}`,
-                        title: entry.comment,
-                        content: searchText,
-                        query: args.query,
-                        caseSensitive: args.case_sensitive ?? false,
-                        regex: args.regex ?? false,
-                        contextLines: args.context_lines ?? 2,
-                        maxMatches: maxMatches - matches.length,
-                    });
-                    for (const hit of hits) {
-                        matches.push({
-                            uid: entry.uid,
-                            comment: entry.comment,
-                            line: hit.line,
-                            totalLines: hit.totalLines,
-                            snippet: hit.snippet,
-                            ...(hit.context ? { context: hit.context } : {}),
-                        });
-                    }
-                }
-                return finalizeReadToolResult({
-                    ok: true,
-                    mode: 'search',
-                    bookName: snapshot.name,
-                    query: args.query,
-                    entryCount: snapshot.entries.length,
-                    matchCount: matches.length,
-                    truncated: matches.length >= maxMatches,
-                    matches,
-                });
-            }
-
-            if (args.uid !== undefined) {
-                const entry = snapshot.entries.find((e) => e.uid === args.uid);
-                if (!entry) {
-                    return finalizeToolError(
-                        `World Info entry uid=${args.uid} was not found in "${snapshot.name}". Available UIDs: ${snapshot.entries.map((e) => e.uid).slice(0, 30).join(', ')}`,
-                        ctx.signal,
-                    );
-                }
-                const rawContent = entry.content ?? '';
-                const rawBytes = utf8ByteLength(rawContent);
-                const folded = stripBase64
-                    ? foldInlineBase64(rawContent)
-                    : { text: rawContent, count: 0, bytes: 0 };
-                const formatted = formatFileReadResult({
-                    path: `wi:${snapshot.name}#${entry.uid} (${entry.comment || 'untitled'})`,
-                    rawContent: folded.text,
-                    startLine: args.start_line,
-                    endLine: args.end_line,
-                    lineNumbers: args.line_numbers ?? true,
-                    charOffset: args.char_offset,
-                    charLimit: args.char_limit,
-                });
-                const bookArg = args.bookName?.trim()
-                    ? `, bookName: ${JSON.stringify(snapshot.name)}`
-                    : '';
-                const nextEnd = Math.min(formatted.totalLines, formatted.shownEndLine + 200);
-                const renderedContent = rewriteReadFooterHint(
-                    formatted.text,
-                    `Use wi_read_raw_book({ uid: ${entry.uid}${bookArg}, start_line: ${formatted.shownEndLine + 1}, end_line: ${nextEnd} }) to continue.`,
-                );
-                return finalizeReadToolResult({
-                    ok: true,
-                    mode: 'entry',
-                    bookName: snapshot.name,
-                    uid: entry.uid,
-                    comment: entry.comment,
-                    keys: entry.keys,
-                    disable: entry.disable,
-                    constant: entry.constant,
-                    position: entry.position,
-                    depth: entry.depth,
-                    order: entry.order,
-                    rawBytes,
-                    foldedBase64Count: folded.count,
-                    totalLines: formatted.totalLines,
-                    shownStartLine: formatted.shownStartLine,
-                    shownEndLine: formatted.shownEndLine,
-                    hasMore: formatted.hasMore,
-                    content: renderedContent,
-                });
-            }
-
-            const totalBytes = utf8ByteLength(JSON.stringify(snapshot.entries));
-            const shouldSummarize =
-                args.summaryOnly === true || (args.summaryOnly !== false && totalBytes > 24 * 1024);
-
-            if (shouldSummarize) {
-                const catalog = snapshot.entries.map((entry) => {
-                    const text = entry.content ?? '';
-                    const cleanPreview = foldInlineBase64(text)
-                        .text.replace(/\s+/g, ' ')
-                        .trim();
-                    const preview =
-                        cleanPreview.length <= 100
-                            ? cleanPreview
-                            : `${cleanPreview.slice(0, 97).trimEnd()}...`;
-                    return {
-                        uid: entry.uid,
-                        comment: entry.comment,
-                        keys: entry.keys,
-                        disable: entry.disable,
-                        constant: entry.constant,
-                        position: entry.position,
-                        order: entry.order,
-                        contentBytes: utf8ByteLength(text),
-                        contentLines: countLines(text),
-                        preview,
-                    };
-                });
-                const catalogBookArg = args.bookName?.trim()
-                    ? `bookName: ${JSON.stringify(snapshot.name)}, `
-                    : '';
-                return finalizeReadToolResult({
-                    ok: true,
-                    mode: 'catalog',
-                    summaryOnly: true,
-                    bookName: snapshot.name,
-                    entryCount: snapshot.entries.length,
-                    totalBytes,
-                    totalSize: formatByteSize(totalBytes),
-                    hint: `Book exceeded 24 KB; returned entry catalog. Call wi_read_raw_book({ ${catalogBookArg}uid, start_line?, end_line? }) to read raw content, or pass query to search.`,
-                    entries: catalog,
-                });
-            }
-
-            return finalizeReadToolResult({
-                ok: true,
-                bookName: snapshot.name,
-                entryCount: snapshot.entries.length,
-                entries: snapshot.entries,
+            const result = await author.bindPrimaryLorebook({
+                bookName: targetName,
+                createIfMissing: args.unbind ? false : Boolean(args.createIfMissing),
             });
+
+            const undoId =
+                ctx.captureUndo === false
+                    ? undefined
+                    : ctx.undoStore.push({
+                          sessionId: ctx.sessionId,
+                          toolCallId: ctx.toolCallId,
+                          toolName: 'wi_bind_primary_book',
+                          kind: 'worldinfo',
+                          label: result.bookName
+                              ? `绑定角色主世界书「${result.bookName}」`
+                              : '解绑角色主世界书',
+                          scope: result.bookName
+                              ? `wi:primary:${result.bookName}`
+                              : 'wi:primary:unbind',
+                          beforeSummary: result.previousBookName ?? '（未绑定）',
+                          afterSummary: result.bookName ?? '（未绑定）',
+                          snapshot: {
+                              action: 'wi_bind_primary_book',
+                              previousBookName: result.previousBookName,
+                              bookName: result.bookName,
+                              created: result.created,
+                          },
+                          target: ctx.target,
+                      }).id;
+
+            return finalizeMutationToolResult(
+                {
+                    previousBookName: result.previousBookName,
+                    bookName: result.bookName,
+                    created: result.created,
+                },
+                { undoId },
+            );
         },
     };
 
@@ -880,6 +1164,120 @@ export function createAuthorTools(): AssistantToolDefinition[] {
                 {
                     bookName: primaryBook,
                     deletedUid: args.uid,
+                },
+                { undoId },
+            );
+        },
+    };
+
+    const personaReadTool: AssistantToolDefinition<typeof PERSONA_READ_SCHEMA> = {
+        name: 'persona_read',
+        description:
+            'Read the currently active SillyTavern player persona (key, name, title, description). Available in author mode and higher. Read-only.',
+        parameters: PERSONA_READ_SCHEMA,
+        tier: 'author',
+        readOnly: true,
+        async execute(_args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const persona = await readActivePersonaWithFallback(ctx);
+            if (!persona) {
+                return finalizeToolError('No active player persona is selected.', ctx.signal);
+            }
+            return finalizeReadToolResult({ ok: true, persona });
+        },
+    };
+
+    const personaUpdateTool: AssistantToolDefinition<typeof PERSONA_UPDATE_SCHEMA> = {
+        name: 'persona_update',
+        description:
+            'Permanently update the currently active SillyTavern player persona (name, title, and/or description) without requiring ST Admin mode. Requires approval unless autoApproveAuthor is enabled. Captures pre-write UndoRecord.',
+        parameters: PERSONA_UPDATE_SCHEMA,
+        tier: 'author',
+        readOnly: false,
+        async preview(args, ctx) {
+            const before = await readActivePersonaWithFallback(ctx);
+            const beforeObj = {
+                name: before?.name ?? '',
+                title: before?.title ?? '',
+                description: before?.description ?? '',
+            };
+            const afterObj = {
+                name: args.name !== undefined ? args.name : beforeObj.name,
+                title: args.title !== undefined ? args.title : beforeObj.title,
+                description: args.description !== undefined ? args.description : beforeObj.description,
+            };
+            const beforeText = JSON.stringify(beforeObj, null, 2);
+            const afterText = JSON.stringify(afterObj, null, 2);
+            const changedKeys = (['name', 'title', 'description'] as const).filter(
+                (k) => args[k] !== undefined,
+            );
+            return {
+                title: `更新玩家人设「${before?.name || before?.key || '当前人设'}」`,
+                summary: `永久更新当前玩家人设字段：${changedKeys.join(', ') || '（无字段）'}。`,
+                targetLabel: `Persona: ${before?.name || before?.key || 'active'}`,
+                beforeText,
+                afterText,
+                rawContent: afterText,
+                diffLines: computeDiffLines(beforeText, afterText),
+            };
+        },
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const patch: HostPersonaPatch = {
+                ...(args.name !== undefined ? { name: args.name } : {}),
+                ...(args.title !== undefined ? { title: args.title } : {}),
+                ...(args.description !== undefined ? { description: args.description } : {}),
+            };
+            if (Object.keys(patch).length === 0) {
+                return finalizeToolError(
+                    'persona_update requires at least one of "name", "title", or "description".',
+                    ctx.signal,
+                );
+            }
+
+            const before = await readActivePersonaWithFallback(ctx);
+            if (!before) {
+                return finalizeToolError('No active player persona is selected.', ctx.signal);
+            }
+
+            const updated = await updateActivePersonaWithFallback(ctx, before, patch);
+
+            const undoId =
+                ctx.captureUndo === false
+                    ? undefined
+                    : ctx.undoStore.push({
+                          sessionId: ctx.sessionId,
+                          toolCallId: ctx.toolCallId,
+                          toolName: 'persona_update',
+                          kind: 'character',
+                          label: `更新玩家人设「${before.name || before.key}」`,
+                          scope: `persona:${before.key}`,
+                          beforeSummary: truncateSummary(
+                              JSON.stringify({
+                                  name: before.name,
+                                  title: before.title,
+                                  description: before.description,
+                              }),
+                          ),
+                          afterSummary: truncateSummary(
+                              JSON.stringify({
+                                  name: updated.name,
+                                  title: updated.title,
+                                  description: updated.description,
+                              }),
+                          ),
+                          snapshot: {
+                              action: 'persona_patch',
+                              key: before.key,
+                              previousPersona: canonicalClone(before),
+                          },
+                          target: ctx.target,
+                      }).id;
+
+            return finalizeMutationToolResult(
+                {
+                    persona: updated,
+                    patchedFields: Object.keys(patch),
                 },
                 { undoId },
             );
@@ -1159,8 +1557,11 @@ export function createAuthorTools(): AssistantToolDefinition[] {
         cardReadFullTool,
         cardPatchActiveTool,
         wiReadRawBookTool,
+        wiBindPrimaryBookTool,
         wiUpsertPrimaryEntryTool,
         wiDeletePrimaryEntryTool,
+        personaReadTool,
+        personaUpdateTool,
         regexListScopedTool,
         regexUpsertScopedTool,
         regexDeleteScopedTool,

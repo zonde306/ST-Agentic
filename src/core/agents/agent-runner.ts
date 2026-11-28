@@ -57,6 +57,7 @@ import {
     type InterruptedPreviousRoundSnapshot,
     type InterruptedTurnCheckpoint,
     type RegexSource,
+    type ResolvedAuthorsNote,
     type TrajectoryMessageTransformState,
 } from '@/core/context';
 import {
@@ -77,6 +78,7 @@ import { TraceLogger } from '@/core/logger';
 import {
     DecoratorParser,
     LoreReadEvaluator,
+    LoreTimedEffectTracker,
     TailRadar,
     type LoreOverrideSource,
 } from '@/core/lore';
@@ -398,6 +400,7 @@ export interface AgentRunnerDependencies {
     store?: ChatDataStore;
     regexPipeline?: RegexPipeline | (() => RegexSource | undefined);
     loreReadEvaluator?: LoreReadEvaluator;
+    loreTimedEffects?: LoreTimedEffectTracker;
     tailRadar?: TailRadar;
     traceLogger?: TraceLogger;
     sandbox?: ScriptSandbox;
@@ -421,6 +424,8 @@ export interface AgentRunInput {
     loreEntries?: readonly (RawLoreEntry | ClassifiedLoreEntry)[];
     loreHint?: string | RadarScanResult;
     runTailRadar?: boolean;
+    /** Optional branch-aware timed-effect tracker forwarded to `ContextAssembler.assembleWithHost`. */
+    timedEffectTracker?: LoreTimedEffectTracker;
     recentChatMessages?: readonly (CanonicalMessage | ChatMessageSnapshot)[];
     includeRecentChat?: boolean;
     preset?: Preset;
@@ -1750,6 +1755,7 @@ export class AgentRunner {
     public readonly traceLogger: TraceLogger;
     public readonly baseToolRegistry: ToolRegistry;
     public readonly loreReadEvaluator: LoreReadEvaluator;
+    public readonly loreTimedEffects?: LoreTimedEffectTracker;
     public readonly tailRadar: TailRadar;
 
     private readonly settingsProvider: () => Settings;
@@ -1828,6 +1834,10 @@ export class AgentRunner {
             });
 
         this.tailRadar = deps.tailRadar ?? new TailRadar(this.loreReadEvaluator);
+        this.loreTimedEffects = deps.loreTimedEffects ?? this.tailRadar.getTimedEffectTracker();
+        if (this.loreTimedEffects && !this.tailRadar.getTimedEffectTracker()) {
+            this.tailRadar.setTimedEffectTracker(this.loreTimedEffects);
+        }
 
         this.vfs =
             deps.vfs
@@ -2745,6 +2755,7 @@ export class AgentRunner {
                 promptTriggerContext: PromptTriggerContext;
                 preRenderedBlocks?: ReadonlyMap<string, CanonicalMessage[]>;
                 preRenderedSystemRules?: readonly string[];
+                preRenderedAuthorsNote?: ResolvedAuthorsNote | null;
                 trajectoryStore?: TrajectoryStore;
                 overrideLayer1Messages?: readonly CanonicalMessage[];
                 recentChatMessages?: readonly (CanonicalMessage | ChatMessageSnapshot)[];
@@ -2839,6 +2850,16 @@ export class AgentRunner {
                         runTailRadar: input.runTailRadar ?? (input.phase === 'main_turn'),
                         target,
                         tailRadar: this.tailRadar,
+                        ...((input.timedEffectTracker
+                            ?? this.loreTimedEffects
+                            ?? this.tailRadar.getTimedEffectTracker())
+                            ? {
+                                timedEffectTracker:
+                                    input.timedEffectTracker
+                                    ?? this.loreTimedEffects
+                                    ?? this.tailRadar.getTimedEffectTracker(),
+                            }
+                            : {}),
                         ...(input.injectionSession ? { injectionSession: input.injectionSession } : {}),
                         ...(workspaceNotices.noticeXml ? { workspaceNotice: workspaceNotices.noticeXml } : {}),
                         ...(isMainTurnRoot ? { vfs: this.vfs } : {}),
@@ -2857,6 +2878,9 @@ export class AgentRunner {
             }
             if (currentAssembled.preRenderedSystemRules !== undefined) {
                 baseAssembleInput.preRenderedSystemRules = currentAssembled.preRenderedSystemRules;
+            }
+            if (currentAssembled.preRenderedAuthorsNote !== undefined) {
+                baseAssembleInput.preRenderedAuthorsNote = currentAssembled.preRenderedAuthorsNote;
             }
             if (currentAssembled.effectiveMacroOverrides) {
                 baseAssembleInput.macroOverrides = currentAssembled.effectiveMacroOverrides;
@@ -3005,6 +3029,7 @@ export class AgentRunner {
                         tools: currentAssembled.request.tools,
                         triggers: preset.triggers,
                         loreEntries,
+                        ...(regex ? { regex } : {}),
                         force: true,
                         signal,
                     });

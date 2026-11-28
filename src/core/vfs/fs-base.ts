@@ -49,6 +49,27 @@ export interface VfsTargetOptions {
     target?: MessageTarget;
     staged?: boolean;
     scope?: VariableScope;
+    /**
+     * When `true`, expose author/editable metadata (e.g., YAML frontmatter) and hidden
+     * internal control/trigger/script entries. Defaults to `false`.
+     */
+    editable?: boolean;
+    /**
+     * Optional per-path editability predicate used across multi-file operations
+     * (`listDir`, `listFiles`, `globFiles`, `searchFiles`, `grepSearch`).
+     */
+    canEditPath?: (path: string) => boolean;
+}
+
+/** Resolve whether `path` should be exposed in editable/author view for `opts`. */
+export function isPathEditable(path: string, opts?: VfsTargetOptions): boolean {
+    if (opts?.editable !== undefined) {
+        return Boolean(opts.editable);
+    }
+    if (opts?.canEditPath) {
+        return Boolean(opts.canEditPath(path));
+    }
+    return false;
 }
 
 export type VfsTemplateEvaluator = (

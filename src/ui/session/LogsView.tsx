@@ -39,7 +39,6 @@ import {
     formatDurationMs,
     formatTimestamp,
     formatTokenCount,
-    getPhaseLabel,
     getRunStatusMeta,
     useStoreSlice,
 } from './shared';
@@ -48,12 +47,25 @@ type PhaseFilter = 'all' | PipelinePhase;
 type DetailViewTab = 'steps' | 'raw';
 
 const PHASE_OPTIONS: readonly { value: PhaseFilter; label: string }[] = [
-    { value: 'all', label: '全部阶段' },
-    { value: 'before_turn', label: 'before_turn · 前置' },
-    { value: 'main_turn', label: 'main_turn · 主生成' },
-    { value: 'after_turn', label: 'after_turn · 后置' },
-    { value: 'maintenance', label: 'maintenance · 维护' },
+    { value: 'all', label: '全部时机' },
+    { value: 'before_turn', label: '1. 生成回复前' },
+    { value: 'main_turn', label: '2. 生成主回复时' },
+    { value: 'after_turn', label: '3. 生成回复后' },
+    { value: 'maintenance', label: '4. 历史整理时' },
 ];
+
+function getPlainPhaseLabel(phase: PipelinePhase): string {
+    switch (phase) {
+        case 'before_turn':
+            return '生成回复前';
+        case 'main_turn':
+            return '生成主回复时';
+        case 'after_turn':
+            return '生成回复后';
+        case 'maintenance':
+            return '历史整理时';
+    }
+}
 
 function formatJsonBlock(value: unknown): string {
     if (typeof value === 'string') {
@@ -787,12 +799,12 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                 <TextInput
                     type="search"
                     value={messageFilter === 'all' ? '' : messageFilter}
-                    placeholder="按 #messageId 过滤 (如 12)"
+                    placeholder="按楼层号过滤 (如 12)"
                     ariaLabel="按消息楼层 ID 过滤"
                     onInput={(val) => setMessageFilter(val.trim() ? val : 'all')}
                 />
                 <SelectInput<PhaseFilter>
-                    ariaLabel="按执行阶段过滤"
+                    ariaLabel="按执行时机过滤"
                     value={phaseFilter}
                     options={PHASE_OPTIONS}
                     onChange={setPhaseFilter}
@@ -802,7 +814,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             <TextInput
                 type="search"
                 value={searchQuery}
-                placeholder="全局搜索 Agent / 世界书 / 模型 / 工具名..."
+                placeholder="全局搜索智能体 / 世界书 / 模型 / 工具名..."
                 ariaLabel="全局搜索生成日志"
                 onInput={setSearchQuery}
             />
@@ -810,8 +822,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             {filteredTraces.length === 0 ? (
                 <EmptyState
                     icon={<IconTerminal size={20} />}
-                    title="暂无匹配的生成或工具日志"
-                    description="请尝试切换楼层/阶段筛选，或在聊天中触发一次生成。"
+                    title="暂无匹配的运行日志"
+                    description="请尝试切换楼层或时机筛选，或在聊天中生成一次回复。"
                 />
             ) : (
                 <div class="ag-list" style={{ padding: 0, gap: '8px' }}>
@@ -881,10 +893,10 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                 <Badge tone="warning">重试 {trace.retryCount} 次</Badge>
                                             ) : null}
                                             <span class="ag-log-run-steps-hint">
-                                                <span>
+                                                <span title={trace.phase}>
                                                     {isScriptTrace
-                                                        ? trace.phase
-                                                        : `${trace.phase} · ${trace.toolSteps.length} 步`}
+                                                        ? getPlainPhaseLabel(trace.phase)
+                                                        : `${getPlainPhaseLabel(trace.phase)} · ${trace.toolSteps.length} 步`}
                                                 </span>
                                                 {hasSteps ? (
                                                     <span
@@ -1116,8 +1128,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                 >
                     <div class="ag-round-interlude-header">
                         <span class="ag-row" style={{ gap: '6px' }}>
-                            <Badge tone="neutral">Round #{round.roundIndex + 1}</Badge>
-                            <span>模型轮次</span>
+                            <Badge tone="neutral">第 {round.roundIndex + 1} 轮</Badge>
+                            <span>AI 推理</span>
                         </span>
                         {round.timestamp ? (
                             <span class="ag-mono">{formatTimestamp(round.timestamp)}</span>
@@ -1127,14 +1139,14 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                         <details class="ag-round-reasoning">
                             <summary>
                                 <IconChevronRight size={12} />
-                                <span>模型思考 (reasoning · {reasoning.length} 字)</span>
+                                <span>AI 思考过程（{reasoning.length} 字）</span>
                             </summary>
                             <div>{reasoning}</div>
                         </details>
                     ) : null}
                     {content ? (
                         <div class="ag-round-content">
-                            <div class="ag-field-label">模型中间输出 (content)</div>
+                            <div class="ag-field-label">AI 中间说明</div>
                             <div>{content}</div>
                         </div>
                     ) : null}
@@ -1172,8 +1184,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             自动重试 {selectedTrace.retryCount} 次
                                         </Badge>
                                     ) : null}
-                                    <Badge tone="primary">
-                                        {selectedTrace.phase} ({getPhaseLabel(selectedTrace.phase)})
+                                    <Badge tone="primary" title={selectedTrace.phase}>
+                                        {getPlainPhaseLabel(selectedTrace.phase)}
                                     </Badge>
                                     <span class="ag-mono">{selectedTrace.model}</span>
                                     {selectedTrace.triggerLabel ? (
@@ -1272,7 +1284,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     {isScriptTrace ? (
                         <div class="ag-card">
                             <div class="ag-card-body">
-                                <div class="ag-field-label">Duration 耗时</div>
+                                <div class="ag-field-label">总耗时</div>
                                 <div
                                     class="ag-mono"
                                     style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}
@@ -1285,7 +1297,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                         <div class="ag-grid-4">
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">Input Tokens</div>
+                                    <div class="ag-field-label">输入字数 (Tokens)</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}
@@ -1303,7 +1315,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             >
                                 <div class="ag-card-body">
                                     <div class="ag-field-label" style={{ color: 'var(--success)' }}>
-                                        Cached 命中 ({hitRate.toFixed(1)}%)
+                                        缓存命中 ({hitRate.toFixed(1)}%)
                                     </div>
                                     <div
                                         class="ag-mono"
@@ -1321,7 +1333,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">Output Tokens</div>
+                                    <div class="ag-field-label">输出字数 (Tokens)</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}
@@ -1333,7 +1345,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">Duration 耗时</div>
+                                    <div class="ag-field-label">总耗时</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}
@@ -1481,7 +1493,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                     <div class="ag-card-header">
                                                         <div class="ag-row-wrap">
                                                             <Badge tone={stepRunning ? 'primary' : step.ok ? 'success' : 'error'}>
-                                                                Step #{step.stepIndex + 1}
+                                                                步骤 #{step.stepIndex + 1}
                                                             </Badge>
                                                             <span class="ag-mono" style={{ fontWeight: 700 }}>
                                                                 {step.toolName}
@@ -1532,19 +1544,19 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                                     marginBottom: '4px',
                                                                 }}
                                                             >
-                                                                <span class="ag-field-label">入参 (args)</span>
+                                                                <span class="ag-field-label" title="args">传入参数</span>
                                                                 <Button
                                                                     size="sm"
                                                                     variant="ghost"
                                                                     icon={<IconCopy size={13} />}
                                                                     onClick={() =>
                                                                         void handleCopyPayload(
-                                                                            `${step.toolName} 入参`,
+                                                                            `${step.toolName} 参数`,
                                                                             step.args,
                                                                         )
                                                                     }
                                                                 >
-                                                                    复制入参
+                                                                    复制参数
                                                                 </Button>
                                                             </div>
                                                             <pre class="ag-pre">{formatJsonBlock(step.args)}</pre>
@@ -1558,14 +1570,14 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                                     marginBottom: '4px',
                                                                 }}
                                                             >
-                                                                <span class="ag-field-label">返回 (result)</span>
+                                                                <span class="ag-field-label" title="result">返回结果</span>
                                                                 <Button
                                                                     size="sm"
                                                                     variant="ghost"
                                                                     icon={<IconCopy size={13} />}
                                                                     onClick={() =>
                                                                         void handleCopyPayload(
-                                                                            `${step.toolName} 返回值`,
+                                                                            `${step.toolName} 返回结果`,
                                                                             step.result,
                                                                         )
                                                                     }
@@ -1597,14 +1609,14 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             {resolvedSummary ? (
                                 <div class="ag-card" data-log-assistant-summary={selectedTrace.runId}>
                                     <div class="ag-card-header">
-                                        <span class="ag-card-title">Assistant 输出摘要</span>
+                                        <span class="ag-card-title">AI 输出摘要</span>
                                         <Button
                                             size="sm"
                                             variant="ghost"
                                             icon={<IconCopy size={13} />}
                                             onClick={() =>
                                                 void handleCopyPlainText(
-                                                    'Assistant 输出摘要',
+                                                    'AI 输出摘要',
                                                     resolvedSummary,
                                                 )
                                             }
@@ -1631,11 +1643,11 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             <div class="ag-card">
                                 <div class="ag-card-header">
                                     <div class="ag-card-headings">
-                                        <span class="ag-card-title">messages 请求消息数组</span>
+                                        <span class="ag-card-title">发送给 AI 的完整消息 (messages)</span>
                                         <span class="ag-card-subtitle">
                                             {selectedTrace.requestSnapshot
-                                                ? `${selectedTrace.requestSnapshot.messages.length} 条消息 · Cache Breakpoints: ${JSON.stringify(selectedTrace.requestSnapshot.cacheBreakpoints ?? [])}`
-                                                : '未采集 requestSnapshot.messages'}
+                                                ? `${selectedTrace.requestSnapshot.messages.length} 条消息 · 缓存断点: ${JSON.stringify(selectedTrace.requestSnapshot.cacheBreakpoints ?? [])}`
+                                                : '本次运行未采集请求消息快照'}
                                         </span>
                                     </div>
                                     <Button
@@ -1664,7 +1676,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             <div class="ag-card">
                                 <div class="ag-card-header">
                                     <div class="ag-card-headings">
-                                        <span class="ag-card-title">tool_calls 与工具定义快照</span>
+                                        <span class="ag-card-title">工具调用与工具列表快照 (tool_calls)</span>
                                         <span class="ag-card-subtitle">
                                             步骤调用 {extractedCalls.fromSteps.length} 次 · 已注册工具{' '}
                                             {selectedTrace.requestSnapshot?.tools?.length ?? 0} 个
@@ -1713,7 +1725,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     : '运行详情'
             }
             emptyDetailTitle="选择左侧运行记录"
-            emptyDetailDescription="查看 Input / Cached / Output Token 统计、缓存命中率、工具步骤树与原始 messages / tool_calls JSON。"
+            emptyDetailDescription="查看输入输出字数、缓存命中率、工具调用步骤与原始请求 JSON。"
             master={masterPane}
             detail={detailPane}
         />

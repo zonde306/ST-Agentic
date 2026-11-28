@@ -172,16 +172,32 @@ export function compileRegexRule(rule: RegexRule): CompiledRegexRule {
 }
 
 /**
+ * Determine whether `rule` is configured to run during `stage`.
+ * Honors multi-stage `rule.stages` when present and non-empty; otherwise matches `rule.stage`.
+ */
+export function ruleMatchesStage(
+    rule: Pick<RegexRule, 'stage' | 'stages'>,
+    stage: RegexStage,
+): boolean {
+    if (Array.isArray(rule.stages) && rule.stages.length > 0) {
+        return rule.stages.includes(stage);
+    }
+    return rule.stage === stage;
+}
+
+/**
  * Determine whether `rule` should run in the given cache-safe `stage` for `sender`.
  * - `lore_read` rules run when `stage === 'lore_read'` and `sender` is `'lore'` (or omitted).
  * - `display` and `ingest` rules require `sender` `'user'` (`applyToUser`) or `'assistant'` (`applyToAssistant`).
+ * - `compact` rules respect `applyToUser`/`applyToAssistant` when `sender` is `'user'`/`'assistant'`,
+ *   and apply when `sender` is omitted (whole-chunk compaction).
  */
 export function shouldApplyRegexRule(
     rule: RegexRule,
     stage: RegexStage,
     sender?: RegexSender,
 ): boolean {
-    if (!rule.enabled || rule.stage !== stage) {
+    if (!rule.enabled || !ruleMatchesStage(rule, stage)) {
         return false;
     }
 
@@ -195,6 +211,10 @@ export function shouldApplyRegexRule(
 
     if (sender === 'assistant') {
         return Boolean(rule.applyToAssistant);
+    }
+
+    if (stage === 'compact' && sender === undefined) {
+        return true;
     }
 
     return false;

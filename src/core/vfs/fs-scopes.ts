@@ -22,6 +22,12 @@ export interface ScopedToolGuardOptions {
     staged?: boolean;
     source?: string;
     emitRenderEvent?: boolean;
+    canEditFiles?: boolean;
+}
+
+export interface ScopedListOptions {
+    editable?: boolean;
+    canEditPath?: (path: string) => boolean;
 }
 
 /**
@@ -71,6 +77,11 @@ export class ScopedToolGuard implements ToolFsApi {
         return true;
     }
 
+    /** Check whether `targetPath` is permitted for editing (never throws). */
+    canEdit(targetPath: string): boolean {
+        return (this.options.canEditFiles ?? true) && this.canWrite(targetPath);
+    }
+
     /** Validate path syntax (no `..`) and enforce `permissions.read`. */
     assertCanRead(targetPath: string): string {
         const normalized = safeNormalizePath(targetPath);
@@ -107,8 +118,10 @@ export class ScopedToolGuard implements ToolFsApi {
 
     async read(path: string, opts?: Omit<VfsReadOptions, 'target' | 'staged'>): Promise<string> {
         const normalized = this.assertCanRead(path);
+        const editable = opts?.editable !== undefined ? opts.editable : this.canEdit(normalized);
         return await this.vfs.readFile(normalized, {
             ...opts,
+            editable,
             target: this.options.target,
             staged: this.options.staged,
         });
@@ -168,7 +181,7 @@ export class ScopedToolGuard implements ToolFsApi {
         });
     }
 
-    async stat(path: string): Promise<VfsEntryStat | null> {
+    async stat(path: string, opts?: ScopedListOptions): Promise<VfsEntryStat | null> {
         const normalized = safeNormalizePath(path);
         if (
             !isPathAllowed(this.permissions.read, normalized)
@@ -182,6 +195,8 @@ export class ScopedToolGuard implements ToolFsApi {
         const entry = await this.vfs.stat(normalized, {
             target: this.options.target,
             staged: this.options.staged,
+            ...(opts?.editable !== undefined ? { editable: opts.editable } : {}),
+            canEditPath: opts?.canEditPath ?? ((p) => this.canEdit(p)),
         });
         if (!entry) {
             return null;
@@ -201,11 +216,13 @@ export class ScopedToolGuard implements ToolFsApi {
         return entry;
     }
 
-    async list(dirPath: string = '/'): Promise<VfsEntryStat[]> {
+    async list(dirPath: string = '/', opts?: ScopedListOptions): Promise<VfsEntryStat[]> {
         const normalizedDir = this.assertCanBrowseDir(dirPath, 'list');
         const entries = await this.vfs.listDir(normalizedDir, {
             target: this.options.target,
             staged: this.options.staged,
+            ...(opts?.editable !== undefined ? { editable: opts.editable } : {}),
+            canEditPath: opts?.canEditPath ?? ((p) => this.canEdit(p)),
         });
         return entries.filter((entry) => {
             if (entry.kind === 'directory') {
@@ -231,6 +248,8 @@ export class ScopedToolGuard implements ToolFsApi {
             limit: opts.limit ? opts.limit * 3 : 50,
             target: this.options.target,
             staged: this.options.staged,
+            ...(opts.editable !== undefined ? { editable: opts.editable } : {}),
+            canEditPath: opts.canEditPath ?? ((p) => this.canEdit(p)),
         });
         const filtered = rawHits.filter((hit) => isPathAllowed(this.permissions.read, hit.path));
         return opts.limit ? filtered.slice(0, opts.limit) : filtered;
@@ -253,12 +272,14 @@ export class ScopedToolGuard implements ToolFsApi {
             pathPrefix: prefix,
             target: this.options.target,
             staged: this.options.staged,
+            ...(opts.editable !== undefined ? { editable: opts.editable } : {}),
+            canEditPath: opts.canEditPath ?? ((p) => this.canEdit(p)),
         });
         const filtered = rawHits.filter((hit) => isPathAllowed(this.permissions.read, hit.path));
         return opts.limit ? filtered.slice(0, opts.limit) : filtered;
     }
 
-    async glob(pattern: string): Promise<string[]> {
+    async glob(pattern: string, opts?: ScopedListOptions): Promise<string[]> {
         if (typeof pattern !== 'string' || pattern.includes('\0') || pattern.split(/[\\/]/).includes('..')) {
             throw new VfsInvalidPathError(pattern, `Path traversal ("..") is not allowed in glob pattern: ${pattern}`);
         }
@@ -277,6 +298,8 @@ export class ScopedToolGuard implements ToolFsApi {
         const matched = await this.vfs.globFiles(pattern, {
             target: this.options.target,
             staged: this.options.staged,
+            ...(opts?.editable !== undefined ? { editable: opts.editable } : {}),
+            canEditPath: opts?.canEditPath ?? ((p) => this.canEdit(p)),
         });
         return matched.filter((filePath) => isPathAllowed(this.permissions.read, filePath));
     }

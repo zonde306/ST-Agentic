@@ -39,6 +39,20 @@ export interface VfsEntryStat {
     mount: string;
     source?: string;
     overridden?: boolean;
+    title?: string;
+    keys?: string[];
+    keysecondary?: string[];
+}
+
+export interface VfsListOptions {
+    target?: MessageTarget;
+    staged?: boolean;
+    scope?: VariableScope;
+    /**
+     * When `true`, expose author/editable metadata and hidden control/script entries
+     * (e.g., World Info frontmatter and `@@trigger`/`@@tool` entries). Defaults to `false`.
+     */
+    editable?: boolean;
 }
 
 export interface VfsSearchHit {

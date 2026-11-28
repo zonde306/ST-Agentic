@@ -256,6 +256,18 @@ describe('ToolRegistry & Built-in VFS / History / Message Tools', () => {
 
     it('updates ctx.readSet with xxHash on full read_file so TailRadar suppresses duplicate lore hints', async () => {
         const bridge = setupWorkspaceBridge();
+        const existingBook = bridge.lorebooks.get('霜烬纪元') ?? [];
+        bridge.lorebooks.set(
+            '霜烬纪元',
+            existingBook.map((entry: RawLoreEntry) =>
+                entry.uid === 5
+                    ? {
+                        ...entry,
+                        content: `${entry.content}\n第二行：成员接头暗号。\n第三行：旧泵站密门方位。\n第四行：紧急撤离路线。`,
+                    }
+                    : entry,
+            ),
+        );
         const evaluator = new LoreReadEvaluator(bridge);
         const vfs = new VirtualFileSystem({
             bridge,
@@ -285,10 +297,11 @@ describe('ToolRegistry & Built-in VFS / History / Message Tools', () => {
         // Partial line-slice read must NOT suppress the unread file in Read-Set
         const partial = await registry.executeToolCall(
             'read_file',
-            { path: targetLorePath, start_line: 1, end_line: 3 },
+            { path: targetLorePath, start_line: 1, end_line: 2 },
             ctx,
         );
         expect(partial.ok).toBe(true);
+        expect(partial.output).not.toContain('world: 霜烬纪元');
         expect(readSet.has(targetLorePath)).toBe(false);
 
         // Full read updates Read-Set with xxHash matching LoreReadEvaluator
@@ -629,5 +642,71 @@ describe('ToolRegistry & Built-in VFS / History / Message Tools', () => {
                 payload: 1,
             });
         }
+    });
+
+    it('includes title, keys, and keysecondary in list_dir for /lorebooks/* and /side/* and hides Category ④ for read-only agents', async () => {
+        const bridge = setupWorkspaceBridge();
+        const vfs = new VirtualFileSystem({ bridge });
+        await vfs.writeSideClue(
+            {
+                path: '/side/comms/signal.md',
+                title: '旧灯塔加密讯号',
+                delivery: 'radar_hint',
+                keywords: ['灯塔', '密电'],
+                secondaryKeys: ['频率'],
+                summary: '灯塔在午夜发出三短一长讯号。',
+                body: '正文记录。',
+            },
+            { target: { messageId: 1, swipeId: 0 } },
+        );
+
+        const registry = createBuiltinToolRegistry();
+        const roCtx = createToolExecutionContext({
+            bridge,
+            vfs,
+            target: { messageId: 1, swipeId: 0 },
+            permissions: { read: ['/**'], write: [] },
+        });
+        const rwCtx = createToolExecutionContext({
+            bridge,
+            vfs,
+            target: { messageId: 1, swipeId: 0 },
+            permissions: { read: ['/**'], write: ['/lorebooks/**'] },
+        });
+
+        const roLoreList = JSON.parse(
+            (await registry.executeToolCall('list_dir', { path: '/lorebooks/霜烬纪元' }, roCtx)).output,
+        ) as {
+            entries: Array<{ name: string; title?: string; keys?: string[]; keysecondary?: string[] }>;
+        };
+        const anemon = roLoreList.entries.find((e) => e.name === '银莲花结社档案-5.md');
+        expect(anemon).toMatchObject({
+            title: '银莲花结社档案',
+            keys: ['银莲花', 'Silver Lotus', '铜徽'],
+        });
+        const emergency = roLoreList.entries.find((e) => e.name === '守夜人应急协议-7.md');
+        expect(emergency?.keysecondary).toEqual(['协议', '应急', '密码']);
+        // Category ④ (@@replace uid 9) hidden for read-only agent
+        expect(roLoreList.entries.some((e) => e.name === '动态事件日志-9.md')).toBe(false);
+
+        // Agent with write access to /lorebooks/** sees Category ④
+        const rwLoreList = JSON.parse(
+            (await registry.executeToolCall('list_dir', { path: '/lorebooks/霜烬纪元' }, rwCtx)).output,
+        ) as { entries: Array<{ name: string }> };
+        expect(rwLoreList.entries.some((e) => e.name === '动态事件日志-9.md')).toBe(true);
+
+        // /side/* list_dir also returns title, keys, keysecondary
+        const sideList = JSON.parse(
+            (await registry.executeToolCall('list_dir', { path: '/side/comms' }, roCtx)).output,
+        ) as {
+            entries: Array<{ name: string; title?: string; keys?: string[]; keysecondary?: string[] }>;
+        };
+        expect(sideList.entries).toHaveLength(1);
+        expect(sideList.entries[0]).toMatchObject({
+            name: 'signal.md',
+            title: '旧灯塔加密讯号',
+            keys: ['灯塔', '密电'],
+            keysecondary: ['频率'],
+        });
     });
 });

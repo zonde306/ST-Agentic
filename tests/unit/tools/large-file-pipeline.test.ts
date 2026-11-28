@@ -305,7 +305,7 @@ describe('Large-File Search -> Read -> Write Pipeline', () => {
 
         // Explicit full-file range on small file DOES record Read-Set digest
         const lorePath = '/lorebooks/霜烬纪元/银莲花结社档案-5.md';
-        const fullLoreRaw = await vfs.readFile(lorePath);
+        const fullLoreRaw = await vfs.readFile(lorePath, { editable: true });
         const totalLoreLines = fullLoreRaw.split('\n').length;
         const explicitFull = await registry.executeToolCall(
             'read_file',
@@ -728,5 +728,74 @@ describe('Large-File Search -> Read -> Write Pipeline', () => {
         const undoRec = undoStore.get(execRes.undoId!);
         expect(undoRec).not.toBeNull();
         expect(undoRec!.snapshot.previousContent).toContain('line 2: item');
+    });
+
+    it('omits WI YAML frontmatter and aligns line numbers 1:1 across read_file, grep_search, and search_files for read-only agents', async () => {
+        const bridge = new MemoryHostBridge({
+            identity: { userName: '沈默', charName: '林晚' },
+            lorebooks: {
+                AlignBook: [
+                    {
+                        world: 'AlignBook',
+                        uid: 77,
+                        comment: '对齐测试档案',
+                        content: '第一行：背景简介\n第二行：核心暗语=深渊白塔\n第三行：结语说明',
+                        keys: ['白塔'],
+                        keysecondary: ['暗语'],
+                        constant: false,
+                        selective: false,
+                        disable: false,
+                        position: 1,
+                        depth: 4,
+                        order: 100,
+                        role: 0,
+                    },
+                ],
+            },
+        });
+        bridge.pushMessage({ name: 'User', isUser: true, mes: 'hi' });
+        bridge.pushMessage({ name: 'Assistant', isUser: false, mes: 'ok', swipeId: 0 });
+
+        const vfs = new VirtualFileSystem({ bridge });
+        const registry = createBuiltinToolRegistry();
+        const roCtx = createToolExecutionContext({
+            bridge,
+            vfs,
+            target: { messageId: 1, swipeId: 0 },
+            permissions: { read: ['/**'], write: [] },
+        });
+
+        const lorePath = '/lorebooks/AlignBook/对齐测试档案-77.md';
+        const readRes = await registry.executeToolCall('read_file', { path: lorePath }, roCtx);
+        expect(readRes.ok).toBe(true);
+        expect(readRes.output).not.toContain('world: AlignBook');
+        expect(readRes.output).toContain('1| 第一行：背景简介');
+        expect(readRes.output).toContain('2| 第二行：核心暗语=深渊白塔');
+        expect(readRes.output).toContain('3| 第三行：结语说明');
+
+        const grepRes = await registry.executeToolCall(
+            'grep_search',
+            { query: '深渊白塔', path_prefix: '/lorebooks/AlignBook' },
+            roCtx,
+        );
+        expect(grepRes.ok).toBe(true);
+        const grepData = JSON.parse(grepRes.output) as {
+            results: Array<{ path: string; line: number; snippet: string }>;
+        };
+        expect(grepData.results).toHaveLength(1);
+        expect(grepData.results[0].line).toBe(2);
+
+        const searchRes = await registry.executeToolCall(
+            'search_files',
+            { query: '深渊白塔', path_prefix: '/lorebooks/AlignBook' },
+            roCtx,
+        );
+        expect(searchRes.ok).toBe(true);
+        const searchData = JSON.parse(searchRes.output) as {
+            results: Array<{ path: string; line?: number }>;
+        };
+        expect(searchData.results).toHaveLength(1);
+        expect(searchData.results[0].path).toBe(lorePath);
+        expect(searchData.results[0].line).toBe(2);
     });
 });

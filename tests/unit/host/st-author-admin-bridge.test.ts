@@ -21,6 +21,18 @@ const stMocks = vi.hoisted(() => {
         world_names: [] as string[],
         selected_world_info: [] as string[],
         world_info: { globalSelect: [] as string[], charLore: [] as unknown[] } as Record<string, unknown>,
+        worldInfoSettings: {
+            world_info_depth: 2,
+            world_info_recursive: false,
+            world_info_max_recursion_steps: 0,
+            world_info_case_sensitive: false,
+            world_info_match_whole_words: false,
+            world_info_use_group_scoring: false,
+            world_info_min_activations: 0,
+            world_info_min_activations_depth_max: 0,
+            world_info_budget: 25,
+            world_info_budget_cap: 0,
+        },
         worldBooks: new Map<string, { entries: Record<string, Record<string, unknown>> }>(),
         scopedRegex: [] as Array<Record<string, unknown>>,
         globalRegex: [] as Array<Record<string, unknown>>,
@@ -101,6 +113,9 @@ const stMocks = vi.hoisted(() => {
         reloadEditor: vi.fn(),
         updateWorldInfoList: vi.fn(async () => undefined),
         onWorldInfoChange: vi.fn(),
+        setWorldInfoButtonClass: vi.fn(),
+        getWorldInfoSettings: vi.fn(() => ({ ...stMocks.state.worldInfoSettings })),
+        setPersonaDescription: vi.fn(),
         getScriptsByType: vi.fn((type: number) => {
             if (type === 1) return state.scopedRegex;
             if (type === 0) return state.globalRegex;
@@ -259,6 +274,7 @@ vi.mock('@st/scripts/personas.js', () => ({
         return stMocks.state.user_avatar;
     },
     setUserAvatar: stMocks.fns.setUserAvatar,
+    setPersonaDescription: stMocks.fns.setPersonaDescription,
 }));
 
 vi.mock('@st/scripts/power-user.js', () => ({
@@ -329,6 +345,8 @@ vi.mock('@st/scripts/world-info.js', () => ({
     reloadEditor: stMocks.fns.reloadEditor,
     updateWorldInfoList: stMocks.fns.updateWorldInfoList,
     onWorldInfoChange: stMocks.fns.onWorldInfoChange,
+    setWorldInfoButtonClass: stMocks.fns.setWorldInfoButtonClass,
+    getWorldInfoSettings: stMocks.fns.getWorldInfoSettings,
 }));
 
 vi.mock('@st/scripts/extensions/regex/engine.js', () => ({
@@ -464,6 +482,18 @@ function resetStState() {
     stMocks.state.world_names = ['HarborLore', 'ArchiveBook'];
     stMocks.state.selected_world_info = ['HarborLore'];
     stMocks.state.world_info = { globalSelect: ['HarborLore'], charLore: [] };
+    stMocks.state.worldInfoSettings = {
+        world_info_depth: 2,
+        world_info_recursive: false,
+        world_info_max_recursion_steps: 0,
+        world_info_case_sensitive: false,
+        world_info_match_whole_words: false,
+        world_info_use_group_scoring: false,
+        world_info_min_activations: 0,
+        world_info_min_activations_depth_max: 0,
+        world_info_budget: 25,
+        world_info_budget_cap: 0,
+    };
     stMocks.state.worldBooks = new Map([
         [
             'HarborLore',
@@ -2529,5 +2559,384 @@ describe('/sidegen-* Slash Commands', () => {
         stMocks.state.isChatSaving = false;
         await staleSave;
         expect(callCount).toBe(0);
+    });
+
+    it('reads ST native WI activation fields and global WI settings via STHostBridge', async () => {
+        stMocks.state.worldInfoSettings = {
+            world_info_depth: 6,
+            world_info_recursive: true,
+            world_info_max_recursion_steps: 3,
+            world_info_case_sensitive: true,
+            world_info_match_whole_words: true,
+            world_info_use_group_scoring: true,
+            world_info_min_activations: 2,
+            world_info_min_activations_depth_max: 10,
+            world_info_budget: 40,
+            world_info_budget_cap: 4096,
+        };
+        stMocks.state.worldBooks.set('HarborLore', {
+            entries: {
+                '0': {
+                    uid: 0,
+                    key: ['harbor'],
+                    keysecondary: ['night'],
+                    comment: 'Full ST Native Entry',
+                    content: 'Detailed lore.',
+                    constant: false,
+                    selective: true,
+                    selectiveLogic: 3,
+                    disable: false,
+                    position: 4,
+                    depth: 2,
+                    order: 80,
+                    role: 1,
+                    scanDepth: 5,
+                    excludeRecursion: true,
+                    preventRecursion: true,
+                    delayUntilRecursion: 2,
+                    group: 'factions',
+                    groupOverride: true,
+                    groupWeight: 120,
+                    useGroupScoring: true,
+                    sticky: 4,
+                    cooldown: 3,
+                    delay: 1,
+                    matchPersonaDescription: true,
+                    matchCharacterDescription: true,
+                    matchCharacterPersonality: true,
+                    matchCharacterDepthPrompt: true,
+                    matchScenario: true,
+                    matchCreatorNotes: true,
+                    ignoreBudget: true,
+                    triggers: ['normal', 'continue'],
+                    outletName: 'Sidebar',
+                },
+            },
+        });
+
+        const bridge = new STHostBridge();
+        expect(bridge.getWorldInfoSettings()).toEqual({
+            scanDepth: 6,
+            recursive: true,
+            maxRecursionSteps: 3,
+            caseSensitive: true,
+            matchWholeWords: true,
+            useGroupScoring: true,
+            minActivations: 2,
+            minActivationsDepthMax: 10,
+            budgetPercent: 40,
+            budgetCap: 4096,
+        });
+
+        const books = await bridge.listEnabledLorebooks();
+        const entry = books.get('HarborLore')?.[0];
+        expect(entry).toMatchObject({
+            world: 'HarborLore',
+            uid: 0,
+            scanDepth: 5,
+            excludeRecursion: true,
+            preventRecursion: true,
+            delayUntilRecursion: 2,
+            group: 'factions',
+            groupOverride: true,
+            groupWeight: 120,
+            useGroupScoring: true,
+            sticky: 4,
+            cooldown: 3,
+            delay: 1,
+            matchPersonaDescription: true,
+            matchCharacterDescription: true,
+            matchCharacterPersonality: true,
+            matchCharacterDepthPrompt: true,
+            matchScenario: true,
+            matchCreatorNotes: true,
+            ignoreBudget: true,
+            triggers: ['normal', 'continue'],
+            outletName: 'Sidebar',
+        });
+    });
+
+    it('reads/writes Chat Author Note, Chat Character Overrides (overriding getCharacterFields), and Chat Lorebook on STHostBridge', async () => {
+        const floatingEls: Record<string, { value?: string; checked?: boolean }> = {
+            '#extension_floating_prompt': { value: '' },
+            '#extension_floating_interval': { value: '1' },
+            '#extension_floating_depth': { value: '4' },
+            '#extension_floating_role': { value: '0' },
+            'input[name="extension_floating_position"][value="2"]': { checked: false },
+        };
+        const chatLoreBtnToggle = vi.fn();
+        vi.stubGlobal('document', {
+            querySelector: (selector: string) => floatingEls[selector] ?? null,
+            querySelectorAll: (selector: string) =>
+                selector === '.chat_lorebook_button'
+                    ? [{ classList: { toggle: chatLoreBtnToggle } }]
+                    : [],
+        });
+
+        const setFloatingPromptSpy = vi.fn();
+        const bridge = new STHostBridge({ setFloatingPrompt: setFloatingPromptSpy });
+
+        // Defaults before writing
+        expect(bridge.readAuthorsNote()).toEqual({
+            prompt: '',
+            interval: 1,
+            depth: 4,
+            position: 1,
+            role: 0,
+        });
+
+        await bridge.writeAuthorsNote({
+            prompt: 'Keep tension rising.',
+            interval: 2,
+            depth: 3,
+            position: 2,
+            role: 1,
+        });
+        expect(bridge.readAuthorsNote()).toEqual({
+            prompt: 'Keep tension rising.',
+            interval: 2,
+            depth: 3,
+            position: 2,
+            role: 1,
+        });
+        expect(stMocks.state.chat_metadata.note_prompt).toBe('Keep tension rising.');
+        expect(floatingEls['#extension_floating_prompt']?.value).toBe('Keep tension rising.');
+        expect(floatingEls['#extension_floating_interval']?.value).toBe('2');
+        expect(floatingEls['#extension_floating_depth']?.value).toBe('3');
+        expect(floatingEls['#extension_floating_role']?.value).toBe('1');
+        expect(floatingEls['input[name="extension_floating_position"][value="2"]']?.checked).toBe(true);
+        expect(setFloatingPromptSpy).toHaveBeenCalledTimes(1);
+        expect(stMocks.fns.saveMetadataDebounced).toHaveBeenCalledTimes(1);
+
+        // Chat character overrides take precedence in getCharacterFields() when non-empty
+        expect(bridge.readChatCharacterOverrides()).toEqual({});
+        expect(bridge.getCharacterFields()).toMatchObject({
+            scenario: 'Old dock',
+            system_prompt: 'Base sys',
+        });
+
+        await bridge.writeChatCharacterOverrides({
+            scenario: 'Stormy lighthouse at midnight',
+            system_prompt: 'Chat-only system prompt',
+            mes_example: '<START>\n{{char}}: Keep your voice down.',
+        });
+        expect(bridge.readChatCharacterOverrides()).toEqual({
+            scenario: 'Stormy lighthouse at midnight',
+            system_prompt: 'Chat-only system prompt',
+            mes_example: '<START>\n{{char}}: Keep your voice down.',
+        });
+        expect(bridge.getCharacterFields()).toMatchObject({
+            scenario: 'Stormy lighthouse at midnight',
+            system_prompt: 'Chat-only system prompt',
+            mes_example: '<START>\n{{char}}: Keep your voice down.',
+        });
+
+        // Clearing overrides falls back to base character card fields
+        await bridge.writeChatCharacterOverrides({
+            scenario: '',
+            system_prompt: '',
+            mes_example: '',
+        });
+        expect(bridge.readChatCharacterOverrides()).toEqual({});
+        expect(bridge.getCharacterFields().scenario).toBe('Old dock');
+        expect(bridge.getCharacterFields().system_prompt).toBe('Base sys');
+
+        // Chat lorebook get/set updates chat_metadata, DOM button, and clears cache
+        await bridge.listEnabledLorebooks();
+        expect(bridge.getCachedLorebooks().size).toBe(1);
+        expect(bridge.getChatWorldName()).toBeNull();
+
+        await bridge.setChatWorldName('ArchiveBook');
+        expect(bridge.getChatWorldName()).toBe('ArchiveBook');
+        expect(stMocks.state.chat_metadata.world_info).toBe('ArchiveBook');
+        expect(bridge.getCachedLorebooks().size).toBe(0);
+        expect(chatLoreBtnToggle).toHaveBeenCalledWith('world_set', true);
+
+        await bridge.setChatWorldName(null);
+        expect(bridge.getChatWorldName()).toBeNull();
+        expect('world_info' in stMocks.state.chat_metadata).toBe(false);
+        expect(chatLoreBtnToggle).toHaveBeenCalledWith('world_set', false);
+    });
+
+    it('supports bindChatLorebook, bindPrimaryLorebook, getLorebookReferences, and active persona editing on STAuthorBridge', async () => {
+        const fetchMock = vi.fn(async () => ({
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            text: async () => 'OK',
+        }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        stMocks.state.world_info = {
+            globalSelect: ['HarborLore'],
+            charLore: [{ name: 'alice', extraBooks: ['ExtraBook'] }],
+        };
+        stMocks.state.world_names = ['HarborLore', 'ArchiveBook', 'ExtraBook'];
+        stMocks.state.worldBooks.set('ExtraBook', { entries: {} });
+
+        const bridge = new STHostBridge();
+        const author = bridge.author;
+
+        // 1. bindChatLorebook errors when missing & createIfMissing is false
+        await expect(
+            author.bindChatLorebook!({ bookName: 'BrandNewChatBook', createIfMissing: false }),
+        ).rejects.toThrow(/not found/i);
+
+        // 2. bindChatLorebook creates and binds when createIfMissing is true
+        const chatBind = await author.bindChatLorebook!({
+            bookName: 'BrandNewChatBook',
+            createIfMissing: true,
+        });
+        expect(chatBind).toEqual({
+            previousBookName: null,
+            bookName: 'BrandNewChatBook',
+            created: true,
+        });
+        expect(await author.getChatWorldName!()).toBe('BrandNewChatBook');
+        expect(stMocks.state.world_names).toContain('BrandNewChatBook');
+
+        // 3. getLorebookReferences accurately detects chat/primary/extra/global sharing
+        expect(await author.getLorebookReferences!('BrandNewChatBook')).toEqual({
+            isChatBook: true,
+            isPrimaryBook: false,
+            isExtraCardBook: false,
+            isGlobalBook: false,
+        });
+        expect(await author.getLorebookReferences!('HarborLore')).toEqual({
+            isChatBook: false,
+            isPrimaryBook: true,
+            isExtraCardBook: false,
+            isGlobalBook: true,
+        });
+        expect(await author.getLorebookReferences!('ExtraBook')).toEqual({
+            isChatBook: false,
+            isPrimaryBook: false,
+            isExtraCardBook: true,
+            isGlobalBook: false,
+        });
+
+        // 4. bindPrimaryLorebook creates & binds to active character card via 3-way sync
+        const primaryBind = await author.bindPrimaryLorebook!({
+            bookName: 'AliceNewPrimary',
+            createIfMissing: true,
+        });
+        expect(primaryBind).toEqual({
+            previousBookName: 'HarborLore',
+            bookName: 'AliceNewPrimary',
+            created: true,
+        });
+        expect(await author.getPrimaryWorldName()).toBe('AliceNewPrimary');
+        expect(stMocks.fns.setWorldInfoButtonClass).toHaveBeenCalledWith(0, true);
+
+        // 5. Active persona read & partial update without stAdmin
+        const activePersona = await author.getActivePersona!();
+        expect(activePersona).toEqual({
+            key: 'tester.png',
+            name: 'Tester',
+            title: 'Main',
+            description: 'Original persona',
+            active: true,
+        });
+
+        const updatedPersona = await author.updateActivePersona!({
+            description: 'Updated detective persona',
+            title: 'Lead Investigator',
+        });
+        expect(updatedPersona).toEqual({
+            key: 'tester.png',
+            name: 'Tester',
+            title: 'Lead Investigator',
+            description: 'Updated detective persona',
+            active: true,
+        });
+        expect(stMocks.state.power_user.persona_description).toBe('Updated detective persona');
+        expect(stMocks.fns.setPersonaDescription).toHaveBeenCalled();
+        expect(stMocks.fns.saveSettingsDebounced).toHaveBeenCalled();
+
+        // 6. Unbind chat lorebook cleanly
+        const unbindChat = await author.bindChatLorebook!({ bookName: null });
+        expect(unbindChat).toEqual({
+            previousBookName: 'BrandNewChatBook',
+            bookName: null,
+            created: false,
+        });
+        expect(await author.getChatWorldName!()).toBeNull();
+    });
+
+    it('resolves canonical /chat/*, /global/variables.json, /state/last_*, and legacy aliases in companion sync VFS reader', async () => {
+        stMocks.state.chat = [
+            { name: 'Tester', is_user: true, is_system: false, mes: 'Latest player line', swipe_id: 0 },
+            { name: 'Alice', is_user: false, is_system: false, mes: 'Latest narrator reply', swipe_id: 0 },
+        ];
+        stMocks.state.chat_metadata = {
+            character_name: 'Alice',
+            variables: { chapter: 3 },
+            note_prompt: 'Keep pacing brisk.',
+            system_prompt: 'Chat sys override',
+            scenario: 'Midnight harbor',
+            mes_example: '<START>\nAlice: Quiet.',
+        };
+        stMocks.state.extension_settings = {
+            variables: { global: { difficulty: 'hard' } },
+        };
+
+        const settings: Settings = createDefaultSettings({ runMode: 'companion' });
+        const bridge = new STHostBridge({ getSettings: () => settings });
+        const store = new ChatDataStore(bridge);
+        bridge.setStore(store);
+        const vfs = new VirtualFileSystem({ bridge, store });
+        const mockOrchestrator = {
+            store,
+            vfs,
+            barrierCoordinator: {
+                awaitTurnBarriers: vi.fn(async () => undefined),
+                abortFromMessage: vi.fn(),
+                abortTarget: vi.fn(),
+            },
+            decoratorCompiler: { compile: vi.fn(() => ({ triggers: [] })) },
+            rerunAfterTurn: vi.fn(async () => []),
+            trajectoryStore: {
+                listInterruptedCheckpoints: vi.fn(() => new Map()),
+                pruneFromMessage: vi.fn(() => 0),
+                pruneSwipe: vi.fn(() => 0),
+                saveToHost: vi.fn(),
+            },
+        } as unknown as PipelineOrchestrator;
+
+        const handle = setupCompanionHooks({
+            bridge,
+            orchestrator: mockOrchestrator,
+            getSettings: () => settings,
+        });
+        const target = { messageId: 1, swipeId: 0 };
+
+        expect(JSON.parse(handle.resolveVfsFileSync('/chat/variables.json', target))).toEqual({
+            chapter: 3,
+        });
+        expect(JSON.parse(handle.resolveVfsFileSync('/state/chat_variables.json', target))).toEqual({
+            chapter: 3,
+        });
+        expect(JSON.parse(handle.resolveVfsFileSync('/global/variables.json', target))).toEqual({
+            difficulty: 'hard',
+        });
+        expect(JSON.parse(handle.resolveVfsFileSync('/state/global_variables.json', target))).toEqual({
+            difficulty: 'hard',
+        });
+        expect(handle.resolveVfsFileSync('/chat/authors_note.md', target)).toBe('Keep pacing brisk.');
+        expect(handle.resolveVfsFileSync('/chat/character/system_prompt.md', target)).toBe(
+            'Chat sys override',
+        );
+        expect(handle.resolveVfsFileSync('/chat/character/scenario.md', target)).toBe(
+            'Midnight harbor',
+        );
+        expect(handle.resolveVfsFileSync('/chat/character/example_dialogue.md', target)).toBe(
+            '<START>\nAlice: Quiet.',
+        );
+        expect(handle.resolveVfsFileSync('/state/last_user.md', target)).toBe('Latest player line');
+        expect(handle.resolveVfsFileSync('/state/last_assistant.md', target)).toBe(
+            'Latest narrator reply',
+        );
+
+        handle.dispose();
     });
 });

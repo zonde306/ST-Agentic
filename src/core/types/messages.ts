@@ -35,6 +35,8 @@ export interface MediaAttachment {
     name?: string;
     caption?: string;
     inline?: boolean;
+    /** Optional vendor signature (e.g., Gemini thoughtSignature) preserved for multi-turn editing. */
+    thoughtSignature?: string;
     extra?: Record<string, unknown>;
 }
 
@@ -78,11 +80,59 @@ export interface ChatMessageSnapshot {
 export type CanonicalRole = 'system' | 'user' | 'assistant' | 'tool';
 
 export type CanonicalContentPart =
-    | { type: 'text'; text: string }
-    | { type: 'image_url'; imageUrl: string; detail?: 'auto' | 'low' | 'high' }
-    | { type: 'input_audio'; data: string; format: string; mimeType?: string; filename?: string }
-    | { type: 'video_url'; videoUrl: string; mimeType?: string; filename?: string }
-    | { type: 'file'; data: string; mimeType?: string; filename?: string };
+    | { type: 'text'; text: string; thoughtSignature?: string }
+    | {
+          type: 'image_url';
+          imageUrl: string;
+          detail?: 'auto' | 'low' | 'high';
+          thoughtSignature?: string;
+      }
+    | {
+          type: 'input_audio';
+          data: string;
+          format: string;
+          mimeType?: string;
+          filename?: string;
+          thoughtSignature?: string;
+      }
+    | {
+          type: 'video_url';
+          videoUrl: string;
+          mimeType?: string;
+          filename?: string;
+          thoughtSignature?: string;
+      }
+    | {
+          type: 'file';
+          data: string;
+          mimeType?: string;
+          filename?: string;
+          thoughtSignature?: string;
+      }
+    | {
+          type: 'image';
+          data: string;
+          url?: string;
+          mimeType?: string;
+          filename?: string;
+          thoughtSignature?: string;
+      }
+    | {
+          type: 'audio';
+          data: string;
+          url?: string;
+          mimeType?: string;
+          filename?: string;
+          thoughtSignature?: string;
+      }
+    | {
+          type: 'video';
+          data: string;
+          url?: string;
+          mimeType?: string;
+          filename?: string;
+          thoughtSignature?: string;
+      };
 
 export interface CanonicalToolCall {
     id: string;
@@ -134,7 +184,22 @@ export interface RawLoreEntry {
     group?: string;
     groupOverride?: boolean;
     groupWeight?: number;
+    useGroupScoring?: boolean | null;
     scanDepth?: number | null;
+    excludeRecursion?: boolean;
+    preventRecursion?: boolean;
+    delayUntilRecursion?: boolean | number;
+    sticky?: number | null;
+    cooldown?: number | null;
+    delay?: number | null;
+    matchPersonaDescription?: boolean;
+    matchCharacterDescription?: boolean;
+    matchCharacterPersonality?: boolean;
+    matchCharacterDepthPrompt?: boolean;
+    matchScenario?: boolean;
+    matchCreatorNotes?: boolean;
+    ignoreBudget?: boolean;
+    triggers?: string[];
     outletName?: string;
     decorators?: string[];
     extensions?: Record<string, unknown>;

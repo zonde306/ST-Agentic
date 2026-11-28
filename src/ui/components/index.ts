@@ -10,3 +10,4 @@ export * from './CodeEditor';
 export * from './markdown-parser';
 export * from './MarkdownContent';
 export * from './DiffViewer';
+export * from './MediaAttachments';

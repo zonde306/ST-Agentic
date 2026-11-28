@@ -51,28 +51,28 @@ const WI_CATEGORY_META: Record<
     }
 > = {
     system_rule: {
-        label: '① 全局指令与文风 (system_rule)',
-        shortLabel: '① 系统指令',
+        label: '① 固定规则与文风',
+        shortLabel: '① 固定规则',
         tone: 'primary',
-        desc: '编译入 Layer 0 静态前缀，确保首轮生效且不破缓存',
+        desc: '固定放在提示词开头，每轮稳定生效，不影响缓存',
     },
     core_manifest: {
-        label: '② 核心主干设定 (core_manifest)',
-        shortLabel: '② 核心清单',
+        label: '② 核心常驻设定',
+        shortLabel: '② 核心设定',
         tone: 'success',
-        desc: '在 Core Manifest 置顶暴露路径与字数，按需 read_file',
+        desc: '在目录清单置顶列出标题与字数，AI 需要时直接翻阅',
     },
     on_demand_archive: {
-        label: '③ 按需检索档案 (on_demand_archive)',
-        shortLabel: '③ 按需档案',
+        label: '③ 按需查阅资料',
+        shortLabel: '③ 按需资料',
         tone: 'neutral',
-        desc: '由去重尾部雷达提示，模型按需搜索与拉取',
+        desc: '聊到相关关键词时提醒 AI 翻阅，平时不占字数',
     },
     dynamic_or_trigger: {
-        label: '④ 脚本/变量/动态层 (dynamic_or_trigger)',
-        shortLabel: '④ 动态触发',
+        label: '④ 脚本 / 变量 / 自动任务',
+        shortLabel: '④ 脚本触发',
         tone: 'warning',
-        desc: '从静态前缀剥离，归入触发管线或 Layer 2 尾部',
+        desc: '不放进固定设定，由自动任务或动态提醒单独处理',
     },
 };
 
@@ -165,7 +165,7 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
             setIsHollowCard(res.isHollowCard);
         } catch (error) {
             store.pushToast(
-                `加载世界书分流预览失败：${error instanceof Error ? error.message : String(error)}`,
+                `加载世界书分类失败：${error instanceof Error ? error.message : String(error)}`,
                 'error',
             );
         } finally {
@@ -208,8 +208,8 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
         });
         store.pushToast(
             choice === 'auto'
-                ? `已恢复条目「${item.entry.comment || item.slug}」为自动分流`
-                : `已锁定条目「${item.entry.comment || item.slug}」归属为 ${WI_CATEGORY_META[choice].shortLabel}`,
+                ? `已恢复条目「${item.entry.comment || item.slug}」为自动分类`
+                : `已将条目「${item.entry.comment || item.slug}」设为 ${WI_CATEGORY_META[choice].shortLabel}`,
             'success',
         );
     };
@@ -380,21 +380,20 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
             <div class="ag-stack-v">
                 {isHollowCard ? (
                     <div class="ag-banner ag-banner-warning">
-                        <strong>检测到空壳角色卡（Hollow Card）：</strong>
-                        当前原生角色卡设定字段缺失或不足 80 字。系统已自动激活{' '}
-                        <strong>Layer 0 Core Manifest 空壳补偿引导</strong>，将第 ② 类核心常驻世界书条目置顶暴露给主 Agent，防止模型误判为无设定。
+                        <strong>检测到空壳角色卡：</strong>
+                        当前角色卡自身设定不足 80 字。系统已自动开启{' '}
+                        <strong>核心设定置顶补全</strong>，把第 ② 类核心常驻世界书条目优先列给 AI，避免 AI 误以为没有背景设定。
                     </div>
                 ) : (
                     <div class="ag-banner ag-banner-primary">
-                        当前角色卡包含完整的原生角色设定；世界书条目仍按四类语义分流与{' '}
-                        <span class="ag-mono">xxHash</span> 尾部雷达去重策略挂载至{' '}
-                        <span class="ag-mono">/lorebooks/*</span>。
+                        当前角色卡设定完整；世界书条目已按用途自动分为四类并挂载到{' '}
+                        <span class="ag-mono">/lorebooks/*</span>，由关键词提醒或 AI 按需查阅。
                     </div>
                 )}
 
                 <Card
-                    title="中文卡 WI 四类自动分流与手动纠偏"
-                    subtitle={`已扫描 ${entries.length} 条启用世界书 · 已手动覆写 ${overrideCount} 条`}
+                    title="世界书自动分类与手动调整"
+                    subtitle={`已扫描 ${entries.length} 条启用条目 · 已手动指定 ${overrideCount} 条`}
                     actions={
                         <div class="ag-row-wrap">
                             {overrideCount > 0 ? (
@@ -406,10 +405,10 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                                             ...preset,
                                             wiRouterOverrides: {},
                                         }));
-                                        store.pushToast('已清除全部手动路由纠偏，恢复自动识别', 'warning');
+                                        store.pushToast('已清除全部手动调整，恢复自动分类', 'warning');
                                     }}
                                 >
-                                    重置全部纠偏 ({overrideCount})
+                                    恢复全部自动分类 ({overrideCount})
                                 </Button>
                             ) : null}
                             <Button
@@ -466,7 +465,7 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                                     type="search"
                                     ariaLabel="搜索世界书条目"
                                     value={searchQuery}
-                                    placeholder="按条目标题、世界书名、VFS 路径或关键词过滤..."
+                                    placeholder="按条目标题、世界书名、路径或关键词搜索..."
                                     onInput={setSearchQuery}
                                 />
                             </div>
@@ -525,7 +524,7 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                                                         <Badge tone="neutral">{item.charCount} 字</Badge>
                                                         <Badge tone={meta.tone}>{meta.label}</Badge>
                                                         {isManual ? (
-                                                            <Badge tone="warning">手动纠偏</Badge>
+                                                            <Badge tone="warning">手动指定</Badge>
                                                         ) : null}
                                                     </div>
 
@@ -561,14 +560,14 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
 
                                                 <div style={{ width: isMobile ? '100%' : '230px', flexShrink: 0 }}>
                                                     <SelectInput<OverrideChoice>
-                                                        ariaLabel={`覆写 ${item.entry.comment || item.slug} 分类`}
+                                                        ariaLabel={`调整 ${item.entry.comment || item.slug} 分类`}
                                                         value={overrideVal}
                                                         options={[
-                                                            { value: 'auto', label: '自动启发式识别' },
-                                                            { value: 'system_rule', label: '锁定 ① 全局指令 (Layer 0)' },
-                                                            { value: 'core_manifest', label: '锁定 ② 核心主干设定' },
-                                                            { value: 'on_demand_archive', label: '锁定 ③ 按需检索档案' },
-                                                            { value: 'dynamic_or_trigger', label: '锁定 ④ 动态/触发剥离' },
+                                                            { value: 'auto', label: '自动判断（默认）' },
+                                                            { value: 'system_rule', label: '固定为 ① 固定规则与文风' },
+                                                            { value: 'core_manifest', label: '固定为 ② 核心常驻设定' },
+                                                            { value: 'on_demand_archive', label: '固定为 ③ 按需查阅资料' },
+                                                            { value: 'dynamic_or_trigger', label: '固定为 ④ 脚本 / 自动任务' },
                                                         ]}
                                                         onChange={(choice) =>
                                                             handleOverrideChange(item, choice)
@@ -676,7 +675,7 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                 <div class="ag-stack-v">
                     <Card
                         title={<span class="ag-mono">/preset/{selectedFile}</span>}
-                        subtitle="随预设导出并只读挂载到 VFS /preset/*，不占用 Layer 0 静态前缀"
+                        subtitle="随当前预设导出，供 AI 只读查阅 (/preset/*)，不占用固定开头字数"
                         actions={
                             <div class="ag-row-wrap" style={{ gap: '6px' }}>
                                 <Button
@@ -748,16 +747,16 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                 }}
             >
                 <SegmentedControl<WIRouterSubTab>
-                    ariaLabel="世界书路由子视图"
+                    ariaLabel="世界书分类子视图"
                     value={subTab}
                     options={[
-                        { value: 'router', label: 'WI 四类分流预览与纠偏' },
-                        { value: 'preset_files', label: `预设文件管理 (/preset/* · ${fileNames.length})` },
+                        { value: 'router', label: '世界书条目分类与调整' },
+                        { value: 'preset_files', label: `预设随附文件 (/preset/* · ${fileNames.length})` },
                     ]}
                     onChange={setSubTab}
                 />
                 <Badge tone={isHollowCard ? 'warning' : 'success'}>
-                    {isHollowCard ? '空壳角色卡补偿：已激活' : '标准角色卡'}
+                    {isHollowCard ? '空壳角色卡补全：已开启' : '标准角色卡'}
                 </Badge>
             </div>
 

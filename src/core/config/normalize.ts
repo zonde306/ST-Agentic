@@ -569,7 +569,7 @@ export function normalizeTriggerRule(input: unknown, fallbackId = 'trigger_1'): 
     return rule;
 }
 
-const VALID_REGEX_STAGES = new Set<RegexStage>(['display', 'ingest', 'lore_read']);
+const VALID_REGEX_STAGES = new Set<RegexStage>(['display', 'ingest', 'lore_read', 'compact']);
 
 /** Normalize a `RegexRule`. */
 export function normalizeRegexRule(
@@ -578,9 +578,28 @@ export function normalizeRegexRule(
     fallbackName = 'Regex Rule',
 ): RegexRule {
     const raw = isPlainRecord(input) ? input : {};
+    let stages: RegexStage[] | undefined;
+    if (Array.isArray(raw.stages)) {
+        const seen = new Set<RegexStage>();
+        const validStages: RegexStage[] = [];
+        for (const item of raw.stages) {
+            if (typeof item !== 'string') {
+                continue;
+            }
+            const trimmed = item.trim() as RegexStage;
+            if (VALID_REGEX_STAGES.has(trimmed) && !seen.has(trimmed)) {
+                seen.add(trimmed);
+                validStages.push(trimmed);
+            }
+        }
+        if (validStages.length > 0) {
+            stages = validStages;
+        }
+    }
+
     const stage: RegexStage = VALID_REGEX_STAGES.has(raw.stage as RegexStage)
         ? (raw.stage as RegexStage)
-        : 'display';
+        : (stages?.[0] ?? 'display');
 
     return {
         id: sanitizeName(raw.id, fallbackId),
@@ -588,6 +607,7 @@ export function normalizeRegexRule(
         pattern: typeof raw.pattern === 'string' ? raw.pattern : String(raw.pattern ?? ''),
         replace: typeof raw.replace === 'string' ? raw.replace : String(raw.replace ?? ''),
         stage,
+        ...(stages ? { stages } : {}),
         applyToUser: Boolean(raw.applyToUser),
         applyToAssistant: Boolean(raw.applyToAssistant),
         enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),

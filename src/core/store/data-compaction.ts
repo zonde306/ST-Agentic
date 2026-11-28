@@ -1,7 +1,9 @@
 import type { HostBridge } from '@/core/bridge';
+import { applyRegexRules, type RegexPipeline } from '@/core/regex';
 import {
     type CompactionReport,
     type NamespaceDataMap,
+    type RegexRule,
     type StoredDataEntry,
     parseBranchKey,
     toBranchKey,
@@ -25,11 +27,252 @@ export interface CompactColdLayersOptions {
     includeLegacy?: boolean;
     /** Prune cold `/scratch/**` temporary drafts no longer touched in the hot window (default true). */
     pruneColdScratch?: boolean;
+    /** Sanitize legacy `/history/chunk-*.md` archives to remove tool payloads, transient hints & line numbers (default true). */
+    sanitizeHistoryChunks?: boolean;
+    /** Optional `'compact'` stage regex pipeline/rules applied when sanitizing archived history chunks. */
+    regex?: RegexPipeline | readonly RegexRule[];
 }
 
 export const DEFAULT_KEEP_DEPTH = 32;
 
+const HISTORY_METADATA_KEY = 'agentic_history';
+const HISTORY_CHUNK_FILE_RE = /^chunk-\d+\.md$/i;
+const CHUNK_TITLE_RE = /^#\s+Archived History Chunk\s+(\d+)\s*$/i;
+const FORMATTED_HEADER_RE = /^\[File:\s+[^\]]+\]$/;
+const FORMATTED_FOOTER_RE = /^\[\.\.\.\s+\d+\s+more line\(s\) omitted\.[^\]]*\]$/;
+const SEQUENTIAL_NUM_PREFIX_RE = /^(\d+)\|(?: (.*)|$)$/;
+const TRANSIENT_XML_TAG_RE =
+    /<(lore-hint|side-hint|side-brief|turn-brief|dynamic-reminders|workspace-notice|workspace-instructions-notice|workspace-doc-updates|workspace-shared-updates)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi;
+const LEGACY_TOOL_CALL_LINE_RE = /^- ToolCall `[^`]+` \([^)]*\): `.*`$/;
+
 const textEncoder = new TextEncoder();
+
+function stripSequentialNumberedLines(text: string): string {
+    if (!text) {
+        return text;
+    }
+    let current = text;
+    for (let pass = 0; pass < 5; pass += 1) {
+        const hasTrailingNewline = current.endsWith('\n');
+        const rawLines = current.split('\n');
+        const lines = hasTrailingNewline ? rawLines.slice(0, -1) : rawLines;
+        if (lines.length === 0) {
+            break;
+        }
+        const firstLine = lines[0].replace(/\r$/, '');
+        const hasHeader = FORMATTED_HEADER_RE.test(firstLine);
+        const startIdx = hasHeader ? 1 : 0;
+        let endIdx = lines.length;
+        if (hasHeader && endIdx > startIdx && FORMATTED_FOOTER_RE.test(lines[endIdx - 1].replace(/\r$/, ''))) {
+            endIdx -= 1;
+        }
+        const body = lines.slice(startIdx, endIdx);
+        if (body.length === 0 || (!hasHeader && body.length < 2)) {
+            break;
+        }
+        const unwrapped: string[] = [];
+        let expected: number | null = null;
+        let allMatched = true;
+        for (const rawLine of body) {
+            const match = SEQUENTIAL_NUM_PREFIX_RE.exec(rawLine.replace(/\r$/, ''));
+            if (!match) {
+                allMatched = false;
+                break;
+            }
+            const num = Number.parseInt(match[1], 10);
+            if (!Number.isFinite(num) || num < 1) {
+                allMatched = false;
+                break;
+            }
+            if (expected === null) {
+                expected = num;
+            } else if (num !== expected) {
+                allMatched = false;
+                break;
+            }
+            expected += 1;
+            unwrapped.push(match[2] ?? '');
+        }
+        if (!allMatched) {
+            break;
+        }
+        const joined = unwrapped.join('\n');
+        current = hasTrailingNewline ? `${joined}\n` : joined;
+    }
+    return current;
+}
+
+function applyCompactRegex(
+    text: string,
+    sender: 'user' | 'assistant' | undefined,
+    regex?: RegexPipeline | readonly RegexRule[],
+): string {
+    if (!regex || !text) {
+        return text;
+    }
+    if (Array.isArray(regex)) {
+        return regex.length > 0
+            ? applyRegexRules(text, regex, { stage: 'compact', sender })
+            : text;
+    }
+    if (typeof (regex as RegexPipeline).run === 'function') {
+        return (regex as RegexPipeline).run(text, { stage: 'compact', sender });
+    }
+    return text;
+}
+
+function stripTransientTags(text: string): string {
+    return text
+        .replace(TRANSIENT_XML_TAG_RE, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+/**
+ * Sanitize an archived `/history/chunk-NNN.md` document so it contains only clean
+ * user & assistant messages with zero tool calls/results, zero transient Layer 2
+ * XML hints, zero accidental line-number prefixes, and optional `'compact'` regex applied.
+ */
+export function sanitizeHistoryChunkMarkdown(
+    markdown: string,
+    options: { regex?: RegexPipeline | readonly RegexRule[] } = {},
+): string {
+    if (!markdown) {
+        return markdown;
+    }
+
+    const unnumbered = stripSequentialNumberedLines(markdown).replace(/\r\n/g, '\n');
+    const rawLines = unnumbered.split('\n');
+    const firstNonEmptyIdx = rawLines.findIndex((l) => l.trim().length > 0);
+    if (firstNonEmptyIdx < 0) {
+        return '';
+    }
+
+    const titleMatch = CHUNK_TITLE_RE.exec(rawLines[firstNonEmptyIdx].trim());
+    if (!titleMatch) {
+        const cleanedPlain = applyCompactRegex(
+            stripTransientTags(unnumbered),
+            undefined,
+            options.regex,
+        );
+        return stripSequentialNumberedLines(cleanedPlain).trim();
+    }
+
+    const chunkDigits = titleMatch[1];
+    type SectionKind = 'user' | 'assistant' | 'tool' | 'system';
+    interface ParsedSection {
+        kind: SectionKind;
+        heading: string;
+        lines: string[];
+    }
+    const parsedTurns: ParsedSection[][] = [];
+    let currentTurn: ParsedSection[] | null = null;
+    let currentSection: ParsedSection | null = null;
+
+    const flushSection = () => {
+        if (currentSection && currentTurn) {
+            currentTurn.push(currentSection);
+        }
+        currentSection = null;
+    };
+    const flushTurn = () => {
+        flushSection();
+        if (currentTurn) {
+            parsedTurns.push(currentTurn);
+        }
+        currentTurn = null;
+    };
+
+    for (let i = firstNonEmptyIdx + 1; i < rawLines.length; i += 1) {
+        const line = rawLines[i];
+        if (/^##\s+Turn\s+\d+\s*$/i.test(line.trim())) {
+            flushTurn();
+            currentTurn = [];
+            continue;
+        }
+        if (/^###\s+User(?:\s*\(.*\))?\s*$/.test(line.trim())) {
+            if (!currentTurn) {
+                currentTurn = [];
+            }
+            flushSection();
+            currentSection = { kind: 'user', heading: line.trim(), lines: [] };
+            continue;
+        }
+        if (/^###\s+Assistant(?:\s*\(.*\))?\s*$/.test(line.trim())) {
+            if (!currentTurn) {
+                currentTurn = [];
+            }
+            flushSection();
+            currentSection = { kind: 'assistant', heading: line.trim(), lines: [] };
+            continue;
+        }
+        if (/^###\s+Tool Result\b/.test(line.trim())) {
+            if (!currentTurn) {
+                currentTurn = [];
+            }
+            flushSection();
+            currentSection = { kind: 'tool', heading: line.trim(), lines: [] };
+            continue;
+        }
+        if (/^###\s+System\b/.test(line.trim())) {
+            if (!currentTurn) {
+                currentTurn = [];
+            }
+            flushSection();
+            currentSection = { kind: 'system', heading: line.trim(), lines: [] };
+            continue;
+        }
+        if (currentSection) {
+            currentSection.lines.push(line);
+        }
+    }
+    flushTurn();
+
+    const cleanedTurns: Array<Array<{ heading: string; content: string }>> = [];
+    for (const turnSections of parsedTurns) {
+        const keptMessages: Array<{ heading: string; content: string }> = [];
+        for (const sec of turnSections) {
+            if (sec.kind === 'tool' || sec.kind === 'system') {
+                continue;
+            }
+            const filteredLines = sec.kind === 'assistant'
+                ? sec.lines.filter((l) => !LEGACY_TOOL_CALL_LINE_RE.test(l.trim()))
+                : sec.lines;
+            let body = stripSequentialNumberedLines(filteredLines.join('\n'));
+            if (sec.kind === 'user') {
+                body = stripTransientTags(body);
+            }
+            body = applyCompactRegex(body, sec.kind, options.regex);
+            body = stripSequentialNumberedLines(body).trim();
+            if (body) {
+                keptMessages.push({ heading: sec.heading, content: body });
+            }
+        }
+        if (keptMessages.length > 0) {
+            cleanedTurns.push(keptMessages);
+        }
+    }
+
+    const totalMessages = cleanedTurns.reduce((acc, t) => acc + t.length, 0);
+    const outLines: string[] = [
+        `# Archived History Chunk ${chunkDigits}`,
+        '',
+        `- Turns: ${cleanedTurns.length}`,
+        `- Messages: ${totalMessages}`,
+        '',
+    ];
+
+    cleanedTurns.forEach((msgs, idx) => {
+        outLines.push(`## Turn ${idx + 1}`);
+        for (const msg of msgs) {
+            outLines.push(msg.heading);
+            outLines.push(msg.content);
+            outLines.push('');
+        }
+    });
+
+    return outLines.join('\n').trimEnd() + '\n';
+}
 
 function isScratchFileKey(key: string): boolean {
     return key.replace(/^\/+/, '').toLowerCase().startsWith('scratch/');
@@ -170,13 +413,43 @@ export class DataCompactor {
         const keepDepth = Math.max(0, options.keepDepth ?? DEFAULT_KEEP_DEPTH);
         const includeLegacy = options.includeLegacy !== false;
         const pruneColdScratch = options.pruneColdScratch !== false;
+        const sanitizeHistoryChunks = options.sanitizeHistoryChunks !== false;
 
         const chat = this.bridge.getChat();
         const metadata = this.bridge.getMetadata();
         const current = readPersistedAgenticData(metadata, false);
         const previousWatermark = current?.watermark ?? 0;
         const coldEnd = Math.max(0, chat.length - keepDepth);
-        const estimatedBytesBefore = measureUtf8Bytes(current);
+
+        const rawHistory = metadata[HISTORY_METADATA_KEY];
+        const historyRecord =
+            sanitizeHistoryChunks
+            && rawHistory
+            && typeof rawHistory === 'object'
+            && !Array.isArray(rawHistory)
+                ? (rawHistory as Record<string, unknown>)
+                : null;
+        const dirtyHistoryUpdates: Record<string, string> = {};
+        if (historyRecord) {
+            for (const [key, val] of Object.entries(historyRecord)) {
+                if (typeof val !== 'string' || !HISTORY_CHUNK_FILE_RE.test(key)) {
+                    continue;
+                }
+                const sanitized = sanitizeHistoryChunkMarkdown(val, { regex: options.regex });
+                if (sanitized !== val) {
+                    dirtyHistoryUpdates[key] = sanitized;
+                }
+            }
+        }
+        const hasDirtyHistoryChunks = Object.keys(dirtyHistoryUpdates).length > 0;
+        const historyBytesBefore = hasDirtyHistoryChunks && historyRecord
+            ? measureUtf8Bytes(historyRecord)
+            : 0;
+        const historyBytesAfter = hasDirtyHistoryChunks && historyRecord
+            ? measureUtf8Bytes({ ...historyRecord, ...dirtyHistoryUpdates })
+            : 0;
+
+        const estimatedBytesBefore = measureUtf8Bytes(current) + historyBytesBefore;
 
         const hotScratchKeys = new Set<string>();
         if (pruneColdScratch && coldEnd > 0 && current) {
@@ -214,7 +487,10 @@ export class DataCompactor {
                 )
                 : false;
 
-        if (coldEnd <= previousWatermark && !hasLingeringColdLayer && !hasColdScratchInBase) {
+        const needsLayerCompaction =
+            coldEnd > previousWatermark || hasLingeringColdLayer || hasColdScratchInBase;
+
+        if (!needsLayerCompaction && !hasDirtyHistoryChunks) {
             return {
                 dryRun,
                 compactedMessages: 0,
@@ -223,6 +499,28 @@ export class DataCompactor {
                 estimatedBytesBefore,
                 estimatedBytesAfter: estimatedBytesBefore,
                 freedBytes: 0,
+                previousWatermark,
+                newWatermark: previousWatermark,
+                prunedScratchFiles: 0,
+            };
+        }
+
+        if (!needsLayerCompaction && hasDirtyHistoryChunks && historyRecord) {
+            if (!dryRun) {
+                for (const [key, val] of Object.entries(dirtyHistoryUpdates)) {
+                    historyRecord[key] = val;
+                }
+                this.bridge.saveChatDebounced();
+            }
+            const estimatedBytesAfter = measureUtf8Bytes(current) + historyBytesAfter;
+            return {
+                dryRun,
+                compactedMessages: 0,
+                removedLayers: 0,
+                flattenedEntries: 0,
+                estimatedBytesBefore,
+                estimatedBytesAfter,
+                freedBytes: Math.max(0, estimatedBytesBefore - estimatedBytesAfter),
                 previousWatermark,
                 newWatermark: previousWatermark,
                 prunedScratchFiles: 0,
@@ -329,7 +627,7 @@ export class DataCompactor {
             layers: workingLayers,
         };
 
-        const estimatedBytesAfter = measureUtf8Bytes(nextPersisted);
+        const estimatedBytesAfter = measureUtf8Bytes(nextPersisted) + historyBytesAfter;
         const freedBytes = Math.max(0, estimatedBytesBefore - estimatedBytesAfter);
         const compactedMessages = Math.max(0, coldEnd - previousWatermark);
         const prunedScratchFiles = prunedScratchKeys.size;
@@ -343,6 +641,12 @@ export class DataCompactor {
             target.watermark = nextPersisted.watermark;
             target.base = nextPersisted.base;
             target.layers = nextPersisted.layers;
+
+            if (hasDirtyHistoryChunks && historyRecord) {
+                for (const [key, val] of Object.entries(dirtyHistoryUpdates)) {
+                    historyRecord[key] = val;
+                }
+            }
 
             invalidateHeadIndex();
             this.bridge.saveChatDebounced();

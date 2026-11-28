@@ -7,12 +7,16 @@ import {
     this_chid,
     updateMessageBlock,
 } from '@st/script.js';
+import * as stScriptModule from '@st/script.js';
 import { eventSource, event_types } from '@st/scripts/events.js';
+import * as stExtensionsModule from '@st/scripts/extensions.js';
 import {
     SCRIPT_TYPES,
     getScriptsByType,
     saveScriptsByType,
 } from '@st/scripts/extensions/regex/engine.js';
+import * as stPersonasModule from '@st/scripts/personas.js';
+import * as stPowerUserModule from '@st/scripts/power-user.js';
 import {
     createWorldInfoEntry,
     deleteWorldInfoEntry as stDeleteWorldInfoEntry,
@@ -20,17 +24,23 @@ import {
     reloadEditor,
     saveWorldInfo,
 } from '@st/scripts/world-info.js';
+import * as stWorldInfoModule from '@st/scripts/world-info.js';
 
 import type { HostAuthorBridge } from '@/core/bridge';
 import { resolveActivePreset } from '@/core/config';
 import { ChatDataStore, DATA_NAMESPACES } from '@/core/store';
 import type {
     AuthorUndoMeta,
+    BindLorebookInput,
+    BindLorebookResult,
     EmbedAgenticOptions,
     EmbedAgenticResult,
     HostCharacterFull,
     HostCharacterPatch,
+    HostPersonaEntry,
+    HostPersonaPatch,
     HostRegexScript,
+    LorebookReferences,
     RawLoreEntry,
     Settings,
     UpsertWorldInfoEntryOptions,
@@ -43,6 +53,7 @@ import { embedFilesToCard, embedPresetToCard } from './embed-card';
 export interface STAuthorBridgeOptions {
     getSettings?: () => Settings | undefined;
     getStore?: () => ChatDataStore | undefined;
+    onLorebookChanged?: () => void;
 }
 
 interface RawStWorldInfoEntry {
@@ -71,6 +82,22 @@ interface RawStWorldInfoEntry {
     group?: string;
     groupOverride?: boolean;
     groupWeight?: number;
+    useGroupScoring?: boolean | null;
+    excludeRecursion?: boolean;
+    preventRecursion?: boolean;
+    delayUntilRecursion?: boolean | number;
+    sticky?: number | null;
+    cooldown?: number | null;
+    delay?: number | null;
+    matchPersonaDescription?: boolean;
+    matchCharacterDescription?: boolean;
+    matchCharacterPersonality?: boolean;
+    matchCharacterDepthPrompt?: boolean;
+    matchScenario?: boolean;
+    matchCreatorNotes?: boolean;
+    ignoreBudget?: boolean;
+    triggers?: string[] | string;
+    outletName?: string;
     extensions?: Record<string, unknown>;
     [key: string]: unknown;
 }
@@ -520,6 +547,49 @@ export async function patchStCharacterById(
     return buildCharacterFullSnapshot(chid, character);
 }
 
+function pickNullableNumber(primary: unknown, fallback?: unknown): number | null | undefined {
+    const val = primary !== undefined ? primary : fallback;
+    if (val === null) {
+        return null;
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+        return val;
+    }
+    return undefined;
+}
+
+function pickNullableBoolean(primary: unknown, fallback?: unknown): boolean | null | undefined {
+    const val = primary !== undefined ? primary : fallback;
+    if (val === null || typeof val === 'boolean') {
+        return val;
+    }
+    return undefined;
+}
+
+function pickOptionalBoolean(primary: unknown, fallback?: unknown): boolean | undefined {
+    const val = primary !== undefined ? primary : fallback;
+    return typeof val === 'boolean' ? val : undefined;
+}
+
+function pickOptionalNumber(primary: unknown, fallback?: unknown): number | undefined {
+    const val = primary !== undefined ? primary : fallback;
+    return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
+function pickDelayUntilRecursion(
+    primary: unknown,
+    fallback?: unknown,
+): boolean | number | undefined {
+    const val = primary !== undefined ? primary : fallback;
+    if (typeof val === 'boolean') {
+        return val;
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+        return val;
+    }
+    return undefined;
+}
+
 /**
  * Convert a raw SillyTavern World Info entry into `RawLoreEntry` WITHOUT mutating `@@` or `<% %>`.
  */
@@ -529,6 +599,71 @@ export function convertRawStLoreEntry(
     fallbackIndex: number,
 ): RawLoreEntry {
     const raw = (isPlainRecord(rawInput) ? rawInput : {}) as RawStWorldInfoEntry;
+    const ext = isPlainRecord(raw.extensions) ? raw.extensions : undefined;
+
+    const rawOutlet =
+        typeof raw.outletName === 'string'
+            ? raw.outletName
+            : typeof ext?.outlet_name === 'string'
+              ? ext.outlet_name
+              : '';
+    const trimmedOutlet = rawOutlet.trim();
+
+    const caseSensitive = pickNullableBoolean(raw.caseSensitive, ext?.case_sensitive);
+    const matchWholeWordsRaw =
+        raw.matchWholeWords !== undefined ? raw.matchWholeWords : ext?.match_whole_words;
+    const matchWholeWords =
+        matchWholeWordsRaw === null
+        || typeof matchWholeWordsRaw === 'boolean'
+        || (typeof matchWholeWordsRaw === 'number' && Number.isFinite(matchWholeWordsRaw))
+            ? matchWholeWordsRaw
+            : undefined;
+    const probability = pickOptionalNumber(raw.probability, ext?.probability);
+    const useProbability = pickOptionalBoolean(raw.useProbability, ext?.useProbability);
+    const group =
+        typeof raw.group === 'string'
+            ? raw.group
+            : typeof ext?.group === 'string'
+              ? ext.group
+              : undefined;
+    const groupOverride = pickOptionalBoolean(raw.groupOverride, ext?.group_override);
+    const groupWeight = pickOptionalNumber(raw.groupWeight, ext?.group_weight);
+    const useGroupScoring = pickNullableBoolean(raw.useGroupScoring, ext?.use_group_scoring);
+    const scanDepth = pickNullableNumber(raw.scanDepth, ext?.scan_depth);
+    const excludeRecursion = pickOptionalBoolean(raw.excludeRecursion, ext?.exclude_recursion);
+    const preventRecursion = pickOptionalBoolean(raw.preventRecursion, ext?.prevent_recursion);
+    const delayUntilRecursion = pickDelayUntilRecursion(
+        raw.delayUntilRecursion,
+        ext?.delay_until_recursion,
+    );
+    const sticky = pickNullableNumber(raw.sticky, ext?.sticky);
+    const cooldown = pickNullableNumber(raw.cooldown, ext?.cooldown);
+    const delay = pickNullableNumber(raw.delay, ext?.delay);
+    const matchPersonaDescription = pickOptionalBoolean(
+        raw.matchPersonaDescription,
+        ext?.match_persona_description,
+    );
+    const matchCharacterDescription = pickOptionalBoolean(
+        raw.matchCharacterDescription,
+        ext?.match_character_description,
+    );
+    const matchCharacterPersonality = pickOptionalBoolean(
+        raw.matchCharacterPersonality,
+        ext?.match_character_personality,
+    );
+    const matchCharacterDepthPrompt = pickOptionalBoolean(
+        raw.matchCharacterDepthPrompt,
+        ext?.match_character_depth_prompt,
+    );
+    const matchScenario = pickOptionalBoolean(raw.matchScenario, ext?.match_scenario);
+    const matchCreatorNotes = pickOptionalBoolean(raw.matchCreatorNotes, ext?.match_creator_notes);
+    const ignoreBudget = pickOptionalBoolean(raw.ignoreBudget, ext?.ignore_budget);
+    const rawTriggers = raw.triggers !== undefined ? raw.triggers : ext?.triggers;
+    const triggers =
+        Array.isArray(rawTriggers) || typeof rawTriggers === 'string'
+            ? normalizeStringArray(rawTriggers)
+            : undefined;
+
     return {
         world: bookName,
         uid: parseNumericUid(raw.uid, fallbackIndex),
@@ -544,16 +679,266 @@ export function convertRawStLoreEntry(
         depth: typeof raw.depth === 'number' ? raw.depth : 4,
         order: typeof raw.order === 'number' ? raw.order : 100,
         role: typeof raw.role === 'number' ? raw.role : 0,
-        ...(raw.caseSensitive !== undefined ? { caseSensitive: raw.caseSensitive } : {}),
-        ...(raw.matchWholeWords !== undefined ? { matchWholeWords: raw.matchWholeWords } : {}),
-        ...(typeof raw.probability === 'number' ? { probability: raw.probability } : {}),
-        ...(typeof raw.useProbability === 'boolean' ? { useProbability: raw.useProbability } : {}),
-        ...(typeof raw.group === 'string' ? { group: raw.group } : {}),
-        ...(typeof raw.groupOverride === 'boolean' ? { groupOverride: raw.groupOverride } : {}),
-        ...(typeof raw.groupWeight === 'number' ? { groupWeight: raw.groupWeight } : {}),
-        ...(raw.scanDepth !== undefined ? { scanDepth: raw.scanDepth } : {}),
-        ...(isPlainRecord(raw.extensions) ? { extensions: cloneValue(raw.extensions) } : {}),
+        ...(trimmedOutlet ? { outletName: trimmedOutlet } : {}),
+        ...(caseSensitive !== undefined ? { caseSensitive } : {}),
+        ...(matchWholeWords !== undefined ? { matchWholeWords } : {}),
+        ...(probability !== undefined ? { probability } : {}),
+        ...(useProbability !== undefined ? { useProbability } : {}),
+        ...(group !== undefined ? { group } : {}),
+        ...(groupOverride !== undefined ? { groupOverride } : {}),
+        ...(groupWeight !== undefined ? { groupWeight } : {}),
+        ...(useGroupScoring !== undefined ? { useGroupScoring } : {}),
+        ...(scanDepth !== undefined ? { scanDepth } : {}),
+        ...(excludeRecursion !== undefined ? { excludeRecursion } : {}),
+        ...(preventRecursion !== undefined ? { preventRecursion } : {}),
+        ...(delayUntilRecursion !== undefined ? { delayUntilRecursion } : {}),
+        ...(sticky !== undefined ? { sticky } : {}),
+        ...(cooldown !== undefined ? { cooldown } : {}),
+        ...(delay !== undefined ? { delay } : {}),
+        ...(matchPersonaDescription !== undefined ? { matchPersonaDescription } : {}),
+        ...(matchCharacterDescription !== undefined ? { matchCharacterDescription } : {}),
+        ...(matchCharacterPersonality !== undefined ? { matchCharacterPersonality } : {}),
+        ...(matchCharacterDepthPrompt !== undefined ? { matchCharacterDepthPrompt } : {}),
+        ...(matchScenario !== undefined ? { matchScenario } : {}),
+        ...(matchCreatorNotes !== undefined ? { matchCreatorNotes } : {}),
+        ...(ignoreBudget !== undefined ? { ignoreBudget } : {}),
+        ...(triggers !== undefined ? { triggers } : {}),
+        ...(ext ? { extensions: cloneValue(ext) } : {}),
     };
+}
+
+function getOptionalModuleExport<T = unknown>(mod: unknown, key: string): T | undefined {
+    if (!mod || typeof mod !== 'object') {
+        return undefined;
+    }
+    try {
+        if (!(key in (mod as Record<string, unknown>))) {
+            return undefined;
+        }
+        return (mod as Record<string, unknown>)[key] as T | undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function getStMetadataKey(): string {
+    const key = getOptionalModuleExport<unknown>(stWorldInfoModule, 'METADATA_KEY');
+    return typeof key === 'string' && key ? key : 'world_info';
+}
+
+async function saveStChatMetadata(): Promise<void> {
+    const saveMetadataFn = getOptionalModuleExport<unknown>(stScriptModule, 'saveMetadata');
+    if (typeof saveMetadataFn === 'function') {
+        await (saveMetadataFn as () => Promise<void> | void)();
+        return;
+    }
+    const saveMetaDebounced = getOptionalModuleExport<unknown>(
+        stExtensionsModule,
+        'saveMetadataDebounced',
+    );
+    if (typeof saveMetaDebounced === 'function') {
+        (saveMetaDebounced as () => void)();
+        return;
+    }
+    saveChatDebounced();
+}
+
+function getLivePowerUser(): Record<string, unknown> {
+    const pu = getOptionalModuleExport<unknown>(stPowerUserModule, 'power_user');
+    return isPlainRecord(pu) ? pu : {};
+}
+
+function getActivePersonaKey(): string {
+    const avatar = getOptionalModuleExport<unknown>(stPersonasModule, 'user_avatar');
+    return typeof avatar === 'string' ? avatar.trim() : '';
+}
+
+function syncActivePersonaUI(): void {
+    const setDescFn = getOptionalModuleExport<unknown>(stPersonasModule, 'setPersonaDescription');
+    if (typeof setDescFn === 'function') {
+        try {
+            (setDescFn as () => void)();
+        } catch {
+            // Ignore UI-only update errors when ST persona panel is absent.
+        }
+        return;
+    }
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+        const pu = getLivePowerUser();
+        const descEl = document.querySelector<HTMLTextAreaElement>('#persona_description');
+        if (descEl && typeof pu.persona_description === 'string') {
+            descEl.value = pu.persona_description;
+        }
+    }
+}
+
+/** Read the currently active SillyTavern player persona, or `null` if none is selected. */
+export function readActiveStPersona(): HostPersonaEntry | null {
+    const activeKey = getActivePersonaKey();
+    if (!activeKey) {
+        return null;
+    }
+    const pu = getLivePowerUser();
+    const personasMap = isPlainRecord(pu.personas) ? pu.personas : {};
+    const descriptionsMap = isPlainRecord(pu.persona_descriptions) ? pu.persona_descriptions : {};
+    const descRec = isPlainRecord(descriptionsMap[activeKey])
+        ? (descriptionsMap[activeKey] as Record<string, unknown>)
+        : undefined;
+    const nameVal =
+        typeof personasMap[activeKey] === 'string' && (personasMap[activeKey] as string).trim()
+            ? (personasMap[activeKey] as string)
+            : activeKey.replace(/\.[^/.]+$/, '');
+    const titleVal = typeof descRec?.title === 'string' ? descRec.title : undefined;
+    const descriptionVal =
+        typeof descRec?.description === 'string'
+            ? descRec.description
+            : typeof pu.persona_description === 'string'
+              ? pu.persona_description
+              : '';
+
+    return {
+        key: activeKey,
+        name: nameVal,
+        ...(titleVal !== undefined ? { title: titleVal } : {}),
+        description: descriptionVal,
+        active: true,
+    };
+}
+
+/**
+ * Create or update a SillyTavern persona record (`power_user.personas` + `persona_descriptions`),
+ * syncing active `power_user.persona_description` & UI when targeting the active persona.
+ * Shared by `STAuthorBridge` and `STAdminBridge`.
+ */
+export function upsertStPersona(
+    key: string,
+    desc: string,
+    title?: string,
+    explicitName?: string,
+): HostPersonaEntry {
+    const trimmedKey = key.trim();
+    if (!trimmedKey) {
+        throw new Error('Persona key must not be empty');
+    }
+
+    const pu = getLivePowerUser();
+    if (!isPlainRecord(pu.personas)) {
+        pu.personas = {};
+    }
+    if (!isPlainRecord(pu.persona_descriptions)) {
+        pu.persona_descriptions = {};
+    }
+
+    const personasMap = pu.personas as Record<string, unknown>;
+    const descriptionsMap = pu.persona_descriptions as Record<string, unknown>;
+
+    const existingName =
+        typeof personasMap[trimmedKey] === 'string' ? (personasMap[trimmedKey] as string) : '';
+    const resolvedName =
+        explicitName?.trim()
+        || title?.trim()
+        || existingName
+        || trimmedKey.replace(/\.[^/.]+$/, '');
+    personasMap[trimmedKey] = resolvedName;
+
+    const existingDesc = isPlainRecord(descriptionsMap[trimmedKey])
+        ? (descriptionsMap[trimmedKey] as Record<string, unknown>)
+        : {};
+    descriptionsMap[trimmedKey] = {
+        ...existingDesc,
+        description: desc,
+        ...(title !== undefined ? { title } : {}),
+    };
+
+    const isActive = getActivePersonaKey() === trimmedKey;
+    if (isActive) {
+        pu.persona_description = desc;
+        const setUserNameFn = getOptionalModuleExport<unknown>(stScriptModule, 'setUserName');
+        if (explicitName?.trim() && typeof setUserNameFn === 'function') {
+            try {
+                (setUserNameFn as (name: string) => void)(resolvedName);
+            } catch {
+                // Ignore UI-only username sync errors.
+            }
+        }
+        syncActivePersonaUI();
+    }
+
+    const saveSettingsFn = getOptionalModuleExport<unknown>(stScriptModule, 'saveSettingsDebounced');
+    if (typeof saveSettingsFn === 'function') {
+        (saveSettingsFn as () => void)();
+    }
+
+    return {
+        key: trimmedKey,
+        name: resolvedName,
+        ...(title !== undefined
+            ? { title }
+            : typeof existingDesc.title === 'string'
+              ? { title: existingDesc.title }
+              : {}),
+        description: desc,
+        active: isActive,
+    };
+}
+
+/** Patch only specified fields (`name`, `title`, `description`) on the active player persona. */
+export function updateActiveStPersona(patch: HostPersonaPatch): HostPersonaEntry {
+    const current = readActiveStPersona();
+    if (!current) {
+        throw new Error('No active persona selected');
+    }
+    const nextDesc = patch.description !== undefined ? patch.description : current.description;
+    const nextTitle = patch.title !== undefined ? patch.title : current.title;
+    const nextName = patch.name !== undefined ? patch.name : current.name;
+    return upsertStPersona(current.key, nextDesc, nextTitle, nextName);
+}
+
+async function ensureWorldInfoBookExists(
+    bookName: string,
+    createIfMissing: boolean,
+): Promise<boolean> {
+    const rawWorldNames = getOptionalModuleExport<unknown>(stWorldInfoModule, 'world_names');
+    const worldNames = Array.isArray(rawWorldNames) ? (rawWorldNames as string[]) : null;
+    if (worldNames?.includes(bookName)) {
+        return false;
+    }
+
+    const loaded = (await loadWorldInfo(bookName).catch(() => null)) as
+        | { entries?: unknown }
+        | null
+        | undefined;
+    if (loaded && isPlainRecord(loaded)) {
+        if (worldNames && !worldNames.includes(bookName)) {
+            worldNames.push(bookName);
+        }
+        return false;
+    }
+
+    if (!createIfMissing) {
+        throw new Error(`World Info book not found: "${bookName}"`);
+    }
+
+    const createNewWorldInfoFn = getOptionalModuleExport<unknown>(
+        stWorldInfoModule,
+        'createNewWorldInfo',
+    );
+    if (typeof createNewWorldInfoFn === 'function') {
+        await (
+            createNewWorldInfoFn as (
+                name: string,
+                opts?: { interactive?: boolean },
+            ) => Promise<unknown>
+        )(bookName, { interactive: false });
+    } else {
+        await saveWorldInfo(bookName, { entries: {} }, true);
+    }
+
+    if (worldNames && !worldNames.includes(bookName)) {
+        worldNames.push(bookName);
+    }
+
+    return true;
 }
 
 function normalizeBookEntriesMap(rawBook: RawStWorldInfoBook): Record<string, RawStWorldInfoEntry> {
@@ -673,10 +1058,12 @@ function collectWorkspaceFiles(
 export class STAuthorBridge implements HostAuthorBridge {
     private readonly getSettings?: () => Settings | undefined;
     private readonly getStore?: () => ChatDataStore | undefined;
+    private readonly onLorebookChanged?: () => void;
 
     constructor(options: STAuthorBridgeOptions = {}) {
         this.getSettings = options.getSettings;
         this.getStore = options.getStore;
+        this.onLorebookChanged = options.onLorebookChanged;
     }
 
     async getActiveCharacterFull(): Promise<HostCharacterFull | null> {
@@ -749,6 +1136,186 @@ export class STAuthorBridge implements HostAuthorBridge {
         const ext = isPlainRecord(v2.extensions) ? v2.extensions : {};
         const world = typeof ext.world === 'string' ? ext.world.trim() : '';
         return world || null;
+    }
+
+    async getChatWorldName(): Promise<string | null> {
+        const meta = isPlainRecord(chat_metadata) ? chat_metadata : undefined;
+        const metadataKey = getStMetadataKey();
+        const raw = meta?.[metadataKey];
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        return trimmed || null;
+    }
+
+    async bindChatLorebook(input: BindLorebookInput): Promise<BindLorebookResult> {
+        const previousBookName = await this.getChatWorldName();
+        const targetName =
+            typeof input.bookName === 'string' ? input.bookName.trim() || null : null;
+        const created = targetName
+            ? await ensureWorldInfoBookExists(targetName, Boolean(input.createIfMissing))
+            : false;
+
+        if (isPlainRecord(chat_metadata)) {
+            const metadataKey = getStMetadataKey();
+            if (targetName) {
+                chat_metadata[metadataKey] = targetName;
+            } else {
+                delete chat_metadata[metadataKey];
+            }
+        }
+
+        if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll<HTMLElement>('.chat_lorebook_button').forEach((btn) => {
+                btn.classList?.toggle?.('world_set', Boolean(targetName));
+            });
+        }
+
+        await saveStChatMetadata();
+        this.onLorebookChanged?.();
+
+        return {
+            previousBookName,
+            bookName: targetName,
+            created,
+        };
+    }
+
+    async bindPrimaryLorebook(input: BindLorebookInput): Promise<BindLorebookResult> {
+        const resolved = resolveStCharacterById(this_chid);
+        if (!resolved) {
+            throw new Error(`No active character selected (this_chid=${String(this_chid)})`);
+        }
+
+        const previousBookName = await this.getPrimaryWorldName();
+        const targetName =
+            typeof input.bookName === 'string' ? input.bookName.trim() || null : null;
+        const created = targetName
+            ? await ensureWorldInfoBookExists(targetName, Boolean(input.createIfMissing))
+            : false;
+
+        await patchStCharacterById(resolved.chid, {
+            extensions: { world: targetName ?? '' },
+        });
+
+        if (typeof document !== 'undefined') {
+            if (typeof document.querySelector === 'function') {
+                const worldInput = document.querySelector<HTMLInputElement | HTMLSelectElement>(
+                    '#character_world',
+                );
+                if (worldInput) {
+                    worldInput.value = targetName ?? '';
+                }
+            }
+            if (typeof document.querySelectorAll === 'function') {
+                document
+                    .querySelectorAll<HTMLElement>('#set_character_world, #world_button')
+                    .forEach((btn) => {
+                        btn.classList?.toggle?.('world_set', Boolean(targetName));
+                    });
+            }
+        }
+
+        const setButtonClassFn = getOptionalModuleExport<unknown>(
+            stWorldInfoModule,
+            'setWorldInfoButtonClass',
+        );
+        if (typeof setButtonClassFn === 'function') {
+            try {
+                (setButtonClassFn as (chid: number, force?: boolean) => void)(
+                    resolved.chid,
+                    Boolean(targetName),
+                );
+            } catch {
+                // Ignore UI-only button sync errors.
+            }
+        }
+
+        this.onLorebookChanged?.();
+
+        return {
+            previousBookName,
+            bookName: targetName,
+            created,
+        };
+    }
+
+    async getLorebookReferences(bookName: string): Promise<LorebookReferences> {
+        const trimmed = bookName.trim();
+        if (!trimmed) {
+            return {
+                isChatBook: false,
+                isPrimaryBook: false,
+                isExtraCardBook: false,
+                isGlobalBook: false,
+            };
+        }
+
+        const chatBook = await this.getChatWorldName();
+        const isChatBook = chatBook === trimmed;
+
+        let isPrimaryBook = false;
+        if (Array.isArray(characters)) {
+            for (const rawChar of characters) {
+                if (!isPlainRecord(rawChar)) {
+                    continue;
+                }
+                const v2: Record<string, unknown> = isPlainRecord(rawChar.data) ? rawChar.data : {};
+                const ext: Record<string, unknown> = isPlainRecord(v2.extensions)
+                    ? v2.extensions
+                    : {};
+                if (typeof ext.world === 'string' && ext.world.trim() === trimmed) {
+                    isPrimaryBook = true;
+                    break;
+                }
+            }
+        }
+
+        const rawWiConfig = getOptionalModuleExport<unknown>(stWorldInfoModule, 'world_info');
+        const wiConfig = isPlainRecord(rawWiConfig) ? rawWiConfig : undefined;
+        let isExtraCardBook = false;
+        if (Array.isArray(wiConfig?.charLore)) {
+            for (const entry of wiConfig.charLore) {
+                if (!isPlainRecord(entry) || !Array.isArray(entry.extraBooks)) {
+                    continue;
+                }
+                if (
+                    entry.extraBooks.some(
+                        (item) => typeof item === 'string' && item.trim() === trimmed,
+                    )
+                ) {
+                    isExtraCardBook = true;
+                    break;
+                }
+            }
+        }
+
+        const rawSelectedGlobal = getOptionalModuleExport<unknown>(
+            stWorldInfoModule,
+            'selected_world_info',
+        );
+        const selectedGlobal = Array.isArray(rawSelectedGlobal)
+            ? (rawSelectedGlobal as unknown[])
+            : [];
+        const configGlobal = Array.isArray(wiConfig?.globalSelect)
+            ? (wiConfig.globalSelect as unknown[])
+            : [];
+        const isGlobalBook =
+            selectedGlobal.some((item) => typeof item === 'string' && item.trim() === trimmed)
+            || configGlobal.some((item) => typeof item === 'string' && item.trim() === trimmed);
+
+        return {
+            isChatBook,
+            isPrimaryBook,
+            isExtraCardBook,
+            isGlobalBook,
+        };
+    }
+
+    async getActivePersona(): Promise<HostPersonaEntry | null> {
+        return readActiveStPersona();
+    }
+
+    async updateActivePersona(patch: HostPersonaPatch): Promise<HostPersonaEntry> {
+        return updateActiveStPersona(patch);
     }
 
     async readWorldInfoBook(bookName: string): Promise<WorldInfoBookSnapshot | null> {
@@ -874,14 +1441,63 @@ export class STAuthorBridge implements HostAuthorBridge {
         if (entry.groupWeight !== undefined) {
             targetRecord.groupWeight = entry.groupWeight;
         }
+        if (entry.useGroupScoring !== undefined) {
+            targetRecord.useGroupScoring = entry.useGroupScoring;
+        }
         if (entry.scanDepth !== undefined) {
             targetRecord.scanDepth = entry.scanDepth;
+        }
+        if (entry.excludeRecursion !== undefined) {
+            targetRecord.excludeRecursion = entry.excludeRecursion;
+        }
+        if (entry.preventRecursion !== undefined) {
+            targetRecord.preventRecursion = entry.preventRecursion;
+        }
+        if (entry.delayUntilRecursion !== undefined) {
+            targetRecord.delayUntilRecursion = entry.delayUntilRecursion;
+        }
+        if (entry.sticky !== undefined) {
+            targetRecord.sticky = entry.sticky;
+        }
+        if (entry.cooldown !== undefined) {
+            targetRecord.cooldown = entry.cooldown;
+        }
+        if (entry.delay !== undefined) {
+            targetRecord.delay = entry.delay;
+        }
+        if (entry.matchPersonaDescription !== undefined) {
+            targetRecord.matchPersonaDescription = entry.matchPersonaDescription;
+        }
+        if (entry.matchCharacterDescription !== undefined) {
+            targetRecord.matchCharacterDescription = entry.matchCharacterDescription;
+        }
+        if (entry.matchCharacterPersonality !== undefined) {
+            targetRecord.matchCharacterPersonality = entry.matchCharacterPersonality;
+        }
+        if (entry.matchCharacterDepthPrompt !== undefined) {
+            targetRecord.matchCharacterDepthPrompt = entry.matchCharacterDepthPrompt;
+        }
+        if (entry.matchScenario !== undefined) {
+            targetRecord.matchScenario = entry.matchScenario;
+        }
+        if (entry.matchCreatorNotes !== undefined) {
+            targetRecord.matchCreatorNotes = entry.matchCreatorNotes;
+        }
+        if (entry.ignoreBudget !== undefined) {
+            targetRecord.ignoreBudget = entry.ignoreBudget;
+        }
+        if (entry.triggers !== undefined) {
+            targetRecord.triggers = [...entry.triggers];
+        }
+        if (entry.outletName !== undefined) {
+            targetRecord.outletName = entry.outletName;
         }
         if (entry.extensions !== undefined) {
             targetRecord.extensions = cloneValue(entry.extensions);
         }
 
         await saveWorldInfo(trimmedName, bookData, true);
+        this.onLorebookChanged?.();
 
         if (typeof reloadEditor === 'function') {
             try {
@@ -924,6 +1540,7 @@ export class STAuthorBridge implements HostAuthorBridge {
         }
 
         await saveWorldInfo(trimmedName, loaded, true);
+        this.onLorebookChanged?.();
 
         if (typeof reloadEditor === 'function') {
             try {

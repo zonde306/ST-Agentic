@@ -1,4 +1,4 @@
-import type { CanonicalMessage, MessageTarget, RawLoreEntry } from './messages';
+import type { CanonicalMessage, MediaAttachment, MessageTarget, RawLoreEntry } from './messages';
 
 // ============================================================================
 // Assistant Subsystem Domain Contracts (§3 & §5.1)
@@ -43,6 +43,36 @@ export type UndoKind =
     | 'worldinfo'
     | 'regex'
     | 'st_setting';
+
+/** Typed `UndoRecord.snapshot.action` discriminators across all 7 `UndoKind` buckets. */
+export type AssistantUndoAction =
+    | 'create'
+    | 'delete'
+    | 'edit'
+    | 'toggle_hide'
+    | 'override_display'
+    | 'update_entry'
+    | 'delete_entry'
+    | 'create_entry'
+    | 'bind_book'
+    | 'create_book'
+    | 'wi_bind_chat_book'
+    | 'wi_bind_primary_book'
+    | 'chat_authors_note'
+    | 'chat_char_override'
+    | 'persona_patch'
+    | 'persona_upsert'
+    | 'persona_select'
+    | 'settings_patch'
+    | 'preset_select'
+    | 'preset_patch'
+    | 'agentic_preset_snapshot'
+    | 'agentic_settings_patch'
+    | 'agentic_connection_upsert'
+    | 'tavern_helper_scripts'
+    | 'tavern_helper_script_single'
+    | 'slash_exec'
+    | 'import_url';
 
 export interface UndoRecord {
     id: string;
@@ -222,6 +252,8 @@ export interface AssistantMessage {
     role: 'user' | 'assistant';
     content: string;
     attachments?: AssistantAttachment[];
+    /** Model-emitted media attachments (e.g., generated images/audio/video). */
+    media?: MediaAttachment[];
     think?: string;
     toolCalls?: AssistantToolCallRecord[];
     /** Per-round timeline grouping for the activity UI (absent on legacy messages). */
@@ -368,6 +400,8 @@ export interface SideSessionFilter {
 export interface SideSessionTranscriptEntry {
     role: 'system' | 'user' | 'assistant';
     content: string;
+    /** Model-emitted media attachments produced on this transcript turn. */
+    media?: MediaAttachment[];
     timestamp?: number;
 }
 
@@ -398,6 +432,7 @@ export interface SideGenSendOptions {
 
 export interface SideGenResult {
     text: string;
+    media?: MediaAttachment[];
     sessionId?: string;
     bridgedPath?: string;
     usage?: { inputTokens: number; cachedTokens: number; outputTokens: number };
@@ -528,8 +563,66 @@ export interface WorldInfoEntryUpsert {
     group?: string;
     groupOverride?: boolean;
     groupWeight?: number;
+    useGroupScoring?: boolean | null;
     scanDepth?: number | null;
+    excludeRecursion?: boolean;
+    preventRecursion?: boolean;
+    delayUntilRecursion?: boolean | number;
+    sticky?: number | null;
+    cooldown?: number | null;
+    delay?: number | null;
+    matchPersonaDescription?: boolean;
+    matchCharacterDescription?: boolean;
+    matchCharacterPersonality?: boolean;
+    matchCharacterDepthPrompt?: boolean;
+    matchScenario?: boolean;
+    matchCreatorNotes?: boolean;
+    ignoreBudget?: boolean;
+    triggers?: string[];
+    outletName?: string;
     extensions?: Record<string, unknown>;
+}
+
+/** Chat-level SillyTavern Author's Note state (`chat_metadata.note_*`). */
+export interface ChatAuthorsNote {
+    prompt: string;
+    interval: number;
+    depth: number;
+    /** 0 = after scenario (IN_PROMPT), 1 = in-chat @ depth (IN_CHAT), 2 = before scenario (BEFORE_PROMPT). */
+    position: number;
+    /** 0 = system, 1 = user, 2 = assistant. */
+    role: number;
+}
+
+/** Chat-level SillyTavern character card overrides (`chat_metadata.system_prompt / scenario / mes_example`). */
+export interface ChatCharacterOverrides {
+    system_prompt?: string;
+    scenario?: string;
+    mes_example?: string;
+}
+
+export interface BindLorebookInput {
+    bookName: string | null;
+    createIfMissing?: boolean;
+}
+
+export interface BindLorebookResult {
+    previousBookName: string | null;
+    bookName: string | null;
+    created: boolean;
+}
+
+export interface LorebookReferences {
+    isChatBook: boolean;
+    isPrimaryBook: boolean;
+    isExtraCardBook: boolean;
+    isGlobalBook: boolean;
+}
+
+export interface HostPersonaPatch {
+    name?: string;
+    title?: string;
+    description?: string;
 }
 
 export interface UpsertWorldInfoEntryOptions {

@@ -80,9 +80,46 @@ const KNOWN_MOUNT_PREFIXES = [
     '/lorebooks/',
     '/skills/',
     '/history/',
+    '/chat/',
     '/state/',
     '/side/',
 ] as const;
+
+function buildCanEditPath(ctx: ToolExecutionContext): (path: string) => boolean {
+    if (ctx.canEditFiles === false) {
+        return () => false;
+    }
+    const canWriteFn = (ctx.fs as { canWrite?: (path: string) => boolean }).canWrite;
+    return (targetPath: string): boolean => {
+        if (typeof canWriteFn === 'function') {
+            return Boolean(canWriteFn.call(ctx.fs, targetPath));
+        }
+        return isPathAllowed(ctx.permissions.write, targetPath);
+    };
+}
+
+function formatListEntry(entry: VfsEntryStat): VfsEntryStat {
+    const title = entry.title?.trim();
+    const keys = entry.keys?.map((k) => k.trim()).filter(Boolean);
+    const keysecondary = entry.keysecondary?.map((k) => k.trim()).filter(Boolean);
+    const result: VfsEntryStat = { ...entry };
+    if (title) {
+        result.title = title;
+    } else {
+        delete result.title;
+    }
+    if (keys && keys.length > 0) {
+        result.keys = keys;
+    } else {
+        delete result.keys;
+    }
+    if (keysecondary && keysecondary.length > 0) {
+        result.keysecondary = keysecondary;
+    } else {
+        delete result.keysecondary;
+    }
+    return result;
+}
 
 type StatCapableFs = ToolExecutionContext['fs'] & {
     stat?: (path: string) => Promise<VfsEntryStat | null>;
@@ -240,7 +277,8 @@ async function fallbackGrep(
         }
         let content: string;
         try {
-            content = await ctx.fs.read(filePath);
+            const editable = buildCanEditPath(ctx)(filePath);
+            content = await ctx.fs.read(filePath, { editable });
         } catch {
             continue;
         }
@@ -276,7 +314,7 @@ const LIST_DIR_SCHEMA = z.object({
         .optional()
         .default('/')
         .describe(
-            'Directory path to list. "/" (or ".") is the workspace root. Mounted scopes: /character, /persona, /lorebooks, /skills, /preset, /state, /global, /history.',
+            'Directory path to list. "/" (or ".") is the workspace root. Mounted scopes: /character, /persona, /lorebooks, /skills, /preset, /chat, /state, /side, /global, /history.',
         ),
 });
 
@@ -452,14 +490,19 @@ export function createFsTools(): ToolDefinition[] {
     const listDirTool: ToolDefinition<typeof LIST_DIR_SCHEMA> = {
         name: 'list_dir',
         description:
-            'List files and subdirectories in the Virtual File System (VFS). Use "/" for workspace root and discover /character, /persona, /lorebooks, /skills, /preset, /state, /global, and /history.',
+            'List files and subdirectories in the Virtual File System (VFS). Use "/" for workspace root and discover /character, /persona, /lorebooks, /skills, /preset, /chat, /state, /side, /global, and /history. World Info and /side/* entries include title, keys, and keysecondary metadata when present.',
         parameters: LIST_DIR_SCHEMA,
         source: 'builtin',
         async execute(args, ctx) {
             throwIfAborted(ctx.signal);
             try {
                 const dirPath = normalizeDirectoryInput(args.path);
-                const entries = await ctx.fs.list(dirPath);
+                const canEditPath = buildCanEditPath(ctx);
+                const rawEntries =
+                    ctx.fs instanceof ScopedToolGuard
+                        ? await ctx.fs.list(dirPath, { canEditPath })
+                        : await ctx.fs.list(dirPath);
+                const entries = rawEntries.map(formatListEntry);
                 return JSON.stringify({ ok: true, path: dirPath, entries });
             } catch (error) {
                 return formatFsError(error, ctx.signal);
@@ -476,7 +519,11 @@ export function createFsTools(): ToolDefinition[] {
         async execute(args, ctx) {
             throwIfAborted(ctx.signal);
             try {
-                const matched = await ctx.fs.glob(args.pattern);
+                const canEditPath = buildCanEditPath(ctx);
+                const matched =
+                    ctx.fs instanceof ScopedToolGuard
+                        ? await ctx.fs.glob(args.pattern, { canEditPath })
+                        : await ctx.fs.glob(args.pattern);
                 return JSON.stringify({
                     ok: true,
                     pattern: args.pattern,
@@ -537,6 +584,7 @@ export function createFsTools(): ToolDefinition[] {
                 }
 
                 const pathPrefix = normalizeDirectoryInput(args.path_prefix);
+                const canEditPath = buildCanEditPath(ctx);
                 const scoped = ctx.fs as ToolExecutionContext['fs'] & {
                     grep?: ScopedToolGuard['grep'];
                 };
@@ -549,6 +597,7 @@ export function createFsTools(): ToolDefinition[] {
                             limit: args.limit,
                             contextLines: args.context_lines,
                             maxMatchesPerFile: args.max_matches_per_file,
+                            ...(ctx.fs instanceof ScopedToolGuard ? { canEditPath } : {}),
                         })
                         : await fallbackGrep(
                             ctx,
@@ -583,10 +632,18 @@ export function createFsTools(): ToolDefinition[] {
             throwIfAborted(ctx.signal);
             try {
                 const pathPrefix = normalizeDirectoryInput(args.path_prefix);
-                const hits = await ctx.fs.search(args.query, {
-                    pathPrefix,
-                    limit: args.limit,
-                });
+                const canEditPath = buildCanEditPath(ctx);
+                const hits =
+                    ctx.fs instanceof ScopedToolGuard
+                        ? await ctx.fs.search(args.query, {
+                            pathPrefix,
+                            limit: args.limit,
+                            canEditPath,
+                        })
+                        : await ctx.fs.search(args.query, {
+                            pathPrefix,
+                            limit: args.limit,
+                        });
                 return JSON.stringify({
                     ok: true,
                     query: args.query,

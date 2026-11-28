@@ -3,6 +3,26 @@ import type { UndoRecord } from '@/core/types';
 import { Button, ShadowModal } from '@/ui/components';
 import { formatDetailedTime, getUndoKindMeta } from './assistant-helpers';
 
+function resolveUndoActionMeta(record: UndoRecord): { label: string; pillClass: string } {
+    const action = typeof record.snapshot?.action === 'string' ? record.snapshot.action : '';
+    switch (action) {
+        case 'chat_authors_note':
+            return { label: '作者注释', pillClass: 'ag-pill-primary' };
+        case 'chat_char_override':
+            return { label: '角色临时覆盖', pillClass: 'ag-pill-primary' };
+        case 'wi_bind_chat_book':
+            return { label: '聊天世界书绑定', pillClass: 'ag-pill-warning' };
+        case 'wi_bind_primary_book':
+            return { label: '主世界书绑定', pillClass: 'ag-pill-warning' };
+        case 'persona_patch':
+        case 'persona_upsert':
+        case 'persona_select':
+            return { label: '玩家人设', pillClass: 'ag-pill-warning' };
+        default:
+            return getUndoKindMeta(record.kind);
+    }
+}
+
 export interface UndoHistoryModalProps {
     open: boolean;
     records: readonly UndoRecord[];
@@ -72,7 +92,7 @@ export function UndoHistoryModal({
                         </div>
 
                         {sortedRecords.map((record) => {
-                            const kindMeta = getUndoKindMeta(record.kind);
+                            const kindMeta = resolveUndoActionMeta(record);
                             const isBusy = busyUndoId === record.id;
 
                             return (

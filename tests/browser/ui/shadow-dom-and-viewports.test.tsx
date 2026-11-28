@@ -551,7 +551,7 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
             // Also verify WIRouterView's secondary sub-tab ('preset_files')
             if (tabId === 'wi') {
                 const presetFilesRadio = shadowRoot.querySelector(
-                    '[role="radiogroup"][aria-label="世界书路由子视图"] [role="radio"]:nth-child(2)',
+                    '[role="radiogroup"][aria-label="世界书分类子视图"] [role="radio"]:nth-child(2)',
                 ) as HTMLButtonElement;
                 expect(presetFilesRadio).toBeTruthy();
                 presetFilesRadio.click();
@@ -697,7 +697,7 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
 
             if (tabId === 'wi') {
                 const presetFilesRadio = shadowRoot.querySelector(
-                    '[role="radiogroup"][aria-label="世界书路由子视图"] [role="radio"]:nth-child(2)',
+                    '[role="radiogroup"][aria-label="世界书分类子视图"] [role="radio"]:nth-child(2)',
                 ) as HTMLButtonElement;
                 expect(presetFilesRadio).toBeTruthy();
                 presetFilesRadio.click();
@@ -1918,7 +1918,7 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
             const scannedWiBtn = Array.from(shadowRoot.querySelectorAll('.ag-list-item')).find(
                 (el) =>
                     el.textContent?.includes('好感与灵力结算')
-                    && el.textContent?.includes('世界书 @@ (实时扫描)'),
+                    && el.textContent?.includes('来自世界书（自动识别）'),
             ) as HTMLButtonElement | undefined;
             expect(scannedWiBtn, `${vp.label}: expected scanned WI rule item`).toBeTruthy();
             scannedWiBtn!.click();

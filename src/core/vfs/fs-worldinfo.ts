@@ -1,5 +1,6 @@
 import yaml from 'yaml';
 import type { HostBridge, ToolEditResult } from '@/core/bridge';
+import { classifyEntry } from '@/core/lore/classifier';
 import {
     DecoratorParser,
     KNOWN_DECORATORS,
@@ -20,6 +21,7 @@ import {
     type VfsTargetOptions,
     type VfsTemplateEvaluator,
     type VfsWriteOptions,
+    isPathEditable,
     sanitizeFileName,
     sliceLines,
     sortStats,
@@ -335,6 +337,22 @@ export function isLorebookMountableEntry(entry: RawLoreEntry): boolean {
     return true;
 }
 
+/**
+ * Whether a World Info entry should be visible in directory listings, globs, and searches.
+ * Non-editable views (`editable === false`) exclude Category ④ (`dynamic_or_trigger`)
+ * entries (triggers, scripts, tools, variable mutators, pure EJS logic, etc.).
+ */
+export function isLorebookVisibleEntry(entry: RawLoreEntry, editable: boolean): boolean {
+    if (!isLorebookMountableEntry(entry)) {
+        return false;
+    }
+    if (editable) {
+        return true;
+    }
+    const classified = classifyEntry(entry);
+    return classified.category !== 'dynamic_or_trigger';
+}
+
 /** Build YAML frontmatter + body for a World Info entry. */
 export function withFrontmatter(entry: RawLoreEntry, body: string): string {
     const meta = yaml.stringify({
@@ -550,8 +568,12 @@ export class WorldInfoMount implements VfsMount {
             return [];
         }
 
-        const mountable = resolved.entries.filter(isLorebookMountableEntry);
-        return sortStats(mountable.map((entry) => this.buildEntryStat(resolved.book, entry, opts)));
+        const visible = resolved.entries.filter((entry) => {
+            const normalizedEntry: RawLoreEntry = entry.world ? entry : { ...entry, world: resolved.book };
+            const editable = isPathEditable(this.entryPath(resolved.book, normalizedEntry), opts);
+            return isLorebookVisibleEntry(normalizedEntry, editable);
+        });
+        return sortStats(visible.map((entry) => this.buildEntryStat(resolved.book, entry, opts)));
     }
 
     async readFile(relPath: string, opts: VfsReadOptions = {}): Promise<string> {
@@ -570,6 +592,8 @@ export class WorldInfoMount implements VfsMount {
         const override = this.readOverrideEntry(normalizedEntry, opts);
         const overriddenContent = override ? unescapeAt(override.content) : undefined;
         const canonicalPath = this.entryPath(book, normalizedEntry);
+        const editable = isPathEditable(canonicalPath, opts);
+        const hasEditableOption = opts.editable !== undefined || opts.canEditPath !== undefined;
 
         let body: string;
         if (opts.raw) {
@@ -583,7 +607,7 @@ export class WorldInfoMount implements VfsMount {
                 target: opts.target,
                 rawContent,
                 overriddenContent,
-                ...(opts.editable !== undefined ? { editable: opts.editable } : {}),
+                ...(hasEditableOption ? { editable } : {}),
                 ...(opts.writable !== undefined ? { writable: opts.writable } : {}),
                 ...(opts.transformSessionId !== undefined ? { sessionId: opts.transformSessionId } : {}),
                 ...(opts.transformAgentId !== undefined ? { agentId: opts.transformAgentId } : {}),
@@ -593,6 +617,7 @@ export class WorldInfoMount implements VfsMount {
         } else if (this.defaultTemplateEvaluator) {
             body = await this.defaultTemplateEvaluator(overriddenContent ?? rawContent, {
                 ...opts,
+                editable,
                 path: canonicalPath,
                 mount: LOREBOOK_MOUNT,
             });
@@ -600,7 +625,8 @@ export class WorldInfoMount implements VfsMount {
             body = overriddenContent ?? rawContent;
         }
 
-        const fullDoc = withFrontmatter(normalizedEntry, body);
+        const includeFrontmatter = Boolean(editable || opts.raw);
+        const fullDoc = includeFrontmatter ? withFrontmatter(normalizedEntry, body) : body;
         return sliceLines(fullDoc, opts.startLine, opts.endLine);
     }
 
@@ -775,10 +801,12 @@ export class WorldInfoMount implements VfsMount {
                 continue;
             }
             for (const entry of entries) {
-                if (!isLorebookMountableEntry(entry)) {
+                const normalizedEntry: RawLoreEntry = entry.world ? entry : { ...entry, world: book };
+                const editable = isPathEditable(this.entryPath(book, normalizedEntry), opts);
+                if (!isLorebookVisibleEntry(normalizedEntry, editable)) {
                     continue;
                 }
-                stats.push(this.buildEntryStat(book, entry, opts));
+                stats.push(this.buildEntryStat(book, normalizedEntry, opts));
             }
         }
         return sortStats(stats);
@@ -792,24 +820,39 @@ export class WorldInfoMount implements VfsMount {
                 continue;
             }
             for (const entry of entries) {
-                if (!isLorebookMountableEntry(entry)) {
+                const normalizedEntry: RawLoreEntry = entry.world ? entry : { ...entry, world: book };
+                const path = this.entryPath(book, normalizedEntry);
+                const editable = isPathEditable(path, opts);
+                if (!isLorebookVisibleEntry(normalizedEntry, editable)) {
                     continue;
                 }
-                const normalizedEntry: RawLoreEntry = entry.world ? entry : { ...entry, world: book };
                 const body = this.currentStoredBody(normalizedEntry, opts);
-                const frontmatter = withFrontmatter(normalizedEntry, '');
-                const contentLineOffset = frontmatter.split('\n').length - 1;
-                docs.push({
-                    path: this.entryPath(book, normalizedEntry),
-                    title: normalizedEntry.comment || entryFileName(normalizedEntry),
-                    content: body,
-                    frontmatter,
-                    contentLineOffset,
-                    keys: (normalizedEntry.keys ?? []).join(' '),
-                    keysecondary: (normalizedEntry.keysecondary ?? []).join(' '),
-                    world: book,
-                    uid: String(normalizedEntry.uid),
-                });
+                if (editable) {
+                    const frontmatter = withFrontmatter(normalizedEntry, '');
+                    const contentLineOffset = frontmatter.split('\n').length - 1;
+                    docs.push({
+                        path,
+                        title: normalizedEntry.comment || entryFileName(normalizedEntry),
+                        content: body,
+                        frontmatter,
+                        contentLineOffset,
+                        keys: (normalizedEntry.keys ?? []).join(' '),
+                        keysecondary: (normalizedEntry.keysecondary ?? []).join(' '),
+                        world: book,
+                        uid: String(normalizedEntry.uid),
+                    });
+                } else {
+                    docs.push({
+                        path,
+                        title: normalizedEntry.comment || entryFileName(normalizedEntry),
+                        content: body,
+                        contentLineOffset: 0,
+                        keys: (normalizedEntry.keys ?? []).join(' '),
+                        keysecondary: (normalizedEntry.keysecondary ?? []).join(' '),
+                        world: book,
+                        uid: String(normalizedEntry.uid),
+                    });
+                }
             }
         }
         return docs;
@@ -965,15 +1008,20 @@ export class WorldInfoMount implements VfsMount {
 
     private buildEntryStat(book: string, entry: RawLoreEntry, opts?: VfsTargetOptions): VfsEntryStat {
         const normalizedEntry: RawLoreEntry = entry.world ? entry : { ...entry, world: book };
+        const entryPath = this.entryPath(book, normalizedEntry);
         const override = this.readOverrideEntry(normalizedEntry, opts);
         const body = override
             ? unescapeAt(override.content)
             : unescapeAt(stripLeadingDecorators(normalizedEntry.content ?? '', normalizedEntry.decorators).cleanContent);
-        const doc = withFrontmatter(normalizedEntry, body);
+        const editable = isPathEditable(entryPath, opts);
+        const doc = editable ? withFrontmatter(normalizedEntry, body) : body;
         const fileName = encodeSegment(entryFileName(normalizedEntry));
+        const title = (normalizedEntry.comment ?? '').trim();
+        const keys = (normalizedEntry.keys ?? []).map((k) => k.trim()).filter(Boolean);
+        const keysecondary = (normalizedEntry.keysecondary ?? []).map((k) => k.trim()).filter(Boolean);
 
         return {
-            path: this.entryPath(book, normalizedEntry),
+            path: entryPath,
             name: fileName,
             kind: 'file',
             size: utf8ByteLength(doc),
@@ -981,6 +1029,9 @@ export class WorldInfoMount implements VfsMount {
             mount: LOREBOOK_MOUNT,
             source: override ? override.source : `lorebook:${book}`,
             overridden: Boolean(override),
+            ...(title ? { title } : {}),
+            ...(keys.length > 0 ? { keys } : {}),
+            ...(keysecondary.length > 0 ? { keysecondary } : {}),
         };
     }
 }

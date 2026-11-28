@@ -1,17 +1,28 @@
-import type { HostBridge } from '@/core/bridge';
+import type { HostBridge, ToolEditOperation } from '@/core/bridge';
 import { DEFAULT_MAIN_AGENT_ID, DEFAULT_WATERMARK } from '@/core/config';
 import { classifyEntry } from '@/core/lore';
-import type {
-    CanonicalContentPart,
-    CanonicalMessage,
-    CanonicalToolCall,
-    CanonicalToolSchema,
-    ClassifiedLoreEntry,
-    RawLoreEntry,
-    TriggerRule,
+import { applyRegexRules, type RegexPipeline } from '@/core/regex';
+import {
+    parseBranchKey,
+    type CanonicalContentPart,
+    type CanonicalMessage,
+    type CanonicalToolCall,
+    type CanonicalToolSchema,
+    type ClassifiedLoreEntry,
+    type MessageTarget,
+    type RawLoreEntry,
+    type RegexRule,
+    type TriggerRule,
 } from '@/core/types';
 import { canonicalStringify, hashText as computeXxHash, normalizeVfsPath } from '@/core/utils';
-import { VfsNotFoundError, type VirtualFileSystem } from '@/core/vfs';
+import {
+    OUTPUT_FILE_PATH,
+    VfsNotFoundError,
+    applyTextEdits,
+    resolveEditOperations,
+    stripFormattedReadLineNumbers,
+    type VirtualFileSystem,
+} from '@/core/vfs';
 import {
     TrajectoryStore,
     freezeCanonicalMessage,
@@ -83,6 +94,8 @@ export interface CompactionOptions {
     summaryPaths?: readonly string[];
     /** Optional LLM summarizer callback invoked ONLY in Fallback Summary Mode. */
     summarizeChunk?: ChunkSummarizer;
+    /** Optional regex pipeline or rule list applied at the `'compact'` stage before chunk archival & summarization. */
+    regex?: RegexPipeline | readonly RegexRule[];
     /** Optional custom token estimator. */
     estimateTokens?: TokenEstimator;
     /** Optional Layer 0 messages counted in total token budget. */
@@ -307,6 +320,18 @@ function tryNormalizePath(rawPath: unknown): string | null {
     }
 }
 
+function resolveHistoryChunkArgPath(rawChunk: unknown): string | null {
+    if (typeof rawChunk !== 'string' || !rawChunk.trim()) {
+        return null;
+    }
+    const trimmed = rawChunk.trim();
+    const direct = tryNormalizePath(trimmed);
+    if (direct && direct.startsWith('/history/')) {
+        return direct;
+    }
+    return tryNormalizePath(`/history/${trimmed}`);
+}
+
 function extractToolPathLabel(toolName: string, args: Record<string, unknown>): string {
     const candidate =
         args.path
@@ -317,6 +342,12 @@ function extractToolPathLabel(toolName: string, args: Record<string, unknown>): 
     if (typeof candidate === 'string' && candidate.trim()) {
         return candidate.trim();
     }
+    if (toolName === 'read_history') {
+        const chunkPath = resolveHistoryChunkArgPath(args.chunk);
+        if (chunkPath) {
+            return chunkPath;
+        }
+    }
     if (typeof args.query === 'string' && args.query.trim()) {
         return `${toolName}:${args.query.trim()}`;
     }
@@ -324,10 +355,416 @@ function extractToolPathLabel(toolName: string, args: Record<string, unknown>): 
 }
 
 function extractEvictableVfsPath(toolName: string, args: Record<string, unknown>): string | null {
-    if (toolName === 'read_file' || toolName === 'read_history') {
+    if (toolName === 'read_file') {
         return tryNormalizePath(args.path ?? args.filePath);
     }
+    if (toolName === 'read_history') {
+        return tryNormalizePath(args.path ?? args.filePath) ?? resolveHistoryChunkArgPath(args.chunk);
+    }
     return null;
+}
+
+const TRANSIENT_PROMPT_TAG_RE =
+    /<(lore-hint|side-hint|side-brief|turn-brief|dynamic-reminders|workspace-notice|workspace-instructions-notice|workspace-doc-updates|workspace-shared-updates)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi;
+
+export interface CleanChunkMessageOptions {
+    /** Message origin (`'user'` or `'assistant'`) for `'compact'` regex sender filtering. */
+    sender?: 'user' | 'assistant';
+    /** Optional regex pipeline or rule list applied with `stage: 'compact'`. */
+    regex?: RegexPipeline | readonly RegexRule[];
+    /** Strip Layer 2 transient prompt XML blocks (defaults to `true` unless `sender === 'assistant'`). */
+    stripTransientTags?: boolean;
+}
+
+export interface CleanArchivedMessage {
+    role: 'user' | 'assistant';
+    name?: string;
+    content: string;
+}
+
+export interface CleanArchivedTurn {
+    index: number;
+    messages: CleanArchivedMessage[];
+}
+
+export interface ChunkFormatOptions {
+    /** Optional regex pipeline or rule list applied with `stage: 'compact'`. */
+    regex?: RegexPipeline | readonly RegexRule[];
+    /**
+     * Optional fallback resolver returning the host chat assistant text for a compacted turn
+     * (used when `/output.md` was mutated incrementally without an in-turn base or when the
+     * assistant turn has no inline narrative text).
+     */
+    resolveHostAssistantMessage?: (turn: Layer1TurnGroup, turnIndex: number) => string | null | undefined;
+}
+
+/**
+ * Strip transient Layer 2 injected XML blocks (`<lore-hint>`, `<side-hint>`,
+ * `<side-brief>`, `<turn-brief>`, `<dynamic-reminders>`, `<workspace-notice>`, etc.)
+ * so archived conversation chunks contain only clean user dialogue.
+ */
+export function stripTransientPromptTags(text: string): string {
+    if (!text) {
+        return '';
+    }
+    return text
+        .replace(TRANSIENT_PROMPT_TAG_RE, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+function applyCompactStageRegex(
+    text: string,
+    sender: 'user' | 'assistant' | undefined,
+    regex?: RegexPipeline | readonly RegexRule[],
+): string {
+    if (!regex || !text) {
+        return text;
+    }
+    if (Array.isArray(regex)) {
+        return regex.length > 0
+            ? applyRegexRules(text, regex, { stage: 'compact', sender })
+            : text;
+    }
+    if (typeof (regex as RegexPipeline).run === 'function') {
+        return (regex as RegexPipeline).run(text, { stage: 'compact', sender });
+    }
+    return text;
+}
+
+/**
+ * Clean a single chat message for `/history/chunk-NNN.md` archival:
+ * 1. Strips accidental `formatFileReadResult` envelopes or sequential `N| ` line prefixes.
+ * 2. Strips transient Layer 2 XML hint blocks (enabled by default for user/unspecified messages).
+ * 3. Applies `'compact'` stage regex rules (`applyToUser` / `applyToAssistant` aware).
+ */
+export function cleanMessageForChunkArchive(
+    text: string,
+    options: CleanChunkMessageOptions = {},
+): string {
+    if (!text) {
+        return '';
+    }
+    let current = stripFormattedReadLineNumbers(text);
+    const shouldStripTags = options.stripTransientTags ?? (options.sender !== 'assistant');
+    if (shouldStripTags) {
+        current = stripTransientPromptTags(current);
+    }
+    current = applyCompactStageRegex(current, options.sender, options.regex);
+    current = stripFormattedReadLineNumbers(current);
+    return current.trim();
+}
+
+function didToolResultFail(toolMsg: CanonicalMessage | undefined): boolean {
+    if (!toolMsg) {
+        return false;
+    }
+    const raw = contentToText(toolMsg.content).trim();
+    if (!raw.startsWith('{')) {
+        return false;
+    }
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return (parsed as Record<string, unknown>).ok === false;
+        }
+    } catch {
+        // Non-JSON tool output is not treated as structured failure
+    }
+    return false;
+}
+
+function extractEditOperationsFromArgs(args: Record<string, unknown>): readonly ToolEditOperation[] {
+    if (Array.isArray(args.edits) && args.edits.length > 0) {
+        const ops: ToolEditOperation[] = [];
+        for (const item of args.edits) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) {
+                continue;
+            }
+            const rec = item as Record<string, unknown>;
+            if (typeof rec.search !== 'string' || typeof rec.replace !== 'string') {
+                continue;
+            }
+            const startLine =
+                typeof rec.start_line === 'number'
+                    ? rec.start_line
+                    : typeof rec.startLine === 'number'
+                        ? rec.startLine
+                        : undefined;
+            const endLine =
+                typeof rec.end_line === 'number'
+                    ? rec.end_line
+                    : typeof rec.endLine === 'number'
+                        ? rec.endLine
+                        : undefined;
+            const replaceAll =
+                typeof rec.replace_all === 'boolean'
+                    ? rec.replace_all
+                    : typeof rec.replaceAll === 'boolean'
+                        ? rec.replaceAll
+                        : undefined;
+            ops.push({
+                search: rec.search,
+                replace: rec.replace,
+                ...(startLine !== undefined ? { startLine } : {}),
+                ...(endLine !== undefined ? { endLine } : {}),
+                ...(replaceAll !== undefined ? { replaceAll } : {}),
+            });
+        }
+        return ops;
+    }
+
+    if (typeof args.search === 'string' && typeof args.replace === 'string') {
+        const startLine =
+            typeof args.start_line === 'number'
+                ? args.start_line
+                : typeof args.startLine === 'number'
+                    ? args.startLine
+                    : undefined;
+        const endLine =
+            typeof args.end_line === 'number'
+                ? args.end_line
+                : typeof args.endLine === 'number'
+                    ? args.endLine
+                    : undefined;
+        const replaceAll =
+            typeof args.replace_all === 'boolean'
+                ? args.replace_all
+                : typeof args.replaceAll === 'boolean'
+                    ? args.replaceAll
+                    : undefined;
+        return resolveEditOperations(args.search, args.replace, {
+            ...(startLine !== undefined ? { startLine } : {}),
+            ...(endLine !== undefined ? { endLine } : {}),
+            ...(replaceAll !== undefined ? { replaceAll } : {}),
+        });
+    }
+
+    return [];
+}
+
+function extractCleanTurnMessages(
+    turn: Layer1TurnGroup,
+    turnIndex: number,
+    options: ChunkFormatOptions,
+): CleanArchivedMessage[] {
+    const toolResultsById = new Map<string, CanonicalMessage>();
+    for (const msg of turn.messages) {
+        if (msg.role === 'tool' && msg.toolCallId) {
+            toolResultsById.set(msg.toolCallId, msg);
+        }
+    }
+
+    // 1. Reconstruct final `/output.md` / reply-view narrative from non-failed output tool calls.
+    let reconstructedOutput = '';
+    let hasOutputMutation = false;
+    let outputEditReplayFailed = false;
+    let outputAuthorName: string | undefined;
+    let finishTurnResponse: string | undefined;
+
+    for (const msg of turn.messages) {
+        if (msg.role !== 'assistant' || !msg.toolCalls?.length) {
+            continue;
+        }
+        for (const tc of msg.toolCalls) {
+            if (didToolResultFail(tc.id ? toolResultsById.get(tc.id) : undefined)) {
+                continue;
+            }
+            const args = parseToolCallArguments(tc.arguments);
+            const normPath = tryNormalizePath(args.path ?? args.filePath);
+
+            if (tc.name === 'write_file' && normPath === OUTPUT_FILE_PATH && typeof args.content === 'string') {
+                reconstructedOutput = args.content;
+                hasOutputMutation = true;
+                outputEditReplayFailed = false;
+                if (msg.name) {
+                    outputAuthorName = msg.name;
+                }
+            } else if (tc.name === 'append_file' && normPath === OUTPUT_FILE_PATH && typeof args.content === 'string') {
+                reconstructedOutput = `${reconstructedOutput}${args.content}`;
+                hasOutputMutation = true;
+                if (msg.name) {
+                    outputAuthorName = msg.name;
+                }
+            } else if (tc.name === 'edit_file' && normPath === OUTPUT_FILE_PATH) {
+                hasOutputMutation = true;
+                if (msg.name) {
+                    outputAuthorName = msg.name;
+                }
+                const ops = extractEditOperationsFromArgs(args);
+                if (ops.length > 0) {
+                    const applied = applyTextEdits({
+                        path: OUTPUT_FILE_PATH,
+                        content: reconstructedOutput,
+                        edits: ops,
+                    });
+                    if (applied.ok && applied.updatedContent !== undefined) {
+                        reconstructedOutput = applied.updatedContent;
+                    } else {
+                        outputEditReplayFailed = true;
+                    }
+                }
+            } else if (tc.name === 'replace_reply_view' && typeof args.text === 'string') {
+                reconstructedOutput = args.text;
+                hasOutputMutation = true;
+                outputEditReplayFailed = false;
+                if (msg.name) {
+                    outputAuthorName = msg.name;
+                }
+            } else if (tc.name === 'append_reply_view' && typeof args.text === 'string') {
+                const text = args.text;
+                reconstructedOutput = !reconstructedOutput
+                    ? text
+                    : reconstructedOutput.endsWith('\n') || text.startsWith('\n')
+                        ? `${reconstructedOutput}${text}`
+                        : `${reconstructedOutput}\n${text}`;
+                hasOutputMutation = true;
+                if (msg.name) {
+                    outputAuthorName = msg.name;
+                }
+            } else if (tc.name === 'finish_turn' && typeof args.response === 'string' && args.response.trim()) {
+                finishTurnResponse = args.response;
+                if (msg.name) {
+                    outputAuthorName = msg.name;
+                }
+            }
+        }
+    }
+
+    const cleanMessages: CleanArchivedMessage[] = [];
+
+    // 2. Archive ONLY clean user messages (stripping transient Layer 2 XML blocks + compact regex).
+    for (const msg of turn.messages) {
+        if (msg.role !== 'user') {
+            continue;
+        }
+        const cleaned = cleanMessageForChunkArchive(contentToText(msg.content), {
+            sender: 'user',
+            regex: options.regex,
+        });
+        if (cleaned) {
+            cleanMessages.push({
+                role: 'user',
+                ...(msg.name ? { name: msg.name } : {}),
+                content: cleaned,
+            });
+        }
+    }
+
+    // 3. Archive ONLY clean assistant narrative:
+    //    - Prefer reconstructed `/output.md` / reply_view content when output tools were called
+    //      (never leaking intermediate planning chatter or `finish_turn` `step_brief`).
+    //    - Fall back to host chat message via checkpoint/bridge when incremental edit could not
+    //      be replayed from empty base or inline text is empty.
+    //    - Otherwise fall back to the final assistant message without `toolCalls`.
+    const finalPlainAssistant = [...turn.messages]
+        .reverse()
+        .find((m) => m.role === 'assistant' && !(m.toolCalls && m.toolCalls.length > 0));
+
+    let rawAssistantText = '';
+    if (hasOutputMutation) {
+        if (outputEditReplayFailed || !reconstructedOutput.trim()) {
+            const hostReply = options.resolveHostAssistantMessage?.(turn, turnIndex);
+            rawAssistantText = hostReply && hostReply.trim() ? hostReply : reconstructedOutput;
+        } else {
+            rawAssistantText = reconstructedOutput;
+        }
+    } else if (finalPlainAssistant) {
+        const plainText = contentToText(finalPlainAssistant.content);
+        if (plainText.trim()) {
+            rawAssistantText = plainText;
+        } else {
+            const hostReply = options.resolveHostAssistantMessage?.(turn, turnIndex);
+            rawAssistantText = hostReply && hostReply.trim() ? hostReply : (finishTurnResponse ?? '');
+        }
+    } else if (finishTurnResponse) {
+        rawAssistantText = finishTurnResponse;
+    } else {
+        const hostReply = options.resolveHostAssistantMessage?.(turn, turnIndex);
+        if (hostReply && hostReply.trim()) {
+            rawAssistantText = hostReply;
+        }
+    }
+
+    const cleanedAssistant = cleanMessageForChunkArchive(rawAssistantText, {
+        sender: 'assistant',
+        regex: options.regex,
+    });
+    if (cleanedAssistant) {
+        const authorName = finalPlainAssistant?.name ?? outputAuthorName;
+        cleanMessages.push({
+            role: 'assistant',
+            ...(authorName ? { name: authorName } : {}),
+            content: cleanedAssistant,
+        });
+    }
+
+    return cleanMessages;
+}
+
+/**
+ * Extract clean user & assistant chat turns for `/history/chunk-NNN.md` archival,
+ * excluding all `role: 'tool'` results, `toolCalls` payloads, transient Layer 2 hints,
+ * internal assistant planning/step_brief chatter, and empty turns.
+ */
+export function extractCleanTurnsForChunk(
+    turns: readonly Layer1TurnGroup[],
+    options: ChunkFormatOptions = {},
+): CleanArchivedTurn[] {
+    const cleaned: CleanArchivedTurn[] = [];
+    for (let idx = 0; idx < turns.length; idx += 1) {
+        const messages = extractCleanTurnMessages(turns[idx], idx, options);
+        if (messages.length > 0) {
+            cleaned.push({
+                index: cleaned.length,
+                messages,
+            });
+        }
+    }
+    return cleaned;
+}
+
+function renderCleanTurnsAsChunkMarkdown(
+    chunkNumber: number,
+    cleanTurns: readonly CleanArchivedTurn[],
+): string {
+    const totalMessages = cleanTurns.reduce((acc, t) => acc + t.messages.length, 0);
+    const lines: string[] = [
+        `# Archived History Chunk ${String(chunkNumber).padStart(3, '0')}`,
+        '',
+        `- Turns: ${cleanTurns.length}`,
+        `- Messages: ${totalMessages}`,
+        '',
+    ];
+
+    cleanTurns.forEach((turn, idx) => {
+        lines.push(`## Turn ${idx + 1}`);
+        for (const msg of turn.messages) {
+            if (msg.role === 'user') {
+                lines.push(`### User${msg.name ? ` (${msg.name})` : ''}`);
+            } else {
+                lines.push(`### Assistant${msg.name ? ` (${msg.name})` : ''}`);
+            }
+            lines.push(msg.content);
+            lines.push('');
+        }
+    });
+
+    return lines.join('\n').trimEnd() + '\n';
+}
+
+/**
+ * Format compacted Layer 1 turn groups into clean unnumbered Markdown for `/history/chunk-NNN.md`,
+ * preserving ONLY clean user & assistant chat messages with transient prompt tags stripped and
+ * optional `'compact'` stage regex rules applied.
+ */
+export function formatTurnsAsChunkMarkdown(
+    chunkNumber: number,
+    turns: readonly Layer1TurnGroup[],
+    options: ChunkFormatOptions = {},
+): string {
+    const cleanTurns = extractCleanTurnsForChunk(turns, options);
+    return renderCleanTurnsAsChunkMarkdown(chunkNumber, cleanTurns);
 }
 
 function contentToText(content: string | CanonicalContentPart[]): string {
@@ -396,57 +833,9 @@ function collectReadFilePathsFromTurns(turns: readonly Layer1TurnGroup[]): Set<s
     return paths;
 }
 
-function renderChunkMarkdown(chunkNumber: number, turns: readonly Layer1TurnGroup[]): string {
-    const totalMessages = turns.reduce((acc, t) => acc + t.messages.length, 0);
-    const lines: string[] = [
-        `# Archived History Chunk ${String(chunkNumber).padStart(3, '0')}`,
-        '',
-        `- Turns: ${turns.length}`,
-        `- Messages: ${totalMessages}`,
-        '',
-    ];
-
-    turns.forEach((turn, idx) => {
-        lines.push(`## Turn ${idx + 1}`);
-        for (const msg of turn.messages) {
-            const text = contentToText(msg.content).trim();
-            if (msg.role === 'user') {
-                lines.push(`### User${msg.name ? ` (${msg.name})` : ''}`);
-                if (text) {
-                    lines.push(text);
-                }
-            } else if (msg.role === 'assistant') {
-                lines.push(`### Assistant${msg.name ? ` (${msg.name})` : ''}`);
-                if (text) {
-                    lines.push(text);
-                }
-                if (msg.toolCalls?.length) {
-                    for (const tc of msg.toolCalls) {
-                        lines.push(`- ToolCall \`${tc.name}\` (${tc.id}): \`${tc.arguments}\``);
-                    }
-                }
-            } else if (msg.role === 'tool') {
-                const label = msg.toolName ?? msg.toolCallId ?? 'tool';
-                lines.push(`### Tool Result (${label})`);
-                if (text) {
-                    lines.push(text);
-                }
-            } else {
-                lines.push('### System');
-                if (text) {
-                    lines.push(text);
-                }
-            }
-            lines.push('');
-        }
-    });
-
-    return lines.join('\n').trimEnd() + '\n';
-}
-
 function buildDeterministicFallbackSummary(
     chunkNumber: number,
-    turns: readonly Layer1TurnGroup[],
+    cleanTurns: readonly CleanArchivedTurn[],
     priorSummary: string,
 ): string {
     const lines: string[] = [];
@@ -454,16 +843,16 @@ function buildDeterministicFallbackSummary(
         lines.push(priorSummary.trim());
         lines.push('');
     }
-    lines.push(`### 归档块 Chunk-${String(chunkNumber).padStart(3, '0')} (${turns.length} 轮)`);
-    turns.forEach((turn, idx) => {
+    lines.push(`### 归档块 Chunk-${String(chunkNumber).padStart(3, '0')} (${cleanTurns.length} 轮)`);
+    cleanTurns.forEach((turn, idx) => {
         const userMsg = turn.messages.find((m) => m.role === 'user');
         const assistantMsgs = turn.messages.filter((m) => m.role === 'assistant');
         const finalAssistant = assistantMsgs[assistantMsgs.length - 1];
         const userSnippet = userMsg
-            ? contentToText(userMsg.content).replace(/\s+/g, ' ').trim().slice(0, 120)
+            ? userMsg.content.replace(/\s+/g, ' ').trim().slice(0, 120)
             : '';
         const assistantSnippet = finalAssistant
-            ? contentToText(finalAssistant.content).replace(/\s+/g, ' ').trim().slice(0, 140)
+            ? finalAssistant.content.replace(/\s+/g, ' ').trim().slice(0, 140)
             : '';
         lines.push(`- Turn ${idx + 1}: 用户「${userSnippet}」 → 回复「${assistantSnippet}」`);
     });
@@ -575,16 +964,25 @@ function formatFallbackSummaryMessage(
  */
 export class WatermarkCompactor {
     private readonly vfs: VirtualFileSystem;
+    private readonly bridge: HostBridge;
     private readonly hashTextFn: (text: string) => Promise<string>;
+    private defaultRegex?: RegexPipeline | readonly RegexRule[];
 
     constructor(options: {
         vfs: VirtualFileSystem;
         bridge?: HostBridge;
         hashText?: (text: string) => Promise<string>;
+        regex?: RegexPipeline | readonly RegexRule[];
     }) {
         this.vfs = options.vfs;
-        const bridge = options.bridge ?? options.vfs.bridge;
-        this.hashTextFn = options.hashText ?? ((text: string) => bridge.hashText(text));
+        this.bridge = options.bridge ?? options.vfs.bridge;
+        this.hashTextFn = options.hashText ?? ((text: string) => this.bridge.hashText(text));
+        this.defaultRegex = options.regex;
+    }
+
+    /** Set or replace the default `'compact'` stage regex pipeline/rules used when `options.regex` is omitted. */
+    setRegex(regex?: RegexPipeline | readonly RegexRule[]): void {
+        this.defaultRegex = regex;
     }
 
     /** Check whether `estimatedTokens` exceeds `watermark.high`. */
@@ -728,8 +1126,18 @@ export class WatermarkCompactor {
 
         const nextChunkNumber = archivedTurns.length > 0 ? prevChunk + 1 : prevChunk;
         const chunkPath = archivedTurns.length > 0 ? formatChunkVfsPath(nextChunkNumber) : undefined;
+        const effectiveRegex = options.regex ?? this.defaultRegex;
+        const turnHostTargets = archivedTurns.length > 0
+            ? this.resolveTurnCheckpointTargets(trajectoryStore, agentId, headerCount, prevChunk, archivedTurns)
+            : [];
+        const cleanArchivedTurns = archivedTurns.length > 0
+            ? extractCleanTurnsForChunk(archivedTurns, {
+                regex: effectiveRegex,
+                resolveHostAssistantMessage: (_turn, idx) => this.readHostAssistantReply(turnHostTargets[idx]),
+            })
+            : [];
         const chunkMarkdown = archivedTurns.length > 0
-            ? renderChunkMarkdown(nextChunkNumber, archivedTurns)
+            ? renderCleanTurnsAsChunkMarkdown(nextChunkNumber, cleanArchivedTurns)
             : '';
 
         let headerMessage: CanonicalMessage | null = null;
@@ -753,7 +1161,7 @@ export class WatermarkCompactor {
                     } else {
                         summaryContentToWrite = buildDeterministicFallbackSummary(
                             nextChunkNumber,
-                            archivedTurns,
+                            cleanArchivedTurns,
                             priorSummary,
                         );
                     }
@@ -999,6 +1407,61 @@ export class WatermarkCompactor {
             foldedPaths,
             activeUnfoldedReadPaths,
         };
+    }
+
+    private resolveTurnCheckpointTargets(
+        trajectoryStore: TrajectoryStore,
+        agentId: string,
+        headerCount: number,
+        archivedUpToChunk: number,
+        archivedTurns: readonly Layer1TurnGroup[],
+    ): Array<MessageTarget | undefined> {
+        const checkpoints = trajectoryStore.listCheckpoints(agentId);
+        if (checkpoints.size === 0 || archivedTurns.length === 0) {
+            return [];
+        }
+
+        const chat = this.bridge.getChat();
+        const byEndCount = new Map<number, MessageTarget>();
+        for (const [branchKey, cp] of checkpoints.entries()) {
+            if (cp.archivedUpToChunk !== archivedUpToChunk) {
+                continue;
+            }
+            const parsed = parseBranchKey(branchKey);
+            if (!parsed) {
+                continue;
+            }
+            const existing = byEndCount.get(cp.messageCount);
+            if (!existing) {
+                byEndCount.set(cp.messageCount, parsed);
+                continue;
+            }
+            // Prefer the checkpoint matching the host message's currently active swipe.
+            const activeSwipe = chat[parsed.messageId]?.swipeId;
+            if (activeSwipe !== undefined && parsed.swipeId === activeSwipe) {
+                byEndCount.set(cp.messageCount, parsed);
+            }
+        }
+
+        const targets: Array<MessageTarget | undefined> = [];
+        let runningCount = headerCount;
+        for (const turn of archivedTurns) {
+            runningCount += turn.messages.length;
+            targets.push(byEndCount.get(runningCount));
+        }
+        return targets;
+    }
+
+    private readHostAssistantReply(target: MessageTarget | undefined): string | null {
+        if (!target) {
+            return null;
+        }
+        const chat = this.bridge.getChat();
+        const snap = chat[target.messageId];
+        if (!snap || snap.isUser) {
+            return null;
+        }
+        return this.bridge.readChatMessage(target);
     }
 
     private async computeHash(text: string): Promise<string> {

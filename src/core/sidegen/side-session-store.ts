@@ -2,12 +2,16 @@ import type { HostBridge } from '@/core/bridge';
 import { TrajectoryStore, estimateRequestTokens } from '@/core/context';
 import {
     type BranchKey,
+    type CanonicalContentPart,
+    type MediaAttachment,
+    type MediaAttachmentType,
     type MessageTarget,
     type SideSessionAutoBridge,
     type SideSessionConfig,
     type SideSessionFilter,
     type SideSessionInfo,
     type SideSessionScope,
+    type SideSessionTranscriptEntry,
     parseBranchKey,
     toBranchKey,
 } from '@/core/types';
@@ -33,12 +37,14 @@ export interface SideSessionBranchCheckpoint {
     turns: number;
     estimatedTokens: number;
     lastCacheHitRate?: string;
+    transcript?: SideSessionTranscriptEntry[];
     updatedAt: number;
 }
 
 export interface PersistedSideSessionRecord {
     config: SideSessionConfig;
     checkpoints?: Record<BranchKey, SideSessionBranchCheckpoint>;
+    transcript?: SideSessionTranscriptEntry[];
 }
 
 export interface PersistedSideSessionStore {
@@ -57,6 +63,8 @@ export interface SideSessionStoreOptions {
 export interface SaveSideSessionOptions {
     recordCheckpoint?: boolean;
     checkpointTarget?: MessageTarget;
+    /** Optional explicit transcript entries (including model-emitted `media`) to persist; `null` clears persisted transcript. */
+    transcript?: SideSessionTranscriptEntry[] | null;
 }
 
 export interface SideSessionRollbackOptions {
@@ -78,6 +86,191 @@ export interface SideSessionRollbackResult {
 interface InternalSideSessionEntry {
     config: SideSessionConfig;
     checkpoints: Map<BranchKey, SideSessionBranchCheckpoint>;
+    transcript?: SideSessionTranscriptEntry[];
+}
+
+const VALID_MEDIA_TYPES = new Set<MediaAttachmentType>(['image', 'audio', 'video', 'file']);
+
+function cloneMediaAttachment(item: MediaAttachment): MediaAttachment {
+    return {
+        type: item.type,
+        url: item.url,
+        ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
+        ...(item.name !== undefined ? { name: item.name } : {}),
+        ...(item.caption !== undefined ? { caption: item.caption } : {}),
+        ...(item.inline !== undefined ? { inline: item.inline } : {}),
+        ...(item.thoughtSignature !== undefined ? { thoughtSignature: item.thoughtSignature } : {}),
+        ...(item.extra !== undefined ? { extra: canonicalClone(item.extra) } : {}),
+    };
+}
+
+function cloneTranscriptEntry(entry: SideSessionTranscriptEntry): SideSessionTranscriptEntry {
+    const media =
+        Array.isArray(entry.media) && entry.media.length > 0
+            ? entry.media.map(cloneMediaAttachment)
+            : undefined;
+    return {
+        role: entry.role,
+        content: entry.content,
+        ...(media ? { media } : {}),
+        ...(entry.timestamp !== undefined ? { timestamp: entry.timestamp } : {}),
+    };
+}
+
+function deserializeMediaAttachment(raw: unknown): MediaAttachment | null {
+    if (!isPlainRecord(raw)) {
+        return null;
+    }
+    const type = raw.type;
+    if (typeof type !== 'string' || !VALID_MEDIA_TYPES.has(type as MediaAttachmentType)) {
+        return null;
+    }
+    const url = typeof raw.url === 'string' ? raw.url.trim() : '';
+    if (!url) {
+        return null;
+    }
+    return {
+        type: type as MediaAttachmentType,
+        url,
+        ...(typeof raw.mimeType === 'string' && raw.mimeType ? { mimeType: raw.mimeType } : {}),
+        ...(typeof raw.name === 'string' && raw.name ? { name: raw.name } : {}),
+        ...(typeof raw.caption === 'string' && raw.caption ? { caption: raw.caption } : {}),
+        ...(typeof raw.inline === 'boolean' ? { inline: raw.inline } : {}),
+        ...(typeof raw.thoughtSignature === 'string' && raw.thoughtSignature
+            ? { thoughtSignature: raw.thoughtSignature }
+            : {}),
+        ...(isPlainRecord(raw.extra) ? { extra: canonicalClone(raw.extra) } : {}),
+    };
+}
+
+function deserializeTranscriptList(raw: unknown): SideSessionTranscriptEntry[] | undefined {
+    if (!Array.isArray(raw)) {
+        return undefined;
+    }
+    const out: SideSessionTranscriptEntry[] = [];
+    for (const item of raw) {
+        if (!isPlainRecord(item)) {
+            continue;
+        }
+        const role = item.role;
+        if (role !== 'system' && role !== 'user' && role !== 'assistant') {
+            continue;
+        }
+        const content = typeof item.content === 'string' ? item.content : '';
+        const media = Array.isArray(item.media)
+            ? item.media
+                  .map(deserializeMediaAttachment)
+                  .filter((m): m is MediaAttachment => m !== null)
+            : [];
+        const timestamp =
+            typeof item.timestamp === 'number' && Number.isFinite(item.timestamp)
+                ? Math.floor(item.timestamp)
+                : undefined;
+        out.push({
+            role,
+            content,
+            ...(media.length > 0 ? { media } : {}),
+            ...(timestamp !== undefined ? { timestamp } : {}),
+        });
+    }
+    return out;
+}
+
+export function extractMediaFromCanonicalContent(
+    content: string | CanonicalContentPart[],
+): MediaAttachment[] {
+    if (typeof content === 'string') {
+        return [];
+    }
+    const media: MediaAttachment[] = [];
+    for (const part of content) {
+        if (part.type === 'text') {
+            continue;
+        }
+        if (part.type === 'image' || part.type === 'audio' || part.type === 'video') {
+            const fallbackMime =
+                part.type === 'image'
+                    ? 'image/png'
+                    : part.type === 'audio'
+                        ? 'audio/wav'
+                        : 'video/mp4';
+            const mimeType = part.mimeType ?? fallbackMime;
+            const trimmedUrl = part.url?.trim();
+            const trimmedData = part.data?.trim();
+            const url =
+                trimmedUrl
+                || (trimmedData
+                    ? trimmedData.startsWith('data:') || /^(?:https?:\/\/|blob:|gs:\/\/|\/)/i.test(trimmedData)
+                        ? trimmedData
+                        : `data:${mimeType};base64,${trimmedData}`
+                    : '');
+            if (!url) {
+                continue;
+            }
+            media.push({
+                type: part.type,
+                url,
+                ...(part.mimeType ? { mimeType: part.mimeType } : { mimeType }),
+                ...(part.filename ? { name: part.filename } : {}),
+                inline: url.startsWith('data:'),
+                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+            });
+        } else if (part.type === 'image_url' && part.imageUrl) {
+            media.push({
+                type: 'image',
+                url: part.imageUrl,
+                inline: part.imageUrl.startsWith('data:'),
+                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+            });
+        } else if (part.type === 'input_audio' && part.data) {
+            const mimeType = part.mimeType ?? `audio/${part.format || 'mpeg'}`;
+            const url = part.data.startsWith('data:')
+                ? part.data
+                : `data:${mimeType};base64,${part.data}`;
+            media.push({
+                type: 'audio',
+                url,
+                mimeType,
+                ...(part.filename ? { name: part.filename } : {}),
+                inline: true,
+                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+            });
+        } else if (part.type === 'video_url' && part.videoUrl) {
+            media.push({
+                type: 'video',
+                url: part.videoUrl,
+                ...(part.mimeType ? { mimeType: part.mimeType } : {}),
+                ...(part.filename ? { name: part.filename } : {}),
+                inline: part.videoUrl.startsWith('data:'),
+                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+            });
+        } else if (part.type === 'file' && part.data) {
+            const mimeType = part.mimeType ?? 'application/octet-stream';
+            const url =
+                part.data.startsWith('data:') || /^(?:https?:\/\/|blob:|gs:\/\/|\/)/i.test(part.data)
+                    ? part.data
+                    : `data:${mimeType};base64,${part.data}`;
+            media.push({
+                type: 'file',
+                url,
+                ...(part.mimeType ? { mimeType: part.mimeType } : {}),
+                ...(part.filename ? { name: part.filename } : {}),
+                inline: url.startsWith('data:'),
+                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+            });
+        }
+    }
+    return media;
+}
+
+export function extractTextFromCanonicalContent(content: string | CanonicalContentPart[]): string {
+    if (typeof content === 'string') {
+        return content;
+    }
+    return content
+        .filter((p): p is Extract<CanonicalContentPart, { type: 'text' }> => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n');
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -165,6 +358,9 @@ function cloneCheckpoint(cp: SideSessionBranchCheckpoint): SideSessionBranchChec
         turns: cp.turns,
         estimatedTokens: cp.estimatedTokens,
         ...(cp.lastCacheHitRate !== undefined ? { lastCacheHitRate: cp.lastCacheHitRate } : {}),
+        ...(cp.transcript !== undefined
+            ? { transcript: cp.transcript.map(cloneTranscriptEntry) }
+            : {}),
         updatedAt: cp.updatedAt,
     };
 }
@@ -262,6 +458,7 @@ function deserializeSessionEntry(
                 continue;
             }
             const cpKey = toBranchKey(cpTarget);
+            const cpTranscript = deserializeTranscriptList(rawCp.transcript);
             checkpoints.set(cpKey, {
                 target: cpTarget,
                 turns:
@@ -277,6 +474,7 @@ function deserializeSessionEntry(
                 ...(typeof rawCp.lastCacheHitRate === 'string'
                     ? { lastCacheHitRate: rawCp.lastCacheHitRate }
                     : {}),
+                ...(cpTranscript !== undefined ? { transcript: cpTranscript } : {}),
                 updatedAt:
                     typeof rawCp.updatedAt === 'number' && Number.isFinite(rawCp.updatedAt)
                         ? Math.floor(rawCp.updatedAt)
@@ -285,7 +483,12 @@ function deserializeSessionEntry(
         }
     }
 
-    return { config, checkpoints };
+    const transcript = deserializeTranscriptList(raw.transcript);
+    return {
+        config,
+        checkpoints,
+        ...(transcript !== undefined ? { transcript } : {}),
+    };
 }
 
 function compareCodeUnits(a: string, b: string): number {
@@ -399,10 +602,17 @@ export class SideSessionStore {
         const existing = this.entries.get(config.id);
         const cloned = cloneSessionConfig(config);
         const checkpoints = existing ? existing.checkpoints : new Map<BranchKey, SideSessionBranchCheckpoint>();
+        const transcript =
+            opts.transcript === null
+                ? undefined
+                : opts.transcript !== undefined
+                    ? opts.transcript.map(cloneTranscriptEntry)
+                    : existing?.transcript;
 
         const entry: InternalSideSessionEntry = {
             config: cloned,
             checkpoints,
+            ...(transcript !== undefined ? { transcript } : {}),
         };
         this.entries.set(cloned.id, entry);
 
@@ -413,6 +623,63 @@ export class SideSessionStore {
 
         this.persistToHost();
         return cloneSessionConfig(cloned);
+    }
+
+    /** Persist an explicit transcript snapshot (preserving `media?: MediaAttachment[]`) for a session. */
+    setTranscript(
+        sessionId: string,
+        entries: readonly SideSessionTranscriptEntry[] | null,
+    ): boolean {
+        this.syncWithHostMetadata();
+        const entry = this.entries.get(sessionId);
+        if (!entry) {
+            return false;
+        }
+        if (entries === null) {
+            delete entry.transcript;
+        } else {
+            entry.transcript = entries.map(cloneTranscriptEntry);
+        }
+        this.persistToHost();
+        return true;
+    }
+
+    /**
+     * Read transcript entries for a session (including persisted `media?: MediaAttachment[]`),
+     * falling back to projecting `TrajectoryStore` Layer 0 + Layer 1 messages.
+     */
+    getTranscript(sessionId: string): SideSessionTranscriptEntry[] {
+        this.syncWithHostMetadata();
+        const entry = this.entries.get(sessionId);
+        if (!entry) {
+            return [];
+        }
+        if (entry.transcript) {
+            return entry.transcript.map(cloneTranscriptEntry);
+        }
+
+        const threadId = toSideThreadId(entry.config.id);
+        const frozen = this.trajectoryStore.getFrozenPrefix(threadId);
+        const layer0 = frozen?.messages ?? (
+            entry.config.systemPrompt.trim()
+                ? [{ role: 'system' as const, content: entry.config.systemPrompt.trim() }]
+                : []
+        );
+        const layer1 = this.trajectoryStore.getMessages(threadId);
+        const all = [...layer0, ...layer1];
+
+        const transcript: SideSessionTranscriptEntry[] = [];
+        for (const msg of all) {
+            if (msg.role === 'system' || msg.role === 'user' || msg.role === 'assistant') {
+                const media = extractMediaFromCanonicalContent(msg.content);
+                transcript.push({
+                    role: msg.role,
+                    content: extractTextFromCanonicalContent(msg.content),
+                    ...(media.length > 0 ? { media } : {}),
+                });
+            }
+        }
+        return transcript;
     }
 
     /** Explicitly record a branch checkpoint for a `branch`-scoped session at `target`. */
@@ -532,6 +799,11 @@ export class SideSessionStore {
                 } else {
                     delete entry.config.lastCacheHitRate;
                 }
+                if (bestCp.transcript !== undefined) {
+                    entry.transcript = bestCp.transcript.map(cloneTranscriptEntry);
+                } else {
+                    delete entry.transcript;
+                }
             } else {
                 // Reset Layer 1 to empty while keeping frozen Layer 0 prefix intact.
                 if (this.trajectoryStore.hasThread(threadId)) {
@@ -546,6 +818,7 @@ export class SideSessionStore {
                 entry.config.anchor = { messageId: anchor.messageId, swipeId: anchor.swipeId };
                 entry.config.updatedAt = Math.floor(this.nowFn());
                 delete entry.config.lastCacheHitRate;
+                delete entry.transcript;
             }
 
             rolledBackSessionIds.push(entry.config.id);
@@ -619,6 +892,11 @@ export class SideSessionStore {
                 } else {
                     delete entry.config.lastCacheHitRate;
                 }
+                if (bestCp.transcript !== undefined) {
+                    entry.transcript = bestCp.transcript.map(cloneTranscriptEntry);
+                } else {
+                    delete entry.transcript;
+                }
             } else {
                 const frozen = this.trajectoryStore.getFrozenPrefix(threadId);
                 const layer0 = frozen?.messages ?? [
@@ -633,6 +911,7 @@ export class SideSessionStore {
                 };
                 entry.config.updatedAt = Math.floor(this.nowFn());
                 delete entry.config.lastCacheHitRate;
+                delete entry.transcript;
             }
         }
 
@@ -652,6 +931,9 @@ export class SideSessionStore {
             const record: PersistedSideSessionRecord = {
                 config: canonicalClone(cloneSessionConfig(entry.config)),
             };
+            if (entry.transcript && entry.transcript.length > 0) {
+                record.transcript = canonicalClone(entry.transcript.map(cloneTranscriptEntry));
+            }
             if (entry.config.scope === 'branch' && entry.checkpoints.size > 0) {
                 const cps: Record<BranchKey, SideSessionBranchCheckpoint> = {};
                 const sortedKeys = Array.from(entry.checkpoints.keys()).sort(compareCodeUnits);
@@ -696,6 +978,9 @@ export class SideSessionStore {
             estimatedTokens: entry.config.estimatedTokens,
             ...(entry.config.lastCacheHitRate !== undefined
                 ? { lastCacheHitRate: entry.config.lastCacheHitRate }
+                : {}),
+            ...(entry.transcript !== undefined
+                ? { transcript: entry.transcript.map(cloneTranscriptEntry) }
                 : {}),
             updatedAt: entry.config.updatedAt,
         };

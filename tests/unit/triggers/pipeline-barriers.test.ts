@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AgentRunner } from '@/core/agents';
 import type { LLMRequest } from '@/core/bridge';
 import {
     createDefaultConnection,
@@ -8,6 +9,7 @@ import {
 } from '@/core/config';
 import { TrajectoryStore } from '@/core/context';
 import { TraceLogger } from '@/core/logger';
+import { TailRadar } from '@/core/lore';
 import {
     buildWorldInfoTriggerRuleId,
     DecoratorCompiler,
@@ -2938,4 +2940,256 @@ describe('PipelineOrchestrator & 3-Tier BarrierCoordinator', () => {
         expect(sameResults[0].output).toContain('forest_cabin.webp');
         expect(crossResults[0].output).toContain('night_sky.webp');
     }, 15_000);
+
+    it('clears/prunes loreTimedEffects on swipe & regenerate and passes active preset compact-stage regex into watermark compaction', async () => {
+        const { bridge, settings, preset, transport, orchestrator } = createPipelineFixture({
+            watermark: { high: 120, low: 50 },
+        });
+        const activePreset = settings.presets[preset.id];
+        activePreset.regexRules.push({
+            id: 'strip_compact_tag',
+            name: 'Strip Compact Tag',
+            pattern: '/\\[COMPACT_NOISE:[^\\]]+\\]/g',
+            replace: '',
+            stage: 'compact',
+            applyToUser: true,
+            applyToAssistant: true,
+            enabled: true,
+        });
+
+        // Seed branch-aware timed effect state and verify swipe & regenerate prune cleanly
+        orchestrator.loreTimedEffects.recordActivation({
+            entryKey: 'W/1',
+            currentTurn: 1,
+            sticky: 2,
+            cooldown: 0,
+            target: { messageId: 1, swipeId: 0 },
+        });
+        orchestrator.loreTimedEffects.recordActivation({
+            entryKey: 'W/2',
+            currentTurn: 2,
+            sticky: 1,
+            cooldown: 0,
+            target: { messageId: 3, swipeId: 0 },
+        });
+
+        bridge.pushMessage({ id: 0, name: '沈默', isUser: true, mes: '第一句输入' });
+        bridge.pushMessage({
+            id: 1,
+            name: '林晚',
+            isUser: false,
+            mes: '',
+            swipeId: 0,
+            swipes: ['', ''],
+            swipeInfo: [{}, {}],
+        });
+
+        // Turn 1: produces long text with [COMPACT_NOISE:abc] so maintenance triggers compaction
+        const longReply = `${'这是一段用于触发水印压缩的长叙述内容。'.repeat(12)}[COMPACT_NOISE:abc]保留的关键线索。`;
+        transport.enqueue(
+            writeOutputTurn(longReply, 'w_compact_1'),
+            { content: 'main done 1' },
+            // Compactor summary LLM response
+            { content: '压缩摘要：保留了关键线索。' },
+        );
+
+        const t1 = await orchestrator.runTurn({
+            action: 'normal',
+            target: { messageId: 1, swipeId: 0 },
+            userInput: '第一句输入',
+        });
+        expect(t1.content).toContain('保留的关键线索');
+
+        // Turn 2: forces Turn 1 into archiveable history and triggers maintenance compaction
+        bridge.pushMessage({ id: 2, name: '沈默', isUser: true, mes: '第二句输入' });
+        bridge.pushMessage({ id: 3, name: '林晚', isUser: false, mes: '', swipeId: 0 });
+        transport.enqueue(
+            writeOutputTurn('第二句简短回复。'.repeat(10), 'w_compact_2'),
+            { content: 'main done 2' },
+            { content: '第二轮压缩摘要。' },
+        );
+
+        await orchestrator.runTurn({
+            action: 'normal',
+            target: { messageId: 3, swipeId: 0 },
+            userInput: '第二句输入',
+        });
+        await orchestrator.barrierCoordinator.awaitAllSettled();
+
+        // Compact-stage regex MUST have stripped [COMPACT_NOISE:abc] before archiving /history/chunk-001.md
+        const archivedChunk = await orchestrator.vfs.readFile('/history/chunk-001.md', {
+            target: { messageId: 3, swipeId: 0 },
+        });
+        expect(archivedChunk).toContain('保留的关键线索');
+        expect(archivedChunk).not.toContain('[COMPACT_NOISE:abc]');
+
+        // Verify swipe clears target timed effect and regenerate prunes from messageId onward
+        orchestrator.loreTimedEffects.recordActivation({
+            entryKey: 'W/1',
+            currentTurn: 1,
+            sticky: 2,
+            cooldown: 0,
+            target: { messageId: 1, swipeId: 1 },
+        });
+        transport.enqueue(writeOutputTurn('Swipe回复', 'w_swipe'), { content: 'swipe done' });
+        await orchestrator.runTurn({
+            action: 'swipe',
+            target: { messageId: 1, swipeId: 1 },
+            userInput: '第一句输入',
+        });
+        expect(
+            orchestrator.loreTimedEffects.snapshot().some(
+                (r) => r.entryKey === 'W/1' && r.messageId === 1 && r.swipeId === 1,
+            ),
+        ).toBe(false);
+
+        orchestrator.loreTimedEffects.recordActivation({
+            entryKey: 'W/3',
+            currentTurn: 2,
+            sticky: 2,
+            cooldown: 0,
+            target: { messageId: 3, swipeId: 0 },
+        });
+        transport.enqueue(writeOutputTurn('Regen回复', 'w_regen'), { content: 'regen done' });
+        await orchestrator.runTurn({
+            action: 'regenerate',
+            target: { messageId: 1, swipeId: 0 },
+            userInput: '第一句输入',
+        });
+        expect(
+            orchestrator.loreTimedEffects.snapshot().some(
+                (r) => r.entryKey === 'W/3' && r.messageId === 3,
+            ),
+        ).toBe(false);
+    });
+
+    it('wires loreTimedEffects through externally injected TailRadar & AgentRunner and cleans up on chat_changed/message_deleted/message_swiped', async () => {
+        const stickyLore: RawLoreEntry[] = [
+            {
+                world: 'FogBook',
+                uid: 42,
+                comment: '雾笛暗号',
+                content: '三声雾笛代表老码头船只即将靠岸。',
+                keys: ['雾笛'],
+                keysecondary: [],
+                constant: false,
+                selective: false,
+                disable: false,
+                position: 1,
+                depth: 4,
+                order: 100,
+                role: 0,
+                sticky: 2,
+                cooldown: 2,
+            },
+        ];
+
+        const bridge = new MemoryHostBridge({
+            identity: { userName: '沈默', charName: '林晚' },
+            characterFields: { description: '灰港调查员。' },
+            lorebooks: { FogBook: stickyLore },
+        });
+        const conn = createDefaultConnection({ id: 'conn_main', model: 'test-model', stream: false });
+        const mainAgent = createDefaultMainAgent({
+            id: 'main',
+            connectionId: 'conn_main',
+            sessionMode: 'persistent',
+            enabledTools: ['write_file'],
+            permissions: { read: ['/**'], write: [] },
+        });
+        const preset = createDefaultPreset({
+            id: 'preset_injected',
+            mainAgentId: 'main',
+            agents: { main: mainAgent },
+        });
+        const settings: Settings = createDefaultSettings({
+            runMode: 'takeover',
+            connections: { [conn.id]: conn },
+            currentConnectionId: conn.id,
+            presets: { [preset.id]: preset },
+            currentPresetId: preset.id,
+        });
+
+        const transport = new ScriptedLLMTransport();
+        // Inject TailRadar (with no tracker) & AgentRunner externally — mirrors src/index.ts wiring
+        const injectedRadar = TailRadar.fromBridge(bridge);
+        const injectedRunner = new AgentRunner({
+            bridge,
+            transport,
+            settings: () => settings,
+            tailRadar: injectedRadar,
+        });
+        const orchestrator = new PipelineOrchestrator({
+            bridge,
+            transport,
+            settings: () => settings,
+            tailRadar: injectedRadar,
+            agentRunner: injectedRunner,
+        });
+
+        expect(injectedRadar.getTimedEffectTracker()).toBe(orchestrator.loreTimedEffects);
+
+        const seenLastUserMsgs: string[] = [];
+        const recordAndWrite = (reply: string, id: string) => (req: LLMRequest) => {
+            const lastUser = [...req.messages].reverse().find((m) => m.role === 'user');
+            seenLastUserMsgs.push(String(lastUser?.content ?? ''));
+            return writeOutputTurn(reply, id);
+        };
+
+        // Turn 1 (msg 1#0, depth=1): mentions "雾笛" -> triggers entry & records sticky=1, cooldown=2
+        bridge.pushMessage({ id: 0, name: '沈默', isUser: true, mes: '远方传来雾笛声' });
+        bridge.pushMessage({ id: 1, name: '林晚', isUser: false, mes: '', swipeId: 0 });
+        transport.enqueue(recordAndWrite('第一轮回复', 'w_te_1'), { content: 'done 1' });
+        await orchestrator.runTurn({
+            action: 'normal',
+            target: { messageId: 1, swipeId: 0 },
+            userInput: '远方传来雾笛声',
+        });
+        expect(seenLastUserMsgs[0]).toContain('雾笛暗号 (/lorebooks/FogBook/雾笛暗号-42.md)');
+        expect(orchestrator.loreTimedEffects.snapshot()).toHaveLength(1);
+
+        // Turn 2 (msg 3#0, chatCount=4 <= stickyUntil=4): NO keyword in userInput, yet Turn 1's real automatic sticky activation keeps it active!
+        bridge.pushMessage({ id: 2, name: '沈默', isUser: true, mes: '风平浪静' });
+        bridge.pushMessage({ id: 3, name: '林晚', isUser: false, mes: '', swipeId: 0 });
+        transport.enqueue(recordAndWrite('第二轮回复', 'w_te_2'), { content: 'done 2' });
+        await orchestrator.runTurn({
+            action: 'normal',
+            target: { messageId: 3, swipeId: 0 },
+            userInput: '风平浪静',
+        });
+        expect(seenLastUserMsgs[1]).toContain('雾笛暗号 (/lorebooks/FogBook/雾笛暗号-42.md)');
+
+        // Turn 3 (msg 5#0, chatCount=6 > stickyUntil=4, <= cooldownUntil=6): on cooldown even when keyword matches!
+        bridge.pushMessage({ id: 4, name: '沈默', isUser: true, mes: '雾笛再次鸣响' });
+        bridge.pushMessage({ id: 5, name: '林晚', isUser: false, mes: '', swipeId: 0 });
+        transport.enqueue(recordAndWrite('第三轮回复', 'w_te_3'), { content: 'done 3' });
+        await orchestrator.runTurn({
+            action: 'normal',
+            target: { messageId: 5, swipeId: 0 },
+            userInput: '雾笛再次鸣响',
+        });
+        expect(seenLastUserMsgs[2]).not.toContain('雾笛暗号');
+
+        // Host event cleanup: message_swiped prunes downstream (> messageId), message_deleted prunes >= messageId, chat_changed clears all
+        orchestrator.loreTimedEffects.recordActivation({
+            entryKey: 'FogBook\u000042',
+            currentTurn: 4,
+            sticky: 2,
+            target: { messageId: 3, swipeId: 0 },
+        });
+        await orchestrator.dispatchHostEvent('message_swiped', { messageId: 1, swipeId: 1 });
+        expect(orchestrator.loreTimedEffects.snapshot().map((r) => r.messageId)).toEqual([1]);
+
+        await orchestrator.dispatchHostEvent('message_deleted', { messageId: 1 });
+        expect(orchestrator.loreTimedEffects.snapshot()).toEqual([]);
+
+        orchestrator.loreTimedEffects.recordActivation({
+            entryKey: 'FogBook\u000042',
+            currentTurn: 1,
+            sticky: 2,
+            target: { messageId: 0, swipeId: 0 },
+        });
+        await orchestrator.dispatchHostEvent('chat_changed');
+        expect(orchestrator.loreTimedEffects.snapshot()).toEqual([]);
+    });
 });

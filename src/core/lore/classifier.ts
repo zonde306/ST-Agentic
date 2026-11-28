@@ -77,6 +77,45 @@ const CATEGORY_4_DECORATORS = new Set([
     '@@render_after',
 ]);
 
+const CATEGORY_4_DECORATOR_PREFIXES = [
+    '@@trigger',
+    '@@replace',
+    '@@variables_',
+    '@@append_output',
+    '@@replace_output',
+    '@@evaluate_ejs',
+    '@@tool',
+    '@@script',
+] as const;
+
+function isCategory4DecoratorName(name: string): boolean {
+    if (CATEGORY_4_DECORATORS.has(name)) {
+        return true;
+    }
+    return CATEGORY_4_DECORATOR_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+const CATEGORY_4_RAW_LEADING_DECORATOR_RE =
+    /^\s*(@@(?:trigger|replace|variables_|append_output|replace_output|evaluate_ejs|tool|script)[a-z0-9_-]*)\b/i;
+
+function findRawCategory4Decorator(rawContent: string): string | undefined {
+    const lines = (rawContent ?? '').split(/\r?\n/);
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) {
+            continue;
+        }
+        if (!trimmed.startsWith('@@') || trimmed.startsWith('@@@')) {
+            break;
+        }
+        const match = CATEGORY_4_RAW_LEADING_DECORATOR_RE.exec(trimmed);
+        if (match) {
+            return match[1].toLowerCase();
+        }
+    }
+    return undefined;
+}
+
 const INIT_VAR_PATTERN = /\[(?:initvar|initialvariables)\]/i;
 const GENERATE_DIRECTIVE_PATTERN = /\[generate:(?:before|after)\]/i;
 const VAR_MUTATION_PATTERN = /\{\{(?:setvar|addvar|incvar|decvar|setglobalvar|addglobalvar)::|(?:^|\n)\s*\/setvar\b|\b(?:setvar|setglobalvar)\s*\(/i;
@@ -374,9 +413,14 @@ function determineCategory(
         return { category: 'system_rule', reason: 'decorator:@@system' };
     }
 
-    const controlDecorator = decorators.find((d) => CATEGORY_4_DECORATORS.has(d.name));
+    const controlDecorator = decorators.find((d) => isCategory4DecoratorName(d.name));
     if (controlDecorator) {
         return { category: 'dynamic_or_trigger', reason: `decorator:${controlDecorator.name}` };
+    }
+
+    const rawControlDecorator = findRawCategory4Decorator(entry.content ?? '');
+    if (rawControlDecorator) {
+        return { category: 'dynamic_or_trigger', reason: `decorator:${rawControlDecorator}` };
     }
 
     if (INIT_VAR_PATTERN.test(entry.comment ?? '') || INIT_VAR_PATTERN.test(cleanContent)) {

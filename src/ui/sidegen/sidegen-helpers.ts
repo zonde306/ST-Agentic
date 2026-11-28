@@ -19,35 +19,35 @@ export interface DeliveryMeta {
 export const DELIVERY_META_LIST: readonly DeliveryMeta[] = [
     {
         value: 'none',
-        label: '不入主线 (none)',
-        shortLabel: '不入主线',
+        label: '完全隐藏（主聊天 AI 看不到）',
+        shortLabel: '完全隐藏',
         tone: 'neutral',
         pillClass: 'ag-pill ag-pill-muted',
-        description: '彻底隔离，主线完全不可见。适用于纯娱乐性线外小插曲。',
+        description: '完全隐藏，主聊天 AI 看不到这条笔记；仅保存在这里供你或支线对话查看。',
     },
     {
         value: 'vfs_only',
-        label: '仅 VFS 可查 (vfs_only)',
-        shortLabel: '仅 VFS',
+        label: '仅主动翻阅可见（不提醒，AI 自己查文件时可读）',
+        shortLabel: '仅翻阅可见',
         tone: 'primary',
         pillClass: 'ag-pill ag-pill-primary',
-        description: '不主动提示；仅当主 Agent 自主调用 read_file / search_files 查阅时消费。',
+        description: '不会主动提醒 AI；只有当 AI 自己搜索或翻阅文件时才会读到这条笔记。',
     },
     {
         value: 'radar_hint',
-        label: 'TailRadar 雷达触发 (radar_hint · 默认)',
-        shortLabel: '雷达触发',
+        label: '提到关键词时提醒 AI（默认）',
+        shortLabel: '关键词提醒',
         tone: 'success',
         pillClass: 'ag-pill ag-pill-success',
-        description: 'Layer 2 尾部雷达按关键词扫描，未读或内容更新时输出 <side-hint>，已读后静默。',
+        description: '当聊天提到设定的关键词时，自动提醒 AI 去查看这条笔记；AI 读过且未修改时不再重复提醒。',
     },
     {
         value: 'next_turn_brief',
-        label: '下轮一次性简报 (next_turn_brief)',
-        shortLabel: '下轮简报',
+        label: '下一轮直接发给 AI（仅一次）',
+        shortLabel: '下轮直发',
         tone: 'warning',
         pillClass: 'ag-pill ag-pill-warning',
-        description: '在下一主线回合 Layer 2 注入一次 <side-brief>，消费后自动降级。',
+        description: '在下一轮对话时直接把这条笔记的摘要发给 AI，发送一次后自动标记为已用过。',
     },
 ] as const;
 
@@ -75,22 +75,22 @@ export interface StatusMeta {
 export const STATUS_META_LIST: readonly StatusMeta[] = [
     {
         value: 'dormant',
-        label: '潜伏中 (dormant)',
-        shortLabel: '潜伏中',
+        label: '未触发',
+        shortLabel: '未触发',
         tone: 'neutral',
         pillClass: 'ag-pill ag-pill-muted',
     },
     {
         value: 'surfaced',
-        label: '主线已感知 (surfaced)',
-        shortLabel: '已浮现',
+        label: '已用过',
+        shortLabel: '已用过',
         tone: 'primary',
         pillClass: 'ag-pill ag-pill-primary',
     },
     {
         value: 'resolved',
-        label: '已回收归档 (resolved)',
-        shortLabel: '已回收',
+        label: '已完结（停用）',
+        shortLabel: '已完结',
         tone: 'success',
         pillClass: 'ag-pill ag-pill-success',
     },
@@ -107,29 +107,6 @@ export function getStatusMeta(status: SideClueStatus): StatusMeta {
         STATUS_META_LIST.find((item) => item.value === status)
         ?? STATUS_META_LIST[0]
     );
-}
-
-export type ClueCategoryFilter = 'all' | 'comms' | 'rumors' | 'notes';
-
-export function inferClueCategory(path: string): 'comms' | 'rumors' | 'notes' {
-    if (path.startsWith('/side/comms/')) {
-        return 'comms';
-    }
-    if (path.startsWith('/side/rumors/') || path.startsWith('/side/world/')) {
-        return 'rumors';
-    }
-    return 'notes';
-}
-
-export function getClueCategoryLabel(category: 'comms' | 'rumors' | 'notes'): string {
-    switch (category) {
-        case 'comms':
-            return '通讯';
-        case 'rumors':
-            return '流言';
-        case 'notes':
-            return '便签';
-    }
 }
 
 /**
@@ -256,22 +233,30 @@ export async function copyTextSafe(text: string): Promise<boolean> {
     }
 }
 
-/** Normalize a user-provided filename/path into a valid `/side/<category>/<slug>.md` path. */
-export function buildNewCluePath(
-    category: 'comms' | 'rumors' | 'notes',
-    rawName: string,
-): string {
+/** Normalize a user-provided filename/path into a valid flat `/side/<slug>.md` path. */
+export function buildNewCluePath(rawName: string): string {
     const trimmed = rawName.trim().replace(/\\/g, '/');
     if (!trimmed) {
-        return `/side/${category}/clue-${Date.now().toString(36)}.md`;
+        return `/side/note-${Date.now().toString(36)}.md`;
     }
     if (trimmed.startsWith('/side/')) {
-        return trimmed.endsWith('.md') ? trimmed : `${trimmed}.md`;
+        const cleanRest = trimmed
+            .slice('/side/'.length)
+            .replace(/^\/+/, '')
+            .replace(/\.{2,}/g, '')
+            .replace(/\s+/g, '-');
+        if (!cleanRest) {
+            return `/side/note-${Date.now().toString(36)}.md`;
+        }
+        return cleanRest.endsWith('.md') ? `/side/${cleanRest}` : `/side/${cleanRest}.md`;
     }
     const cleanSlug = trimmed
         .replace(/^\/+/, '')
         .replace(/\.{2,}/g, '')
         .replace(/\s+/g, '-');
+    if (!cleanSlug) {
+        return `/side/note-${Date.now().toString(36)}.md`;
+    }
     const withExt = cleanSlug.endsWith('.md') ? cleanSlug : `${cleanSlug}.md`;
-    return `/side/${category}/${withExt}`;
+    return `/side/${withExt}`;
 }

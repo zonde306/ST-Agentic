@@ -174,7 +174,7 @@ export interface TriggerRule {
     enabled: boolean;
 }
 
-export type RegexStage = 'display' | 'ingest' | 'lore_read';
+export type RegexStage = 'display' | 'ingest' | 'lore_read' | 'compact';
 
 export interface RegexRule {
     id: string;
@@ -182,6 +182,11 @@ export interface RegexRule {
     pattern: string;
     replace: string;
     stage: RegexStage;
+    /**
+     * Optional multi-stage list (e.g. `['ingest', 'compact']`).
+     * When present and non-empty, the rule executes in every listed stage.
+     */
+    stages?: RegexStage[];
     applyToUser: boolean;
     applyToAssistant: boolean;
     enabled: boolean;

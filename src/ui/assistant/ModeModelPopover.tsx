@@ -6,6 +6,42 @@ import {
     getEffectiveModePills,
 } from './assistant-helpers';
 
+const MODE_DESC_OVERRIDES: Partial<Record<AssistantMode, string>> = {
+    adjust: '可调本局聊天变量、作者注释、角色临时覆盖、聊天世界书与消息（支持快照撤销）',
+    author: '在调整模式基础上，还可永久修改角色卡、绑定主世界书与玩家人设（支持 @@ 与 EJS）',
+};
+
+function resolvePopoverModePills(
+    session: Pick<AssistantSession, 'mode' | 'stAdminEnabled'> & { autoApproveChatDelete?: boolean },
+): readonly { text: string; cls: string }[] {
+    if (session.mode === 'adjust') {
+        return [
+            {
+                text: session.autoApproveChatDelete
+                    ? '写: 本局消息增删改（自动批准删消息）'
+                    : '写: 本局消息增删改（删消息默认确认）',
+                cls: session.autoApproveChatDelete ? 'ag-pill-warning' : 'ag-pill-success',
+            },
+            {
+                text: '写: 变量 / 作者注释 / 角色临时覆盖 / 聊天世界书',
+                cls: 'ag-pill-success',
+            },
+            {
+                text: '永久资产: 只读（绑定世界书与共享书修改需确认）',
+                cls: 'ag-pill-muted',
+            },
+        ];
+    }
+    if (session.mode === 'author') {
+        return [
+            { text: '写: 当前角色卡 & 绑定主世界书 (@@ / EJS)', cls: 'ag-pill-warning' },
+            { text: '写: 玩家人设 & 角色正则 & 本局全部调整能力', cls: 'ag-pill-warning' },
+            { text: '安全: 绑定世界书强制确认 + 气泡审批 + 快照撤销', cls: 'ag-pill-primary' },
+        ];
+    }
+    return getEffectiveModePills(session);
+}
+
 export type ComposerPopoverKind = 'mode' | 'model' | null;
 
 export type AssistantSessionConfig = Pick<
@@ -46,7 +82,7 @@ export function ModeModelPopover({
     }
 
     if (kind === 'mode') {
-        const scopePills = getEffectiveModePills(session);
+        const scopePills = resolvePopoverModePills(session);
         const showAutoApproveChatDelete = session.mode === 'adjust';
         const showAutoApprove = session.mode === 'author' || session.mode === 'full';
         const showStAdmin = session.mode === 'full';
@@ -104,7 +140,9 @@ export function ModeModelPopover({
                                         <span>{meta.icon}</span>
                                         <span>{meta.fullLabel}</span>
                                     </div>
-                                    <div class="ag-ast-popover-option-desc">{meta.desc}</div>
+                                    <div class="ag-ast-popover-option-desc">
+                                        {MODE_DESC_OVERRIDES[mode] ?? meta.desc}
+                                    </div>
                                 </div>
                                 {isActive ? (
                                     <span
@@ -161,7 +199,7 @@ export function ModeModelPopover({
                                 本会话自动批准写卡
                             </div>
                             <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>
-                                常规写卡/删消息直接执行；永久删除与高危仍强制确认
+                                常规写卡/改人设/删消息直接执行；绑定世界书、永久删除与高危仍强制确认
                             </div>
                         </div>
                         <input

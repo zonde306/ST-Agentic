@@ -13,7 +13,7 @@ import {
     createDefaultPreset,
     createDefaultSettings,
 } from '@/core/config';
-import { ContextAssembler, TrajectoryStore } from '@/core/context';
+import { ContextAssembler, TrajectoryStore, transformToolResultBeforeSend } from '@/core/context';
 import { LoreReadEvaluator, TailRadar } from '@/core/lore';
 import { SideGenService } from '@/core/sidegen';
 import { ChatDataStore } from '@/core/store';
@@ -1335,5 +1335,80 @@ describe('Prompt Transform Hook Mechanism', () => {
         expect(seenEvents.some((e) => e.source === 'vfs_read')).toBe(false);
         expect(seenEvents.some((e) => e.source === 'chat_message')).toBe(false);
         expect(rRecached.layer1Messages[0]?.content).toBe('User1 REV_2');
+    });
+
+    it('maps read_variables and read_file variable paths (/state, /chat, /global + legacy aliases) in transformToolResultBeforeSend', async () => {
+        const seenMeta: Array<{ source: string; path?: string; mount?: string }> = [];
+        const bridge = new MemoryHostBridge();
+        bridge.transformPromptText = async (input) => {
+            seenMeta.push({
+                source: input.source,
+                path: input.meta?.path,
+                mount: input.meta?.mount,
+            });
+            return {
+                text: input.text,
+                changed: false,
+                cacheable: true,
+                cacheKeys: {},
+                cacheDisableReasons: [],
+                handledSyntaxes: new Set<string>(),
+                errors: [],
+            };
+        };
+
+        await transformToolResultBeforeSend({
+            bridge,
+            toolName: 'read_variables',
+            toolCallId: 'c1',
+            toolArgs: { scope: 'chat' },
+            outputText: '{}',
+            ok: true,
+            sessionId: 's1',
+        });
+        await transformToolResultBeforeSend({
+            bridge,
+            toolName: 'read_variables',
+            toolCallId: 'c2',
+            toolArgs: { scope: 'global' },
+            outputText: '{}',
+            ok: true,
+            sessionId: 's1',
+        });
+        await transformToolResultBeforeSend({
+            bridge,
+            toolName: 'read_file',
+            toolCallId: 'c3',
+            toolArgs: { path: '/chat/variables.json' },
+            outputText: '{}',
+            ok: true,
+            sessionId: 's1',
+        });
+        await transformToolResultBeforeSend({
+            bridge,
+            toolName: 'read_file',
+            toolCallId: 'c4',
+            toolArgs: { path: '/global/variables.json' },
+            outputText: '{}',
+            ok: true,
+            sessionId: 's1',
+        });
+        await transformToolResultBeforeSend({
+            bridge,
+            toolName: 'read_file',
+            toolCallId: 'c5',
+            toolArgs: { path: '/state/chat_variables.json' },
+            outputText: '{}',
+            ok: true,
+            sessionId: 's1',
+        });
+
+        expect(seenMeta).toEqual([
+            { source: 'variables_read', path: '/chat/variables.json', mount: 'chat' },
+            { source: 'variables_read', path: '/global/variables.json', mount: 'global' },
+            { source: 'variables_read', path: '/chat/variables.json', mount: 'chat' },
+            { source: 'variables_read', path: '/global/variables.json', mount: 'global' },
+            { source: 'variables_read', path: '/state/chat_variables.json', mount: 'state' },
+        ]);
     });
 });

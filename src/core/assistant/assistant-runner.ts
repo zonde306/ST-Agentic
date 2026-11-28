@@ -74,20 +74,27 @@ import type {
     AssistantSession,
     AssistantSessionTokenStatus,
     AssistantToolCallRecord,
+    CanonicalContentPart,
     CanonicalMessage,
     CanonicalToolCall,
     CanonicalToolSchema,
+    ChatAuthorsNote,
+    ChatCharacterOverrides,
     ChatMessageSnapshot,
     HostCharacterCreatePayload,
     HostCharacterPatch,
     HostExtensionCapabilities,
+    HostPersonaEntry,
     HostRegexScript,
     HostSettingsScope,
+    LorebookReferences,
+    MediaAttachment,
     MessageTarget,
     PendingApproval,
     Preset,
     PromptBlock,
     RawLoreEntry,
+    RegexRule,
     Settings,
     TavernHelperScriptScope,
     TokenUsage,
@@ -106,9 +113,12 @@ import { redactString, redactWithReport } from './redact';
 import {
     ASSISTANT_FOLD_THRESHOLD_CHARS,
     AssistantSessionStore,
+    buildAssistantCanonicalContent,
     buildAssistantUserContent,
+    canonicalPartToMediaAttachment,
     formatFoldedAssistantToolPlaceholder,
     isFoldedAssistantToolContent,
+    mediaAttachmentToCanonicalPart,
     toAssistantThreadId,
     type AssistantArchiveWriter,
     type AssistantLLMSummarizer,
@@ -116,7 +126,7 @@ import {
     type AssistantSessionPatch,
     type CreateAssistantSessionOptions,
 } from './session-store';
-import { createAdjustTools } from './tools-adjust';
+import { createAdjustTools, resolveBoundChatWorldName } from './tools-adjust';
 import { createFullAgenticConfigTools, preserveRedactedConnectionSecrets } from './tools-agentic';
 import {
     createAdminTierTools,
@@ -212,6 +222,8 @@ interface TurnLLMOutput {
     content: string;
     reasoningContent: string;
     toolCalls: CanonicalToolCall[];
+    mediaParts: CanonicalContentPart[];
+    media: MediaAttachment[];
     usage: TokenUsage;
     finishReason?: string;
 }
@@ -375,6 +387,15 @@ function canonicalContentToPlainText(content: CanonicalMessage['content']): stri
             if (part.type === 'video_url') {
                 return `[video:${part.filename ?? part.mimeType ?? 'video'}]`;
             }
+            if (part.type === 'image') {
+                return `[image:${part.filename ?? part.mimeType ?? 'image'}]`;
+            }
+            if (part.type === 'audio') {
+                return `[audio:${part.filename ?? part.mimeType ?? 'audio'}]`;
+            }
+            if (part.type === 'video') {
+                return `[video:${part.filename ?? part.mimeType ?? 'video'}]`;
+            }
             return `[file:${part.filename ?? part.mimeType ?? 'attachment'}]`;
         })
         .join('\n');
@@ -510,7 +531,7 @@ function buildCompactionSummaryMessages(input: {
     focusInstruction?: string;
 }): CanonicalMessage[] {
     const systemPrompt = [
-        '你是一个负责压缩对话轨迹的上下文交接摘要助手。请将待归档的对话与工具调用记录提炼为紧凑、准确、无虚构的结构化交接摘要。',
+        '你是一个负责压缩对话轨迹的上下文交接摘要助手。请将待归档的用户与助手对话记录提炼为紧凑、准确、无虚构的结构化交接摘要。',
         '请严格按以下 4 个小节输出（每节用简洁要点，不要照抄大段原始文件内容）：',
         '1. 用户核心目标与当前进度',
         '2. 已修改或读取的关键文件与对象',
@@ -607,16 +628,17 @@ function buildAssistantSystemPrompt(
         'You are the ST-Agentic Off-Mainline Assistant operating outside the mainline RP context (0 mainline token overhead).',
         `Current capability mode: ${mode}${mode === 'full' ? ` (stAdminEnabled=${String(stAdminEnabled)})` : ''}.`,
         'Use the provided tools directly to inspect context, diagnose issues, and apply authorized changes.',
+        'Scope-aligned VFS paths: /state/variables.json (current branch variables), /state/last_user.md, /state/last_assistant.md; /chat/variables.json (chat variables), /chat/authors_note.md (chat Author\'s Note), /chat/character/{system_prompt,scenario,example_dialogue}.md (chat character overrides); /global/variables.json (global variables).',
     ];
     if (mode === 'chat') {
         lines.push('Mode rule: STRICTLY READ-ONLY. Never attempt mutations.');
     } else if (mode === 'adjust') {
         lines.push(
-            'Mode rule: Current-chat adjustments allowed (/workspace/**, /state/**, /lorebooks/**, /side/**, and creating, editing, deleting, hiding, or display-overriding chat messages via chat_create_message, chat_edit_message, chat_delete_message, chat_toggle_hide_message, message_override_display). Deleting chat messages asks for inline confirmation unless auto-approved in this session. Pre-write UndoRecords are captured automatically.',
+            'Mode rule: Full current-chat scope adjustments allowed (/workspace/**, /state/**, /chat/**, /lorebooks/**, /side/**; branch/chat variables via patch_variables; chat Author\'s Note via chat_read_authors_note / chat_update_authors_note or /chat/authors_note.md; chat character overrides via chat_read_character_overrides / chat_update_character_overrides or /chat/character/*.md; chat lorebook via wi_bind_chat_book, wi_read_chat_book, wi_upsert_chat_entry, wi_delete_chat_entry; and chat messages via chat_create_message, chat_edit_message, chat_delete_message, chat_toggle_hide_message, message_override_display). NEVER assume a chat lorebook is bound or auto-created: if none is bound, explicitly call wi_bind_chat_book({ bookName, createIfMissing? }) first (which ALWAYS requires manual user confirmation). Modifying entries in a chat lorebook that is also shared with a permanent character card or global lorebook escalates to manual user confirmation. Deleting chat messages asks for inline confirmation unless auto-approved in this session. Pre-write UndoRecords are captured automatically.',
         );
     } else if (mode === 'author') {
         lines.push(
-            `Mode rule: Authoring mode enabled. You may edit the active character card, primary World Info (${decoratorNote}), and character-scoped regex, and call chat_reload_messages for immediate UI re-rendering. Permanent mutations require user diff approval.`,
+            `Mode rule: Authoring mode enabled (inherits ALL adjust-mode current-chat tools & scopes). You may permanently edit the active character card (card_read_full, card_patch_active, card_embed_agentic), bind/edit the active character primary World Info (wi_bind_primary_book, wi_read_raw_book, wi_upsert_primary_entry, wi_delete_primary_entry; ${decoratorNote}), read/edit the active player persona (persona_read, persona_update), manage character-scoped regex (regex_list_scoped, regex_upsert_scoped, regex_delete_scoped), and call chat_reload_messages for immediate UI re-rendering. NEVER assume a primary or chat lorebook already exists: explicitly call wi_bind_primary_book({ bookName, createIfMissing? }) or wi_bind_chat_book({ bookName, createIfMissing? }) (both ALWAYS require mandatory manual user confirmation). Permanent mutations require user diff approval.`,
         );
     } else if (mode === 'full') {
         if (stAdminEnabled) {
@@ -630,11 +652,11 @@ function buildAssistantSystemPrompt(
             const extClause =
                 installedExtParts.length > 0 ? `${installedExtParts.join(', ')}, ` : '';
             lines.push(
-                `Mode rule: Full control + ST Admin enabled. You can edit enabled World Info books, ST-Agentic own settings/presets/prompts/agents/triggers/custom_tools/regex/connections (agentic_*), ${extClause}runtime sync (st_sync_runtime), displayed message reload (chat_reload_messages), and SillyTavern global assets/settings/presets/regex/slash/import. High-risk destructive, connection, settings, preset, global regex${hasThScripts ? ', TavernHelper script' : ''}, slash, and import operations always require mandatory manual confirmation.`,
+                `Mode rule: Full control + ST Admin enabled (inherits ALL adjust & author tools including chat scope, wi_bind_chat_book, wi_bind_primary_book, and persona_read/persona_update). You can edit enabled World Info books, ST-Agentic own settings/presets/prompts/agents/triggers/custom_tools/regex/connections (agentic_*), ${extClause}runtime sync (st_sync_runtime), displayed message reload (chat_reload_messages), and SillyTavern global assets/settings/presets/regex/slash/import. Lorebook bindings (wi_bind_chat_book / wi_bind_primary_book), high-risk destructive deletes, connection, settings, preset, global regex${hasThScripts ? ', TavernHelper script' : ''}, slash, and import operations always require mandatory manual confirmation.`,
             );
         } else {
             lines.push(
-                `Mode rule: Full control over all enabled World Info books (${decoratorNote}) and ST-Agentic own settings/presets/prompts/agents/triggers/custom_tools/regex/connections (agentic_config_read, agentic_settings_patch, agentic_preset_component_upsert/delete, agentic_connection_upsert) plus chat_reload_messages. Permanent writes require user approval.`,
+                `Mode rule: Full control over all enabled World Info books (${decoratorNote}), all adjust & author capabilities (chat scope, wi_bind_chat_book, wi_bind_primary_book, persona_read/persona_update), and ST-Agentic own settings/presets/prompts/agents/triggers/custom_tools/regex/connections (agentic_config_read, agentic_settings_patch, agentic_preset_component_upsert/delete, agentic_connection_upsert) plus chat_reload_messages. Lorebook bindings and destructive deletes always require mandatory manual confirmation; other permanent writes require user approval.`,
             );
         }
     }
@@ -801,6 +823,49 @@ export function createAssistantUndoExecutor(deps: {
                 await bridge.refreshMessageView(target);
                 return;
             }
+            if (action === 'chat_authors_note') {
+                const prevNote = snap.previousNote as Partial<ChatAuthorsNote> | undefined;
+                if (!prevNote || typeof prevNote !== 'object') {
+                    throw new Error('Missing previousNote in chat_authors_note undo snapshot.');
+                }
+                if (bridge.writeAuthorsNote) {
+                    await bridge.writeAuthorsNote(prevNote);
+                } else {
+                    const meta = bridge.getMetadata();
+                    if (prevNote.prompt !== undefined) meta.note_prompt = prevNote.prompt;
+                    if (prevNote.interval !== undefined) meta.note_interval = prevNote.interval;
+                    if (prevNote.depth !== undefined) meta.note_depth = prevNote.depth;
+                    if (prevNote.position !== undefined) meta.note_position = prevNote.position;
+                    if (prevNote.role !== undefined) meta.note_role = prevNote.role;
+                    bridge.saveChatDebounced();
+                }
+                return;
+            }
+            if (action === 'chat_char_override') {
+                const prevOverrides = snap.previousOverrides as
+                    | Partial<ChatCharacterOverrides>
+                    | undefined;
+                if (!prevOverrides || typeof prevOverrides !== 'object') {
+                    throw new Error('Missing previousOverrides in chat_char_override undo snapshot.');
+                }
+                if (bridge.writeChatCharacterOverrides) {
+                    await bridge.writeChatCharacterOverrides(prevOverrides);
+                } else {
+                    const meta = bridge.getMetadata();
+                    for (const key of ['system_prompt', 'scenario', 'mes_example'] as const) {
+                        if (prevOverrides[key] === undefined) {
+                            continue;
+                        }
+                        if (prevOverrides[key] === '') {
+                            delete meta[key];
+                        } else {
+                            meta[key] = prevOverrides[key];
+                        }
+                    }
+                    bridge.saveChatDebounced();
+                }
+                return;
+            }
             throw new Error(`Unsupported chat_message undo action: "${String(action)}".`);
         },
 
@@ -860,6 +925,27 @@ export function createAssistantUndoExecutor(deps: {
 
         character: async (record: UndoRecord) => {
             const snap = record.snapshot;
+            if (snap.action === 'persona_patch') {
+                const prev = snap.previousPersona as HostPersonaEntry | null | undefined;
+                if (!prev) {
+                    throw new Error('Missing previousPersona in persona_patch undo snapshot.');
+                }
+                if (bridge.author?.updateActivePersona) {
+                    await bridge.author.updateActivePersona({
+                        name: prev.name,
+                        ...(prev.title !== undefined ? { title: prev.title } : {}),
+                        description: prev.description,
+                    });
+                    return;
+                }
+                if (bridge.admin?.upsertPersona) {
+                    await bridge.admin.upsertPersona(prev.key, prev.description, prev.title);
+                    return;
+                }
+                throw new Error(
+                    'HostAuthorBridge.updateActivePersona is required to undo persona_patch.',
+                );
+            }
             const scope = snap.scope;
             if (scope === 'active') {
                 if (!bridge.author) {
@@ -907,6 +993,42 @@ export function createAssistantUndoExecutor(deps: {
             const snap = record.snapshot;
             const action = snap.action;
             const bookName = String(snap.bookName ?? '');
+            if (action === 'wi_bind_chat_book') {
+                const prevBook =
+                    typeof snap.previousBookName === 'string' && snap.previousBookName.trim()
+                        ? snap.previousBookName.trim()
+                        : null;
+                if (bridge.author?.bindChatLorebook) {
+                    await bridge.author.bindChatLorebook({
+                        bookName: prevBook,
+                        createIfMissing: false,
+                    });
+                    return;
+                }
+                if (bridge.setChatWorldName) {
+                    await bridge.setChatWorldName(prevBook);
+                    return;
+                }
+                throw new Error(
+                    'HostAuthorBridge.bindChatLorebook or HostBridge.setChatWorldName is required to undo wi_bind_chat_book.',
+                );
+            }
+            if (action === 'wi_bind_primary_book') {
+                if (!bridge.author?.bindPrimaryLorebook) {
+                    throw new Error(
+                        'HostAuthorBridge.bindPrimaryLorebook is required to undo wi_bind_primary_book.',
+                    );
+                }
+                const prevBook =
+                    typeof snap.previousBookName === 'string' && snap.previousBookName.trim()
+                        ? snap.previousBookName.trim()
+                        : null;
+                await bridge.author.bindPrimaryLorebook({
+                    bookName: prevBook,
+                    createIfMissing: false,
+                });
+                return;
+            }
             if (action === 'update_entry' || action === 'delete_entry') {
                 if (!bridge.author) {
                     throw new Error('HostAuthorBridge is required to undo World Info entry edit.');
@@ -938,7 +1060,23 @@ export function createAssistantUndoExecutor(deps: {
                         group: prevEntry.group,
                         groupOverride: prevEntry.groupOverride,
                         groupWeight: prevEntry.groupWeight,
+                        useGroupScoring: prevEntry.useGroupScoring,
                         scanDepth: prevEntry.scanDepth,
+                        excludeRecursion: prevEntry.excludeRecursion,
+                        preventRecursion: prevEntry.preventRecursion,
+                        delayUntilRecursion: prevEntry.delayUntilRecursion,
+                        sticky: prevEntry.sticky,
+                        cooldown: prevEntry.cooldown,
+                        delay: prevEntry.delay,
+                        matchPersonaDescription: prevEntry.matchPersonaDescription,
+                        matchCharacterDescription: prevEntry.matchCharacterDescription,
+                        matchCharacterPersonality: prevEntry.matchCharacterPersonality,
+                        matchCharacterDepthPrompt: prevEntry.matchCharacterDepthPrompt,
+                        matchScenario: prevEntry.matchScenario,
+                        matchCreatorNotes: prevEntry.matchCreatorNotes,
+                        ignoreBudget: prevEntry.ignoreBudget,
+                        triggers: prevEntry.triggers ? [...prevEntry.triggers] : undefined,
+                        outletName: prevEntry.outletName,
                         extensions: prevEntry.extensions,
                     },
                     {
@@ -1084,6 +1222,27 @@ export function createAssistantUndoExecutor(deps: {
                     });
                 });
                 return;
+            }
+            if (action === 'persona_patch') {
+                const prev = snap.previousPersona as HostPersonaEntry | null | undefined;
+                if (!prev) {
+                    throw new Error('Missing previousPersona in persona_patch undo snapshot.');
+                }
+                if (bridge.author?.updateActivePersona) {
+                    await bridge.author.updateActivePersona({
+                        name: prev.name,
+                        ...(prev.title !== undefined ? { title: prev.title } : {}),
+                        description: prev.description,
+                    });
+                    return;
+                }
+                if (bridge.admin?.upsertPersona) {
+                    await bridge.admin.upsertPersona(prev.key, prev.description, prev.title);
+                    return;
+                }
+                throw new Error(
+                    'HostAuthorBridge.updateActivePersona is required to undo persona_patch.',
+                );
             }
             if (!bridge.admin) {
                 throw new Error('HostAdminBridge is required to undo ST admin setting.');
@@ -1273,6 +1432,7 @@ export class AssistantRunner {
             ?? new AssistantSessionStore({
                 bridge: this.bridge,
                 trajectoryStore: this.trajectoryStore,
+                getRegexRules: () => this.resolveActiveRegexRules(),
                 now: options.now,
             });
         this.approvalGate = options.approvalGate ?? new ApprovalGate({ now: options.now });
@@ -1470,6 +1630,7 @@ export class AssistantRunner {
                 },
                 summarizeWithLLM,
                 archiveWriter,
+                regexRules: this.resolveActiveRegexRules(),
                 layer0,
                 tools,
             });
@@ -2051,6 +2212,7 @@ export class AssistantRunner {
                         high: budget.autoHighWatermark,
                         low: budget.autoLowWatermark,
                     },
+                    regexRules: this.resolveActiveRegexRules(),
                 });
                 for (const [apprId, round] of Array.from(this.suspendedApprovals.entries())) {
                     if (round.messageId === existingCp.messageId) {
@@ -2132,6 +2294,9 @@ export class AssistantRunner {
             ? [...resume.existingAssistantMessage.approvalIds]
             : [];
         const fileRefs = new Set<string>(resume?.existingAssistantMessage.fileRefs ?? []);
+        const mediaAttachments: MediaAttachment[] = resume?.existingAssistantMessage.media
+            ? canonicalClone(resume.existingAssistantMessage.media)
+            : [];
         let cumulativeUsage: TokenUsage = resume
             ? normalizeUsage(resume.initialUsage)
             : normalizeUsage();
@@ -2199,6 +2364,9 @@ export class AssistantRunner {
                 ...assistantMessage,
                 content: contentBuffer,
                 ...(thinkBuffer ? { think: thinkBuffer } : {}),
+                ...(mediaAttachments.length > 0
+                    ? { media: canonicalClone(mediaAttachments) }
+                    : {}),
                 ...(toolCallRecords.length > 0 ? { toolCalls: canonicalClone(toolCallRecords) } : {}),
                 ...(activity.length > 0 ? { activity } : {}),
                 ...(approvalIds.length > 0 ? { approvalIds: [...approvalIds] } : {}),
@@ -2210,6 +2378,9 @@ export class AssistantRunner {
                 ...(activeRetryStatus ? { retryStatus: canonicalClone(activeRetryStatus) } : {}),
                 ...(patch ?? {}),
             };
+            if (mediaAttachments.length === 0 && 'media' in nextMessage && !(patch && 'media' in patch)) {
+                delete nextMessage.media;
+            }
             if (!thinkBuffer && 'think' in nextMessage && !(patch && 'think' in patch)) {
                 delete nextMessage.think;
             }
@@ -2409,13 +2580,18 @@ export class AssistantRunner {
             const commitFinalAssistantTurn = async (
                 finalContentForTrajectory: string,
                 finalReasoningContent: string,
+                finalMediaParts: readonly CanonicalContentPart[] = [],
             ): Promise<AssistantMessage> => {
                 if (isStaleChat()) {
                     return canonicalClone(assistantMessage);
                 }
+                const canonicalAssistantContent = buildAssistantCanonicalContent(
+                    finalContentForTrajectory,
+                    finalMediaParts,
+                );
                 const finalCanonicalAssistant: CanonicalMessage = {
                     role: 'assistant',
-                    content: finalContentForTrajectory,
+                    content: canonicalAssistantContent,
                     ...(finalReasoningContent ? { reasoningContent: finalReasoningContent } : {}),
                 };
                 const finalTransformStates: Array<TrajectoryMessageTransformState | undefined> = [
@@ -2423,7 +2599,7 @@ export class AssistantRunner {
                     this.bridge.transformPromptText
                         ? {
                               cached: false,
-                              rawContent: finalContentForTrajectory,
+                              rawContent: canonicalClone(canonicalAssistantContent),
                               meta: {
                                   source: 'chat_message',
                                   isChatMessage: false,
@@ -2453,6 +2629,7 @@ export class AssistantRunner {
                     summarizeWithLLM: async (input) =>
                         await this.runCompactionSummaryLLM(connection, input),
                     archiveWriter,
+                    regexRules: this.resolveActiveRegexRules(),
                     signal: controller.signal,
                     attachNotice: false,
                 });
@@ -2531,6 +2708,7 @@ export class AssistantRunner {
                             low: budget.autoLowWatermark,
                         },
                         archiveWriter,
+                        regexRules: this.resolveActiveRegexRules(),
                         signal: controller.signal,
                         attachNotice: false,
                     });
@@ -2578,6 +2756,7 @@ export class AssistantRunner {
                 // Invoke LLM with Context Overflow Auto-Recovery (§3.3) + Transient Auto-Retry (§3.5).
                 const roundStartContentBuffer = contentBuffer;
                 const roundStartThinkBuffer = thinkBuffer;
+                const roundStartMediaCount = mediaAttachments.length;
                 const roundMarker = {
                     id: this.idGenerator(),
                     startedAt: this.now(),
@@ -2689,11 +2868,18 @@ export class AssistantRunner {
                                 }
                                 finishTurnExtractor?.feedToolCallDelta(index, delta);
                             },
+                            onMedia: (attachment) => {
+                                activeRetryStatus = undefined;
+                                mediaAttachments.push(canonicalClone(attachment));
+                                syncAssistantBubble(undefined, { streamingDelta: true });
+                            },
                         });
 
                         if (
                             turnOutput.toolCalls.length === 0
                             && !turnOutput.content.trim()
+                            && turnOutput.media.length === 0
+                            && turnOutput.mediaParts.length === 0
                         ) {
                             const isLengthEmpty = isLengthFinishReason(turnOutput.finishReason);
                             throw new LLMTransportError(
@@ -2899,6 +3085,7 @@ export class AssistantRunner {
                                     useLLMSummary: false,
                                     targetLowTokens: emergencyTargetLow,
                                     archiveWriter,
+                                    regexRules: this.resolveActiveRegexRules(),
                                     signal: controller.signal,
                                     attachNotice: false,
                                 },
@@ -2915,6 +3102,7 @@ export class AssistantRunner {
                             finishTurnExtractor?.resetRound();
                             contentBuffer = roundStartContentBuffer;
                             thinkBuffer = roundStartThinkBuffer;
+                            mediaAttachments.length = roundStartMediaCount;
                             currentRoundThinkBuffer = '';
 
                             if (!recoveryReport.compacted && croppedInFlight === 0) {
@@ -2957,6 +3145,7 @@ export class AssistantRunner {
                             finishTurnExtractor?.resetRound();
                             contentBuffer = roundStartContentBuffer;
                             thinkBuffer = roundStartThinkBuffer;
+                            mediaAttachments.length = roundStartMediaCount;
                             currentRoundThinkBuffer = '';
 
                             const delayMs = computeRoundRetryDelayMs({
@@ -3013,6 +3202,7 @@ export class AssistantRunner {
                     if (turnOutput.toolCalls.length > 0) {
                         contentBuffer = roundStartContentBuffer;
                         thinkBuffer = roundStartThinkBuffer;
+                        mediaAttachments.length = roundStartMediaCount;
                         currentRoundThinkBuffer = '';
                     } else {
                         const prefillText = consumeTrailingPrefill(
@@ -3075,6 +3265,10 @@ export class AssistantRunner {
                         thinkBuffer += turnOutput.reasoningContent;
                         options.onReasoningDelta?.(turnOutput.reasoningContent);
                     }
+                    if (turnOutput.media.length > 0) {
+                        mediaAttachments.push(...canonicalClone(turnOutput.media));
+                        syncAssistantBubble();
+                    }
                 } else if (!strictToolLoop && consumedPrefillText) {
                     contentBuffer = `${roundStartContentBuffer}${consumedPrefillText}${contentBuffer.slice(roundStartContentBuffer.length)}`;
                 }
@@ -3096,6 +3290,7 @@ export class AssistantRunner {
                         finishTurnExtractor?.resetRound();
                         contentBuffer = roundStartContentBuffer;
                         thinkBuffer = roundStartThinkBuffer;
+                        mediaAttachments.length = roundStartMediaCount;
                         currentRoundThinkBuffer = '';
                         syncAssistantBubble();
 
@@ -3199,6 +3394,7 @@ export class AssistantRunner {
                     return await commitFinalAssistantTurn(
                         finalContentForTrajectory,
                         effectiveReasoning,
+                        turnOutput.mediaParts,
                     );
                 }
 
@@ -3213,6 +3409,7 @@ export class AssistantRunner {
                         finishTurnExtractor?.resetRound();
                         contentBuffer = roundStartContentBuffer;
                         thinkBuffer = roundStartThinkBuffer;
+                        mediaAttachments.length = roundStartMediaCount;
                         currentRoundThinkBuffer = '';
                         syncAssistantBubble();
 
@@ -3253,6 +3450,7 @@ export class AssistantRunner {
                     return await commitFinalAssistantTurn(
                         finalContentForTrajectory,
                         turnOutput.reasoningContent,
+                        turnOutput.mediaParts,
                     );
                 }
 
@@ -3277,7 +3475,10 @@ export class AssistantRunner {
                 // Tool-calling round: execute tools, committing paired assistant(toolCalls)+tool results atomically.
                 const assistantToolMessage: CanonicalMessage = {
                     role: 'assistant',
-                    content: turnOutput.content,
+                    content: buildAssistantCanonicalContent(
+                        turnOutput.content,
+                        turnOutput.mediaParts,
+                    ),
                     ...(turnOutput.reasoningContent
                         ? { reasoningContent: turnOutput.reasoningContent }
                         : {}),
@@ -3313,12 +3514,15 @@ export class AssistantRunner {
                     const startedAt = this.now();
                     const parsedArgs = safeParseJsonObject(toolCall.arguments);
                     const capabilities = this.getExtensionCapabilities();
+                    const chatLorePolicy = await this.resolveChatLorebookPolicyContext(toolCall.name);
                     const policy = evaluateToolPolicy(toolCall.name, parsedArgs, {
                         mode: liveSession.mode,
                         stAdminEnabled: liveSession.stAdminEnabled,
                         autoApproveAuthor: liveSession.autoApproveAuthor,
                         autoApproveChatDelete: liveSession.autoApproveChatDelete,
                         extensionCapabilities: capabilities,
+                        chatBookName: chatLorePolicy.chatBookName,
+                        chatLorebookReferences: chatLorePolicy.chatLorebookReferences,
                     });
 
                     const redactedArgsSummary = truncateSummary(
@@ -3391,7 +3595,11 @@ export class AssistantRunner {
                         autoApproveAuthor: liveSession.autoApproveAuthor,
                         autoApproveChatDelete: liveSession.autoApproveChatDelete,
                     });
-                    if (shouldRequireApproval(policy, effectiveAutoApprove)) {
+                    const isUnboundChatLoreMutation =
+                        (toolCall.name === 'wi_upsert_chat_entry'
+                            || toolCall.name === 'wi_delete_chat_entry')
+                        && !chatLorePolicy.chatBookName;
+                    if (!isUnboundChatLoreMutation && shouldRequireApproval(policy, effectiveAutoApprove)) {
                         const validated = toolDef.parameters.safeParse(parsedArgs);
                         if (!validated.success) {
                             const errResult = await executeAssistantTool(toolDef, parsedArgs, toolCtx);
@@ -3422,6 +3630,10 @@ export class AssistantRunner {
                             policy,
                             toolCtx,
                         );
+                        const summaryWithWarning =
+                            policy.warning && !preview.summary.includes(policy.warning)
+                                ? `${policy.warning}\n${preview.summary}`
+                                : preview.summary;
                         const pending = this.approvalGate.create({
                             sessionId,
                             messageId: assistantMessageId,
@@ -3430,7 +3642,7 @@ export class AssistantRunner {
                             riskLevel: policy.riskLevel === 'high' ? 'high' : 'medium',
                             mandatoryConfirm: policy.mandatoryConfirm,
                             title: preview.title,
-                            summary: preview.summary,
+                            summary: summaryWithWarning,
                             targetLabel: preview.targetLabel,
                             rawContent: preview.rawContent,
                             diffLines: preview.diffLines,
@@ -3684,6 +3896,7 @@ export class AssistantRunner {
                 high: budget.autoHighWatermark,
                 low: budget.autoLowWatermark,
             },
+            regexRules: this.resolveActiveRegexRules(),
         });
         for (const id of round.approvalIds) {
             this.suspendedApprovals.delete(id);
@@ -3726,12 +3939,15 @@ export class AssistantRunner {
         }
 
         const capabilities = this.getExtensionCapabilities();
+        const chatLorePolicy = await this.resolveChatLorebookPolicyContext(existing.toolName);
         const policy = evaluateToolPolicy(existing.toolName, existing.args, {
             mode: session.mode,
             stAdminEnabled: session.stAdminEnabled,
             autoApproveAuthor: session.autoApproveAuthor,
             autoApproveChatDelete: session.autoApproveChatDelete,
             extensionCapabilities: capabilities,
+            chatBookName: chatLorePolicy.chatBookName,
+            chatLorebookReferences: chatLorePolicy.chatLorebookReferences,
         });
         if (!policy.allowed) {
             throw new Error(policy.reason ?? `Tool "${existing.toolName}" is no longer allowed.`);
@@ -4003,7 +4219,12 @@ export class AssistantRunner {
                 throwIfAssistantAborted(controller.signal);
                 try {
                     turnOutput = await this.invokeLLM(request, useStream, {});
-                    if (turnOutput.toolCalls.length === 0 && !turnOutput.content.trim()) {
+                    if (
+                        turnOutput.toolCalls.length === 0
+                        && !turnOutput.content.trim()
+                        && turnOutput.media.length === 0
+                        && turnOutput.mediaParts.length === 0
+                    ) {
                         throw new LLMTransportError(
                             '模型返回了空响应（可能是网络波动或流式连接提前断开）',
                             { retryable: true, code: ROUND_RETRY_ERROR_CODES.EMPTY_RESPONSE },
@@ -4074,12 +4295,15 @@ export class AssistantRunner {
                 const revisedArgsRaw = safeParseJsonObject(revisedCall.arguments);
                 const retryCapabilities = this.getExtensionCapabilities();
                 const toolDef = this.resolveToolDefinition(revisedCall.name, retryCapabilities);
+                const retryChatLorePolicy = await this.resolveChatLorebookPolicyContext(revisedCall.name);
                 const policy = evaluateToolPolicy(revisedCall.name, revisedArgsRaw, {
                     mode: session.mode,
                     stAdminEnabled: session.stAdminEnabled,
                     autoApproveAuthor: session.autoApproveAuthor,
                     autoApproveChatDelete: session.autoApproveChatDelete,
                     extensionCapabilities: retryCapabilities,
+                    chatBookName: retryChatLorePolicy.chatBookName,
+                    chatLorebookReferences: retryChatLorePolicy.chatLorebookReferences,
                 });
 
                 if (toolDef && policy.allowed) {
@@ -4751,6 +4975,34 @@ export class AssistantRunner {
         };
     }
 
+    private resolveActiveRegexRules(): readonly RegexRule[] {
+        const settings = this.settingsProvider();
+        const preset = resolveActivePreset(settings);
+        return Array.isArray(preset?.regexRules) ? preset.regexRules : [];
+    }
+
+    private async resolveChatLorebookPolicyContext(
+        toolName: string,
+    ): Promise<{ chatBookName: string | null; chatLorebookReferences: LorebookReferences | null }> {
+        if (
+            toolName !== 'wi_upsert_chat_entry'
+            && toolName !== 'wi_delete_chat_entry'
+            && toolName !== 'wi_read_chat_book'
+        ) {
+            return { chatBookName: null, chatLorebookReferences: null };
+        }
+        const chatBookName = await resolveBoundChatWorldName({ bridge: this.bridge });
+        if (!chatBookName || !this.bridge.author?.getLorebookReferences) {
+            return { chatBookName, chatLorebookReferences: null };
+        }
+        try {
+            const refs = await this.bridge.author.getLorebookReferences(chatBookName);
+            return { chatBookName, chatLorebookReferences: refs };
+        } catch {
+            return { chatBookName, chatLorebookReferences: null };
+        }
+    }
+
     private async invokeLLM(
         request: LLMRequest,
         useStream: boolean,
@@ -4761,6 +5013,7 @@ export class AssistantRunner {
                 index: number,
                 delta: { name?: string; argumentsDelta?: string },
             ) => void;
+            onMedia?: (attachment: MediaAttachment, part?: CanonicalContentPart) => void;
         },
     ): Promise<TurnLLMOutput> {
         throwIfAssistantAborted(request.signal);
@@ -4768,12 +5021,35 @@ export class AssistantRunner {
         if (!useStream) {
             const resp = await this.transport.complete(request);
             throwIfAssistantAborted(request.signal);
+            const rawParts = resp.mediaParts ? canonicalClone(resp.mediaParts) : [];
+            const rawMedia = resp.media ? canonicalClone(resp.media) : [];
+            const mediaParts: CanonicalContentPart[] = [...rawParts];
+            const media: MediaAttachment[] = [...rawMedia];
+
+            if (mediaParts.length > 0 && media.length === 0) {
+                for (const part of mediaParts) {
+                    const att = canonicalPartToMediaAttachment(part);
+                    if (att) {
+                        media.push(att);
+                    }
+                }
+            } else if (media.length > 0 && mediaParts.length === 0) {
+                for (const att of media) {
+                    const part = mediaAttachmentToCanonicalPart(att);
+                    if (part) {
+                        mediaParts.push(part);
+                    }
+                }
+            }
+
             return {
                 content: resp.content ?? '',
                 reasoningContent: resp.reasoningContent ?? '',
                 toolCalls: resp.toolCalls
                     ? canonicalClone(resp.toolCalls).filter((tc) => tc.name.trim().length > 0)
                     : [],
+                mediaParts,
+                media,
                 usage: normalizeUsage(resp.usage),
                 finishReason: resp.finishReason,
             };
@@ -4782,6 +5058,8 @@ export class AssistantRunner {
         let content = '';
         let reasoningContent = '';
         const toolMap = new Map<number, CanonicalToolCall>();
+        const mediaParts: CanonicalContentPart[] = [];
+        const media: MediaAttachment[] = [];
         let usage = normalizeUsage();
         let finishReason: string | undefined;
 
@@ -4793,6 +5071,24 @@ export class AssistantRunner {
             } else if (chunk.type === 'reasoning_delta' && chunk.reasoningDelta) {
                 reasoningContent += chunk.reasoningDelta;
                 callbacks.onReasoningDelta?.(chunk.reasoningDelta);
+            } else if (chunk.type === 'media_part' || chunk.mediaPart || chunk.media) {
+                const clonedPart = chunk.mediaPart ? canonicalClone(chunk.mediaPart) : undefined;
+                let clonedMedia = chunk.media ? canonicalClone(chunk.media) : undefined;
+                if (clonedPart) {
+                    mediaParts.push(clonedPart);
+                    if (!clonedMedia) {
+                        clonedMedia = canonicalPartToMediaAttachment(clonedPart) ?? undefined;
+                    }
+                } else if (clonedMedia) {
+                    const derivedPart = mediaAttachmentToCanonicalPart(clonedMedia);
+                    if (derivedPart) {
+                        mediaParts.push(derivedPart);
+                    }
+                }
+                if (clonedMedia) {
+                    media.push(clonedMedia);
+                    callbacks.onMedia?.(clonedMedia, clonedPart);
+                }
             } else if (chunk.type === 'tool_call_delta') {
                 const idx = chunk.toolCallIndex ?? 0;
                 const prev = toolMap.get(idx) ?? {
@@ -4842,6 +5138,8 @@ export class AssistantRunner {
             content,
             reasoningContent,
             toolCalls,
+            mediaParts,
+            media,
             usage,
             finishReason,
         };

@@ -339,18 +339,28 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         };
     }, [activeSession, streamingDeltas]);
 
-    // Auto-scroll thread when messages or live streaming delta update.
+    // Auto-scroll thread when messages, live media, or live streaming delta update.
     const messageCount = activeSession?.messages.length ?? 0;
     const lastMessageContentLen =
         activeSession && messageCount > 0
             ? activeSession.messages[messageCount - 1].content.length
+            : 0;
+    const lastMessageMediaLen =
+        activeSession && messageCount > 0
+            ? (activeSession.messages[messageCount - 1].media?.length ?? 0)
             : 0;
     useEffect(() => {
         const el = threadRef.current;
         if (el) {
             el.scrollTop = el.scrollHeight;
         }
-    }, [activeSession?.id, messageCount, lastMessageContentLen, streamingDelta?.text]);
+    }, [
+        activeSession?.id,
+        messageCount,
+        lastMessageContentLen,
+        lastMessageMediaLen,
+        streamingDelta?.text,
+    ]);
 
     // Auto-resize composer textarea smoothly up to 160px.
     useEffect(() => {
@@ -874,7 +884,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 return;
             }
             const targetMsg = activeSession.messages.find((m) => m.id === messageId);
-            const hasAttachments = Boolean(targetMsg?.attachments?.length);
+            const hasAttachments = Boolean(targetMsg?.attachments?.length || targetMsg?.media?.length);
             if (!newContent.trim() && !hasAttachments) {
                 store.pushToast('消息内容不能为空', 'warning');
                 return;
@@ -924,7 +934,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 return;
             }
             const targetMsg = activeSession.messages.find((m) => m.id === messageId);
-            const hasAttachments = Boolean(targetMsg?.attachments?.length);
+            const hasAttachments = Boolean(targetMsg?.attachments?.length || targetMsg?.media?.length);
             if (!newContent.trim() && !hasAttachments) {
                 store.pushToast('消息内容不能为空', 'warning');
                 return;
@@ -1934,6 +1944,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                     || msg.canContinue
                                     || activeSession?.interruptedCheckpoint?.messageId === msg.id
                                     || (!msg.content.trim()
+                                        && !(msg.media?.length)
                                         && (msg.toolCalls?.length ?? 0) > 0
                                         && !(msg.approvalIds?.length)),
                                 );

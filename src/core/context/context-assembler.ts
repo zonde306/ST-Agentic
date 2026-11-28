@@ -31,6 +31,8 @@ import {
     isEjsSpecialEntry,
     matchLoreEntryKeywords,
     type CoreManifestResult,
+    type LoreTimedEffectTracker,
+    type RadarExtraMatchSources,
     type TailRadar,
 } from '@/core/lore';
 import {
@@ -44,6 +46,7 @@ import type {
     CanonicalMessage,
     CanonicalToolCall,
     CanonicalToolSchema,
+    ChatAuthorsNote,
     ChatMessageSnapshot,
     ClassifiedLoreEntry,
     MessageTarget,
@@ -111,6 +114,14 @@ export interface ContextLayerStats {
     estimatedTokens: number;
 }
 
+export interface ResolvedAuthorsNote {
+    text: string;
+    role: 'system' | 'user' | 'assistant';
+    depth: number;
+    position: number;
+    interval: number;
+}
+
 export interface AssembledContext {
     request: LLMRequest;
     layer0Messages: CanonicalMessage[];
@@ -129,6 +140,8 @@ export interface AssembledContext {
     preRenderedBlocks?: ReadonlyMap<string, CanonicalMessage[]>;
     /** Pre-rendered Category ① `system_rule` strings produced during `assembleWithHost()`. */
     preRenderedSystemRules?: readonly string[];
+    /** Pre-rendered chat-level Author's Note produced during `assembleWithHost()` for reuse on in-flight rounds. */
+    preRenderedAuthorsNote?: ResolvedAuthorsNote | null;
     /** Effective macro overrides (including turn-scoped `outlet:*` entries) produced during `assembleWithHost()`. */
     effectiveMacroOverrides?: Record<string, string>;
     /** Floating tail block IDs marked non-cacheable by prompt transform hooks. */
@@ -204,6 +217,12 @@ export interface ContextAssembleInput {
     sideBrief?: string;
     /** Progressive-disclosure workspace/instruction notices appended in Layer 2 tail. */
     workspaceNotice?: string;
+    /** Explicit chat-level Author's Note override (defaults to `HostBridge.readAuthorsNote?.()`). */
+    authorsNote?: ChatAuthorsNote | string;
+    /** Pre-rendered chat-level Author's Note produced by `assembleWithHost()`. */
+    preRenderedAuthorsNote?: ResolvedAuthorsNote | null;
+    /** Optional chat message count override for Author's Note `interval` checks. */
+    authorsNoteMessageCount?: number;
     /** Optional `TailRadar` for synchronous `scanSideClues` when `sideClues` is passed and `sideHint` is omitted. */
     tailRadar?: TailRadar;
     /** Active turn messages during multi-step tool loop (bypasses regenerating Layer 2). */
@@ -220,6 +239,8 @@ export interface ContextAssembleInput {
 export interface AssembleWithHostInput extends Omit<ContextAssembleInput, 'hostBridge'> {
     hostBridge: HostBridge;
     tailRadar?: TailRadar;
+    /** Optional branch-aware timed-effect tracker forwarded to `TailRadar.scan`. */
+    timedEffectTracker?: LoreTimedEffectTracker;
     /** Optional VFS / `SideMount` provider used to enumerate `/side/*` clues when `sideClues` is omitted. */
     vfs?: SideClueProvider;
     /** Target coordinates passed to `TailRadar.scan` and `vfs.listSideClues`. */
@@ -906,7 +927,122 @@ function extractMetadataVarsFallback(hostBridge?: HostBridge): Record<string, un
     return {};
 }
 
-function resolvePrefixDynamicDeps(blocks: readonly PromptBlock[]): {
+function mapAuthorsNoteRole(role: number | undefined): 'system' | 'user' | 'assistant' {
+    if (role === 1) {
+        return 'user';
+    }
+    if (role === 2) {
+        return 'assistant';
+    }
+    return 'system';
+}
+
+function readRawAuthorsNote(
+    explicit: ChatAuthorsNote | string | undefined,
+    hostBridge?: HostBridge,
+): ChatAuthorsNote | null {
+    if (explicit !== undefined) {
+        if (typeof explicit === 'string') {
+            return {
+                prompt: explicit,
+                interval: 1,
+                depth: 4,
+                position: 1,
+                role: 0,
+            };
+        }
+        return {
+            prompt: typeof explicit.prompt === 'string' ? explicit.prompt : '',
+            interval: Number.isFinite(explicit.interval) ? Math.max(0, Math.trunc(explicit.interval)) : 1,
+            depth: Number.isFinite(explicit.depth) ? Math.max(0, Math.trunc(explicit.depth)) : 4,
+            position: Number.isFinite(explicit.position) ? Math.trunc(explicit.position) : 1,
+            role: Number.isFinite(explicit.role) ? Math.trunc(explicit.role) : 0,
+        };
+    }
+
+    if (hostBridge?.readAuthorsNote) {
+        const raw = hostBridge.readAuthorsNote();
+        if (raw && typeof raw.prompt === 'string') {
+            return {
+                prompt: raw.prompt,
+                interval: Number.isFinite(raw.interval) ? Math.max(0, Math.trunc(raw.interval)) : 1,
+                depth: Number.isFinite(raw.depth) ? Math.max(0, Math.trunc(raw.depth)) : 4,
+                position: Number.isFinite(raw.position) ? Math.trunc(raw.position) : 1,
+                role: Number.isFinite(raw.role) ? Math.trunc(raw.role) : 0,
+            };
+        }
+    }
+
+    const meta = hostBridge?.getMetadata?.();
+    if (meta && typeof meta.note_prompt === 'string') {
+        const readInt = (v: unknown, fallback: number): number => {
+            const n = Number(v);
+            return v !== undefined && v !== null && v !== '' && Number.isFinite(n)
+                ? Math.trunc(n)
+                : fallback;
+        };
+        return {
+            prompt: meta.note_prompt,
+            interval: Math.max(0, readInt(meta.note_interval, 1)),
+            depth: Math.max(0, readInt(meta.note_depth, 4)),
+            position: readInt(meta.note_position, 1),
+            role: readInt(meta.note_role, 0),
+        };
+    }
+
+    return null;
+}
+
+function resolveAuthorsNoteChatCount(params: {
+    explicitCount?: number;
+    hostBridge?: HostBridge;
+    target?: MessageTarget;
+    layer1Messages?: readonly CanonicalMessage[];
+    hasUserInput?: boolean;
+}): number {
+    if (params.explicitCount !== undefined && Number.isFinite(params.explicitCount)) {
+        return Math.max(0, Math.trunc(params.explicitCount));
+    }
+    const hostChat = params.hostBridge?.getChat?.();
+    if (Array.isArray(hostChat) && hostChat.length > 0) {
+        const maxIdx =
+            params.target && Number.isInteger(params.target.messageId) && params.target.messageId >= 0
+                ? Math.min(hostChat.length - 1, params.target.messageId)
+                : hostChat.length - 1;
+        let count = 0;
+        for (let i = 0; i <= maxIdx; i += 1) {
+            const msg = hostChat[i];
+            if (!msg || msg.isSystem) {
+                continue;
+            }
+            count += 1;
+        }
+        return count;
+    }
+
+    const layer1Count = (params.layer1Messages ?? []).filter(
+        (m) => m.role === 'user' || m.role === 'assistant',
+    ).length;
+    return layer1Count + (params.hasUserInput ? 1 : 0);
+}
+
+function shouldActivateAuthorsNote(note: ChatAuthorsNote | null, chatMessageCount: number): boolean {
+    if (!note || !note.prompt.trim()) {
+        return false;
+    }
+    if (note.interval <= 0) {
+        return false;
+    }
+    if (note.interval === 1) {
+        return true;
+    }
+    return chatMessageCount > 0 && chatMessageCount % note.interval === 0;
+}
+
+function resolvePrefixDynamicDeps(
+    blocks: readonly PromptBlock[],
+    systemBasePrompt?: string,
+): {
     hasAnyDynamicDeps: boolean;
     injectKeys: string[];
     hasDynamicInjectKey: boolean;
@@ -919,22 +1055,32 @@ function resolvePrefixDynamicDeps(blocks: readonly PromptBlock[]): {
     const layer2KeySet = new Set<AutoPromptMacroKey>(LAYER2_AUTO_PROMPT_KEYS);
     let hasDynamicInjectKey = false;
 
-    for (const block of blocks) {
-        const extracted = extractReferencedInjectKeys(block.content);
+    const scanText = (content: string) => {
+        if (!content) {
+            return;
+        }
+        const extracted = extractReferencedInjectKeys(content);
         for (const k of extracted.keys) {
             injectKeys.add(k);
         }
         if (extracted.hasDynamicKey) {
             hasDynamicInjectKey = true;
         }
-        for (const oKey of extractReferencedOutletKeys(block.content)) {
+        for (const oKey of extractReferencedOutletKeys(content)) {
             outletKeys.add(oKey);
         }
-        for (const apKey of extractAutoPromptMacroKeys(block.content)) {
+        for (const apKey of extractAutoPromptMacroKeys(content)) {
             if (layer2KeySet.has(apKey)) {
                 autoPromptDynamicSet.add(apKey as Layer2AutoPromptMacroKey);
             }
         }
+    };
+
+    if (systemBasePrompt) {
+        scanText(systemBasePrompt);
+    }
+    for (const block of blocks) {
+        scanText(block.content);
     }
 
     const autoPromptDynamicKeys = Array.from(autoPromptDynamicSet).sort(compareCodeUnits);
@@ -1358,6 +1504,36 @@ export class ContextAssembler {
         // Pre-compute Layer 2 dynamic auto-prompt XML values so both prefix & tail blocks can expand them.
         let consumedSideBriefPaths: string[] = [];
         let sideHintResult: SideClueRadarScanResult | undefined;
+        let resolvedAuthorsNote: ResolvedAuthorsNote | null = null;
+        if (input.preRenderedAuthorsNote !== undefined) {
+            resolvedAuthorsNote = input.preRenderedAuthorsNote;
+        } else {
+            const rawNote = readRawAuthorsNote(input.authorsNote, hostBridge);
+            const noteMsgCount = resolveAuthorsNoteChatCount({
+                explicitCount: input.authorsNoteMessageCount,
+                hostBridge,
+                layer1Messages,
+                hasUserInput: Boolean(extractUserTextForRadar(input.userInput)),
+            });
+            if (shouldActivateAuthorsNote(rawNote, noteMsgCount) && rawNote) {
+                const noteOverrides = buildLayer2MacroOverrides(input.vars, input.macroOverrides);
+                const renderedNoteText = substituteText(
+                    rawNote.prompt,
+                    hostBridge,
+                    noteOverrides,
+                ).trim();
+                if (renderedNoteText) {
+                    resolvedAuthorsNote = {
+                        text: renderedNoteText,
+                        role: mapAuthorsNoteRole(rawNote.role),
+                        depth: rawNote.depth,
+                        position: rawNote.position,
+                        interval: rawNote.interval,
+                    };
+                }
+            }
+        }
+
         let layer2AutoParts: {
             turnBriefXml: string;
             sideBriefXml: string;
@@ -1365,6 +1541,7 @@ export class ContextAssembler {
             remindersXml: string;
             loreHintXml: string;
             sideHintXml: string;
+            authorsNoteText: string;
         } = {
             turnBriefXml: '',
             sideBriefXml: '',
@@ -1372,11 +1549,17 @@ export class ContextAssembler {
             remindersXml: '',
             loreHintXml: '',
             sideHintXml: '',
+            authorsNoteText: resolvedAuthorsNote?.text ?? '',
         };
         let layer2AutoOverrides: Record<string, string>;
 
         if (input.inFlightMessages !== undefined) {
-            layer2AutoOverrides = fillMissingLayer2AutoOverrides(input.macroOverrides);
+            layer2AutoOverrides = {
+                ...fillMissingLayer2AutoOverrides(input.macroOverrides),
+                ...(resolvedAuthorsNote
+                    ? buildAutoPromptMacroOverrides({ authorsNote: resolvedAuthorsNote.text })
+                    : {}),
+            };
         } else {
             const briefClues = input.sideBrief === undefined && input.sideClues?.length
                 ? selectUnconsumedSideBriefClues(input.sideClues)
@@ -1464,6 +1647,7 @@ export class ContextAssembler {
             const loreHintXml = typeof input.loreHint === 'string'
                 ? input.loreHint.trim()
                 : (input.loreHint?.hintXml?.trim() ?? '');
+            const authorsNoteText = resolvedAuthorsNote?.text ?? '';
 
             layer2AutoParts = {
                 turnBriefXml,
@@ -1472,6 +1656,7 @@ export class ContextAssembler {
                 remindersXml,
                 loreHintXml,
                 sideHintXml,
+                authorsNoteText,
             };
             layer2AutoOverrides = buildAutoPromptMacroOverrides({
                 turnBrief: turnBriefXml,
@@ -1480,6 +1665,7 @@ export class ContextAssembler {
                 dynamicReminders: remindersXml,
                 loreHint: loreHintXml,
                 sideHint: sideHintXml,
+                authorsNote: authorsNoteText,
             });
         }
 
@@ -1512,7 +1698,47 @@ export class ContextAssembler {
             systemBasePrompt: input.systemBasePrompt,
             promptTriggerContext: input.promptTriggerContext,
         });
-        const expectedFingerprint = input.prefixFingerprint ?? staticFingerprint;
+        let syncDynamicFingerprint: string | undefined;
+        if (input.prefixFingerprint === undefined && input.inFlightMessages === undefined) {
+            const syncPromptBlocks = input.agent.promptBlocks ?? [];
+            const syncMatchingPrefixBlocks: PromptBlock[] = [];
+            const syncBaseBlock = syncPromptBlocks.find((b) => b.id === 'system_base');
+            if (
+                input.systemBasePrompt === undefined
+                && syncBaseBlock
+                && syncBaseBlock.enabled
+                && syncBaseBlock.content.trim().length > 0
+                && matchesPromptTriggers(syncBaseBlock.triggers, input.promptTriggerContext)
+            ) {
+                syncMatchingPrefixBlocks.push(syncBaseBlock);
+            }
+            for (const block of syncPromptBlocks) {
+                if (
+                    block.enabled
+                    && block.placement === 'prefix'
+                    && block.id !== 'system_base'
+                    && block.content.trim().length > 0
+                    && matchesPromptTriggers(block.triggers, input.promptTriggerContext)
+                ) {
+                    syncMatchingPrefixBlocks.push(block);
+                }
+            }
+            const syncPrefixDeps = resolvePrefixDynamicDeps(
+                syncMatchingPrefixBlocks,
+                input.systemBasePrompt,
+            );
+            if (syncPrefixDeps.autoPromptDynamicKeys.length > 0) {
+                const autoParts = syncPrefixDeps.autoPromptDynamicKeys.map(
+                    (k) => `${k}:${prefixInputMacroOverrides[k] ?? ''}`,
+                );
+                syncDynamicFingerprint = `|${autoParts.join('\x02')}`;
+            }
+        }
+        const expectedFingerprint =
+            input.prefixFingerprint
+            ?? (syncDynamicFingerprint !== undefined
+                ? `${staticFingerprint}|${syncDynamicFingerprint}`
+                : staticFingerprint);
         const rawFrozen =
             isPersistent && !input.forceRecompilePrefix && !isNonMainTriggerRun
                 ? input.trajectoryStore?.getFrozenPrefix(input.agent.id) ?? null
@@ -1521,7 +1747,7 @@ export class ContextAssembler {
             rawFrozen
             && (input.prefixFingerprint !== undefined
                 ? rawFrozen.prefixFingerprint === input.prefixFingerprint
-                : doesFrozenPrefixMatch(rawFrozen, staticFingerprint))
+                : doesFrozenPrefixMatch(rawFrozen, staticFingerprint, syncDynamicFingerprint))
                 ? rawFrozen
                 : null;
 
@@ -1652,6 +1878,8 @@ export class ContextAssembler {
                 ...layer2Messages,
             ],
             effectiveMacroOverrides,
+            claimed,
+            resolvedAuthorsNote,
         );
 
         const allMessages = [
@@ -1697,6 +1925,11 @@ export class ContextAssembler {
             ...(input.preRenderedSystemRules !== undefined
                 ? { preRenderedSystemRules: input.preRenderedSystemRules }
                 : {}),
+            ...(resolvedAuthorsNote !== null
+                ? { preRenderedAuthorsNote: resolvedAuthorsNote }
+                : input.preRenderedAuthorsNote !== undefined
+                    ? { preRenderedAuthorsNote: input.preRenderedAuthorsNote }
+                    : {}),
             ...(Object.keys(effectiveMacroOverrides).length > 0 ? { effectiveMacroOverrides } : {}),
             stats: {
                 layer0MessageCount: layer0Messages.length,
@@ -1720,6 +1953,7 @@ export class ContextAssembler {
         const {
             hostBridge,
             tailRadar,
+            timedEffectTracker,
             vfs,
             target,
             runTailRadar = true,
@@ -2007,7 +2241,49 @@ export class ContextAssembler {
             }
         }
 
-        // Step B: TailRadar scan (passing shared injectionSession so @@if & EJS inside Category ③ see pre-collected injections)
+        // Step B: TailRadar scan (passing shared injectionSession, ST World Info settings, extra match sources, and timed effects)
+        const characterFields = rest.characterFields ?? hostBridge.getCharacterFields() ?? {};
+        const personaDescription = rest.personaDescription ?? hostBridge.getPersonaDescription() ?? '';
+        const rawAuthorsNote = readRawAuthorsNote(rest.authorsNote, hostBridge);
+        const authorsNoteChatCount = resolveAuthorsNoteChatCount({
+            explicitCount: rest.authorsNoteMessageCount,
+            hostBridge,
+            target,
+            layer1Messages:
+                rest.agent.sessionMode === 'persistent'
+                    ? (rest.trajectoryStore?.getMessages(rest.agent.id) ?? [])
+                    : undefined,
+            hasUserInput: Boolean(userText),
+        });
+        const authorsNoteActive = shouldActivateAuthorsNote(rawAuthorsNote, authorsNoteChatCount);
+
+        const worldInfoSettings = hostBridge.getWorldInfoSettings?.();
+        const extraMatchSources: RadarExtraMatchSources = {
+            ...(personaDescription ? { personaDescription } : {}),
+            ...(characterFields.description ? { characterDescription: characterFields.description } : {}),
+            ...(characterFields.personality ? { characterPersonality: characterFields.personality } : {}),
+            ...(characterFields.depth_prompt || characterFields.depthPrompt
+                ? { characterDepthPrompt: characterFields.depth_prompt || characterFields.depthPrompt }
+                : {}),
+            ...(characterFields.scenario ? { scenario: characterFields.scenario } : {}),
+            ...(characterFields.creator_notes || characterFields.creatorcomment || characterFields.creatorNotes
+                ? {
+                    creatorNotes:
+                        characterFields.creator_notes
+                        || characterFields.creatorcomment
+                        || characterFields.creatorNotes,
+                }
+                : {}),
+            ...(authorsNoteActive && rawAuthorsNote?.prompt.trim()
+                ? { authorsNote: rawAuthorsNote.prompt }
+                : {}),
+        };
+        const hasExtraSources = Object.keys(extraMatchSources).length > 0;
+        const generationType =
+            rest.promptTriggerContext && 'action' in rest.promptTriggerContext && rest.promptTriggerContext.action
+                ? rest.promptTriggerContext.action
+                : 'normal';
+
         let loreHint = rest.loreHint;
         const shouldScanLoreRadar =
             runTailRadar
@@ -2015,7 +2291,11 @@ export class ContextAssembler {
             && rest.inFlightMessages === undefined
             && tailRadar !== undefined;
 
-        if (shouldScanLoreRadar && tailRadar && userText) {
+        if (
+            shouldScanLoreRadar
+            && tailRadar
+            && (userText || recentTextHistory.length > 0 || hasExtraSources || timedEffectTracker)
+        ) {
             loreHint = await tailRadar.scan(classified, {
                 input: userText,
                 recentMessages: recentTextHistory,
@@ -2024,6 +2304,11 @@ export class ContextAssembler {
                 vars: rest.vars,
                 macroOverrides: rest.macroOverrides,
                 injectionSession: session,
+                ...(worldInfoSettings ? { worldInfoSettings } : {}),
+                ...(hasExtraSources ? { extraMatchSources } : {}),
+                generationType,
+                chatDepth: authorsNoteChatCount,
+                ...(timedEffectTracker ? { timedEffectTracker } : {}),
                 canEditPath,
                 canWritePath,
                 sessionId: transformSessionId,
@@ -2149,8 +2434,6 @@ export class ContextAssembler {
         };
 
         // Determine matching prefix blocks and check Layer 0 dynamic dirty fingerprint
-        const characterFields = rest.characterFields ?? hostBridge.getCharacterFields() ?? {};
-        const personaDescription = rest.personaDescription ?? hostBridge.getPersonaDescription() ?? '';
         const claimed = detectClaimedAutoPromptMacros({
             promptBlocks,
             systemBasePrompt: rest.systemBasePrompt,
@@ -2201,6 +2484,35 @@ export class ContextAssembler {
                       : (sideHint?.hintXml?.trim() ?? ''))
                 : '';
 
+        let preRenderedAuthorsNote: ResolvedAuthorsNote | null =
+            rest.preRenderedAuthorsNote !== undefined ? rest.preRenderedAuthorsNote : null;
+        if (rest.preRenderedAuthorsNote === undefined && authorsNoteActive && rawAuthorsNote) {
+            const preMacroVars = extractMetadataVarsFallback(hostBridge);
+            const noteMacroOverrides = buildLayer2MacroOverrides(liveVars, combinedMacroOverrides);
+            let noteText = substituteText(rawAuthorsNote.prompt, hostBridge, noteMacroOverrides);
+            syncMetadataVarDiff(preMacroVars);
+            const resolvedRole = mapAuthorsNoteRole(rawAuthorsNote.role);
+            if (hostBridge.transformPromptText || (hostBridge.evaluateOptionalEjs && noteText.includes('<%'))) {
+                const res = await transformTextWithTurnSync(noteText, liveVars, {
+                    source: 'prompt_block',
+                    layer: 'layer2_tail',
+                    role: resolvedRole,
+                });
+                noteText = res.text;
+            }
+            const trimmedNote = noteText.trim();
+            if (trimmedNote) {
+                preRenderedAuthorsNote = {
+                    text: trimmedNote,
+                    role: resolvedRole,
+                    depth: rawAuthorsNote.depth,
+                    position: rawAuthorsNote.position,
+                    interval: rawAuthorsNote.interval,
+                };
+            }
+        }
+        let authorsNoteText = preRenderedAuthorsNote?.text ?? '';
+
         const matchingPrefixBlocks: PromptBlock[] = [];
         const systemBaseBlock = promptBlocks.find((b) => b.id === 'system_base');
         if (
@@ -2231,7 +2543,7 @@ export class ContextAssembler {
             systemBasePrompt: rest.systemBasePrompt,
             promptTriggerContext: rest.promptTriggerContext,
         });
-        const prefixDeps = resolvePrefixDynamicDeps(matchingPrefixBlocks);
+        const prefixDeps = resolvePrefixDynamicDeps(matchingPrefixBlocks, rest.systemBasePrompt);
 
         let preRenderedSystemRules: string[] | undefined = rest.preRenderedSystemRules
             ? [...rest.preRenderedSystemRules]
@@ -2407,6 +2719,7 @@ export class ContextAssembler {
                         workspaceNotice: workspaceNoticeXml,
                         loreHint: loreHintXml,
                         sideHint: sideHintXml,
+                        authorsNote: authorsNoteText,
                     }),
                 });
                 preRenderedDynamicReminders = await renderDynamicRemindersAsync(
@@ -2429,6 +2742,7 @@ export class ContextAssembler {
                     dynamicReminders: rest.macroOverrides?.dynamicReminders ?? '',
                     loreHint: rest.macroOverrides?.loreHint ?? '',
                     sideHint: rest.macroOverrides?.sideHint ?? '',
+                    authorsNote: rest.macroOverrides?.authorsNote ?? authorsNoteText,
                 };
             }
             return {
@@ -2441,6 +2755,7 @@ export class ContextAssembler {
                 ]),
                 loreHint: loreHintXml,
                 sideHint: sideHintXml,
+                authorsNote: authorsNoteText,
             };
         };
 
@@ -2510,6 +2825,16 @@ export class ContextAssembler {
                                 ...(preRenderedSystemRules !== undefined
                                     ? { systemRules: formatSystemRulesXml(preRenderedSystemRules) }
                                     : {}),
+                                ...(rest.inFlightMessages === undefined
+                                    ? {
+                                          turnBrief: turnBriefXml,
+                                          sideBrief: sideBriefXml,
+                                          workspaceNotice: workspaceNoticeXml,
+                                          loreHint: loreHintXml,
+                                          sideHint: sideHintXml,
+                                          authorsNote: authorsNoteText,
+                                      }
+                                    : {}),
                             }),
                         };
                         const renderedBase = await prerenderPromptBlocks([baseBlock], {
@@ -2546,6 +2871,7 @@ export class ContextAssembler {
                               workspaceNotice: workspaceNoticeXml,
                               loreHint: loreHintXml,
                               sideHint: sideHintXml,
+                              authorsNote: authorsNoteText,
                               ...(preRenderedDynamicReminders !== undefined || rest.dynamicReminders
                                   ? {
                                         dynamicReminders: formatDynamicRemindersXml([
@@ -2662,6 +2988,7 @@ export class ContextAssembler {
                                       workspaceNotice: workspaceNoticeXml,
                                       loreHint: loreHintXml,
                                       sideHint: sideHintXml,
+                                      authorsNote: authorsNoteText,
                                       ...(preRenderedDynamicReminders !== undefined || rest.dynamicReminders
                                           ? {
                                                 dynamicReminders: formatDynamicRemindersXml([
@@ -2812,6 +3139,7 @@ export class ContextAssembler {
                           workspaceNotice: workspaceNoticeXml,
                           loreHint: loreHintXml,
                           sideHint: sideHintXml,
+                          authorsNote: authorsNoteText,
                       })
                     : {
                           ...fillMissingLayer2AutoOverrides(rest.macroOverrides),
@@ -2819,6 +3147,7 @@ export class ContextAssembler {
                               systemBase: resolvedSystemBaseText,
                               coreManifest: manifestText,
                               systemRules: systemRulesXml,
+                              ...(authorsNoteText ? { authorsNote: authorsNoteText } : {}),
                           }),
                       }),
             };
@@ -2854,6 +3183,7 @@ export class ContextAssembler {
                           dynamicReminders: remindersXml,
                           loreHint: loreHintXml,
                           sideHint: sideHintXml,
+                          authorsNote: authorsNoteText,
                       })
                     : {
                           ...fillMissingLayer2AutoOverrides(rest.macroOverrides),
@@ -2861,6 +3191,7 @@ export class ContextAssembler {
                               systemBase: resolvedSystemBaseText,
                               coreManifest: manifestText,
                               systemRules: systemRulesXml,
+                              ...(authorsNoteText ? { authorsNote: authorsNoteText } : {}),
                           }),
                       };
             fullCombinedMacroOverrides = {
@@ -3014,6 +3345,22 @@ export class ContextAssembler {
                             ...preRenderedDynamicReminders,
                             ...(rest.dynamicReminders ?? []),
                         ]),
+                    }),
+                };
+            }
+        }
+
+        if (preRenderedAuthorsNote && preRenderedAuthorsNote.text) {
+            const nextNoteText = session.applyOutlets(preRenderedAuthorsNote.text).trim();
+            if (nextNoteText !== preRenderedAuthorsNote.text) {
+                preRenderedAuthorsNote = nextNoteText
+                    ? { ...preRenderedAuthorsNote, text: nextNoteText }
+                    : null;
+                authorsNoteText = preRenderedAuthorsNote?.text ?? '';
+                fullCombinedMacroOverrides = {
+                    ...fullCombinedMacroOverrides,
+                    ...buildAutoPromptMacroOverrides({
+                        authorsNote: authorsNoteText,
                     }),
                 };
             }
@@ -3333,6 +3680,7 @@ export class ContextAssembler {
             preRenderedBlocks,
             ...(preRenderedSystemRules !== undefined ? { preRenderedSystemRules } : {}),
             ...(preRenderedDynamicReminders !== undefined ? { preRenderedDynamicReminders } : {}),
+            preRenderedAuthorsNote,
             prefixFingerprint: finalPrefixFingerprint,
             ...(cachedPrefixBlocksForStore !== undefined
                 ? { cachedPrefixBlocks: cachedPrefixBlocksForStore }
@@ -3530,6 +3878,8 @@ export class ContextAssembler {
         input: ContextAssembleInput,
         precedingMessages: readonly CanonicalMessage[],
         effectiveMacroOverrides?: Record<string, string>,
+        claimed?: ClaimedAutoPromptMacros,
+        resolvedAuthorsNote?: ResolvedAuthorsNote | null,
     ): CanonicalMessage[] {
         const macroOverrides = buildLayer2MacroOverrides(
             input.vars,
@@ -3540,7 +3890,34 @@ export class ContextAssembler {
         )
             ? ['tail', 'floating_tail']
             : ['floating_tail'];
-        return this.renderPlacementBlocks(placements, input, macroOverrides, precedingMessages);
+        const blockMessages = this.renderPlacementBlocks(
+            placements,
+            input,
+            macroOverrides,
+            precedingMessages,
+        );
+
+        const unclaimedAuthorsNote =
+            resolvedAuthorsNote
+            && resolvedAuthorsNote.text.length > 0
+            && !claimed?.all.has('authorsNote')
+                ? resolvedAuthorsNote
+                : null;
+        if (!unclaimedAuthorsNote) {
+            return blockMessages;
+        }
+
+        const noteMessage: CanonicalMessage = {
+            role: unclaimedAuthorsNote.role,
+            content: unclaimedAuthorsNote.text,
+        };
+        // Honor Author's Note depth/position inside the Layer 2 dynamic tail without mutating Layer 0/1:
+        // - IN_CHAT @ depth=0 (position===1, depth===0): place at very end of dynamic tail
+        // - IN_CHAT @ depth>0 / BEFORE_PROMPT / IN_PROMPT: place at start of dynamic tail before floating blocks
+        if (unclaimedAuthorsNote.position === 1 && unclaimedAuthorsNote.depth === 0) {
+            return [...blockMessages, noteMessage];
+        }
+        return [noteMessage, ...blockMessages];
     }
 
     private computeCacheBreakpoints(params: {

@@ -51,6 +51,7 @@ import { LLMTransportError } from '@/core/llm';
 import { TraceLogger } from '@/core/logger';
 import {
     LoreReadEvaluator,
+    LoreTimedEffectTracker,
     evaluateIfConditions,
     parseLoreRegex,
     TailRadar,
@@ -151,6 +152,7 @@ export interface PipelineOrchestratorDependencies {
     decoratorCompiler?: DecoratorCompiler;
     classifier?: WIClassifier;
     loreReadEvaluator?: LoreReadEvaluator;
+    loreTimedEffects?: LoreTimedEffectTracker;
     tailRadar?: TailRadar;
     regexPipeline?: RegexPipeline | (() => RegexPipeline | readonly RegexRule[] | undefined);
     sandbox?: ScriptSandbox;
@@ -335,6 +337,7 @@ export class PipelineOrchestrator {
     public readonly decoratorCompiler: DecoratorCompiler;
     public readonly classifier: WIClassifier;
     public readonly loreReadEvaluator: LoreReadEvaluator;
+    public readonly loreTimedEffects: LoreTimedEffectTracker;
     public readonly tailRadar: TailRadar;
 
     private readonly settingsProvider: () => Settings;
@@ -401,7 +404,21 @@ export class PipelineOrchestrator {
                 },
             });
 
-        this.tailRadar = deps.tailRadar ?? new TailRadar(this.loreReadEvaluator);
+        this.loreTimedEffects =
+            deps.loreTimedEffects
+            ?? deps.tailRadar?.getTimedEffectTracker()
+            ?? deps.agentRunner?.loreTimedEffects
+            ?? new LoreTimedEffectTracker();
+        if (deps.tailRadar) {
+            if (!deps.tailRadar.getTimedEffectTracker()) {
+                deps.tailRadar.setTimedEffectTracker(this.loreTimedEffects);
+            }
+            this.tailRadar = deps.tailRadar;
+        } else {
+            this.tailRadar = new TailRadar(this.loreReadEvaluator, {
+                timedEffectTracker: this.loreTimedEffects,
+            });
+        }
 
         this.vfs =
             deps.vfs
@@ -432,6 +449,7 @@ export class PipelineOrchestrator {
                 store: this.store,
                 regexPipeline: () => resolveLoreRegexRules(),
                 loreReadEvaluator: this.loreReadEvaluator,
+                loreTimedEffects: this.loreTimedEffects,
                 tailRadar: this.tailRadar,
                 traceLogger: this.traceLogger,
                 sandbox: this.sandbox,
@@ -489,16 +507,19 @@ export class PipelineOrchestrator {
                     this.barrierCoordinator.abortTarget(oldTarget, 'Message swiped away');
                     this.store.rollbackStagedData(oldTarget);
                     this.trajectoryStore.clearInterruptedCheckpoint(oldTarget);
+                    this.loreTimedEffects.clearTarget(oldTarget);
                 }
                 this.barrierCoordinator.abortTarget(target, 'Swipe rerun');
                 this.store.rollbackStagedData(target);
                 this.trajectoryStore.clearInterruptedCheckpoint(target);
+                this.loreTimedEffects.clearTarget(target);
                 this.restoreTrajectoriesBeforeMessage(target.messageId);
             } else if (input.action === 'regenerate') {
                 this.barrierCoordinator.abortFromMessage(target.messageId, 'Regenerated');
                 this.store.pruneFromMessage(target.messageId);
                 this.clearNativeVariablesFromMessage(target.messageId);
                 this.pruneMainlineTrajectoriesFromMessage(target.messageId);
+                this.loreTimedEffects.pruneFromMessage(target.messageId);
             } else if (input.action === 'continue') {
                 this.restoreTrajectoriesForBranch(target);
             }
@@ -1788,6 +1809,21 @@ export class PipelineOrchestrator {
         payload: Partial<ToolEventPayload> = {},
         options: Omit<EventHookDispatchOptions, 'messages' | 'body' | 'output' | 'control'> = {},
     ): Promise<EventHookRuleResult[]> {
+        if (eventType === 'chat_changed') {
+            this.loreTimedEffects.clear();
+        } else if (eventType === 'message_deleted') {
+            const rawMsgId = payload.messageId ?? payload.target?.messageId ?? options.target?.messageId;
+            if (typeof rawMsgId === 'number' && Number.isInteger(rawMsgId) && rawMsgId >= 0) {
+                this.loreTimedEffects.pruneFromMessage(rawMsgId);
+            } else {
+                this.loreTimedEffects.clear();
+            }
+        } else if (eventType === 'message_swiped') {
+            const rawMsgId = payload.messageId ?? payload.target?.messageId ?? options.target?.messageId;
+            if (typeof rawMsgId === 'number' && Number.isInteger(rawMsgId) && rawMsgId >= 0) {
+                this.loreTimedEffects.pruneFromMessage(rawMsgId + 1);
+            }
+        }
         if (this.activeHostEventTypes.has(eventType)) {
             return [];
         }
@@ -2184,6 +2220,7 @@ export class PipelineOrchestrator {
         isErrorRecovery?: boolean;
     }): {
         sandbox?: ScriptSandbox;
+        timedEffectTracker: LoreTimedEffectTracker;
         isErrorRecovery?: boolean;
         onPreprocessMessages: (ctx: AgentPreprocessMessagesContext) => Promise<void>;
         onPostprocessResponse: (ctx: AgentPostprocessResponseContext) => Promise<void>;
@@ -2193,6 +2230,7 @@ export class PipelineOrchestrator {
     } {
         return {
             ...(this.sandbox ? { sandbox: this.sandbox } : {}),
+            timedEffectTracker: this.loreTimedEffects,
             ...(hookCtx.isErrorRecovery ? { isErrorRecovery: true } : {}),
             onPreprocessMessages: async (prepCtx) => {
                 await this.handlePreprocessMessagesHook(prepCtx, hookCtx);
@@ -3118,12 +3156,17 @@ export class PipelineOrchestrator {
                     currentStep: 'Compacting history chunk',
                 },
                 async (taskCtx) => {
+                    const compactRegex =
+                        typeof this.regexProvider === 'function'
+                            ? this.regexProvider()
+                            : (this.regexProvider ?? params.preset.regexRules);
                     return await this.watermarkCompactor.compact(this.trajectoryStore, {
                         agentId: agent.id,
                         watermark: agent.watermark,
                         triggers: params.allTriggers.filter((t) => !isEventDrivenTriggerRule(t)),
                         loreEntries: params.loreEntries,
                         summarizeChunk: this.summarizeChunk,
+                        ...(compactRegex ? { regex: compactRegex } : {}),
                         ...this.compactionOptions,
                         signal: taskCtx.signal,
                     });

@@ -78,6 +78,16 @@ function formatModelContextLength(tokens?: number): string | null {
     return String(Math.floor(tokens));
 }
 
+function cachePolicyShortLabel(policy: CachePolicy): string {
+    if (policy === 'anthropic_explicit') {
+        return '显式缓存';
+    }
+    if (policy === 'none') {
+        return '关闭缓存';
+    }
+    return '自动缓存';
+}
+
 /**
  * Produce a strictly sanitized connections export JSON string delegating to
  * `@/core/config`'s `exportConnections` (`apiKey` strictly stripped).
@@ -693,7 +703,9 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 <span class="ag-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                     {conn.model || '(未配置 Model)'}
                                 </span>
-                                <span>{conn.cachePolicy}</span>
+                                <span title={`cachePolicy: ${conn.cachePolicy}`}>
+                                    {cachePolicyShortLabel(conn.cachePolicy)}
+                                </span>
                             </div>
                         </button>
                     );
@@ -717,7 +729,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </Badge>
                         </span>
                     }
-                    subtitle="配置多模型端点、缓存断点策略、并发上限、采样参数与自定义 Header/Body YAML"
+                    subtitle="配置模型接口地址、缓存策略、并发上限、采样参数与自定义请求扩展"
                     actions={
                         <div class="ag-row-wrap">
                             {activeConn.id !== settings.currentConnectionId ? (
@@ -759,7 +771,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="接口协议格式 (providerFormat)">
+                            <FormField label="接口协议格式" hint="providerFormat">
                                 <SelectInput<ApiProviderFormat>
                                     value={activeConn.providerFormat}
                                     options={[
@@ -792,7 +804,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         </FormField>
 
                         <FormField
-                            label="API Key (本地存储，导出预设/连接时始终强制剥离)"
+                            label="API Key"
+                            hint="仅保存在本地浏览器，导出预设或连接时会自动清除"
                         >
                             <div class="ag-row">
                                 <div style={{ flex: '1 1 auto', minWidth: 0 }}>
@@ -1006,7 +1019,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             <ToggleSwitch
                                 checked={activeConn.stream}
                                 onChange={(stream) => mutateActiveConn((c) => ({ ...c, stream }))}
-                                label="启用 SSE 流式输出 (stream)"
+                                label="开启流式输出（打字机效果）"
                             />
                         </div>
 
@@ -1033,19 +1046,19 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                 </Card>
 
                 {/* Caching, Concurrency, Request Strategy & Preset Linking */}
-                <Card title="缓存协议、并发与预设联动">
+                <Card title="缓存、并发与兼容性设置">
                     <div class="ag-stack-v">
                         <div class="ag-grid-2">
                             <FormField
-                                label="前缀缓存协议策略 (cachePolicy)"
-                                hint="auto_prefix 保障键序与前缀稳定；anthropic_explicit 注入 cache_control 断点"
+                                label="提示词缓存策略"
+                                hint="cachePolicy · 自动缓存保持开头稳定；显式断点为 Claude 注入缓存标记"
                             >
                                 <SelectInput<CachePolicy>
                                     value={activeConn.cachePolicy}
                                     options={[
-                                        { value: 'auto_prefix', label: 'auto_prefix (自动前缀缓存: OpenAI/DeepSeek/Gemini)' },
-                                        { value: 'anthropic_explicit', label: 'anthropic_explicit (显式 cache_control 断点)' },
-                                        { value: 'none', label: 'none (禁用缓存断点标记)' },
+                                        { value: 'auto_prefix', label: '自动前缀缓存（OpenAI / DeepSeek / Gemini）' },
+                                        { value: 'anthropic_explicit', label: '显式缓存断点（Anthropic Claude）' },
+                                        { value: 'none', label: '关闭缓存优化' },
                                     ]}
                                     onChange={(cachePolicy) =>
                                         mutateActiveConn((c) => ({ ...c, cachePolicy }))
@@ -1053,7 +1066,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="最大断点数量 (maxCacheBreakpoints, 0-4)">
+                            <FormField label="最大缓存断点数" hint="maxCacheBreakpoints · 范围 0-4，仅显式缓存模式生效">
                                 <TextInput
                                     type="number"
                                     min={0}
@@ -1066,8 +1079,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="最大并发数 (maxConcurrency)"
-                                hint="限制同时进行的后台触发/生成请求并发数 (1-100)"
+                                label="最大同时请求数"
+                                hint="maxConcurrency · 限制同时运行的后台任务与请求数 (1-100)"
                             >
                                 <TextInput
                                     type="number"
@@ -1081,8 +1094,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="单拍自动重试次数 (roundMaxRetries)"
-                                hint="0~10 整数；流断流/空响应/约束违例自动回滚重试，设为 0 关闭单拍自动重试"
+                                label="出错自动重试次数"
+                                hint="roundMaxRetries · 遇到断流、空回复时自动重试的次数（0 表示关闭）"
                             >
                                 <TextInput
                                     type="number"
@@ -1096,15 +1109,18 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="Prompt 后处理模式 (promptPostProcessing)">
+                            <FormField
+                                label="消息合并兼容模式"
+                                hint="promptPostProcessing · 当接口对消息角色顺序有严格要求时使用"
+                            >
                                 <SelectInput<NonNullable<ApiConnection['promptPostProcessing']>>
                                     value={activeConn.promptPostProcessing ?? 'none'}
                                     options={[
-                                        { value: 'none', label: 'none (保持原始三层结构)' },
-                                        { value: 'merge', label: 'merge (合并相邻同角色消息)' },
-                                        { value: 'semi', label: 'semi (半严格交替)' },
-                                        { value: 'strict', label: 'strict (严格 user/assistant 交替)' },
-                                        { value: 'single', label: 'single (合并为单条消息)' },
+                                        { value: 'none', label: '不合并（保持默认结构）' },
+                                        { value: 'merge', label: '合并相邻同角色消息 (merge)' },
+                                        { value: 'semi', label: '半严格交替 (semi)' },
+                                        { value: 'strict', label: '严格 user / assistant 交替 (strict)' },
+                                        { value: 'single', label: '全部合并为单条消息 (single)' },
                                     ]}
                                     onChange={(promptPostProcessing) =>
                                         mutateActiveConn((c) => ({ ...c, promptPostProcessing }))
@@ -1113,8 +1129,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="联动预设 (linkedPreset)"
-                                hint="可选记录与该模型连接配套使用的推荐预设"
+                                label="关联预设"
+                                hint="linkedPreset · 可选，记录与此模型搭配使用的推荐预设"
                             >
                                 <SelectInput
                                     value={activeConn.linkedPreset ?? ''}
@@ -1127,14 +1143,14 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         </div>
 
                         <FormField
-                            label="系统指令兼容模式 (systemInstructionMode)"
-                            hint="部分 API 上游不支持 system / systemInstruction 时，可将全部系统指令转换为 user 或 model (assistant) 消息"
+                            label="系统提示词兼容方式"
+                            hint="systemInstructionMode · 部分接口不支持 system 消息时，可转为 user 或 model 消息"
                         >
                             <SelectInput<SystemInstructionMode>
                                 ariaLabel="系统指令兼容模式"
                                 value={activeConn.systemInstructionMode ?? 'native'}
                                 options={[
-                                    { value: 'native', label: '默认（保留原生 system / systemInstruction）' },
+                                    { value: 'native', label: '默认（保留原生系统提示词）' },
                                     { value: 'user', label: '全部转换为 user 消息' },
                                     { value: 'model', label: '全部转换为 model / assistant 消息' },
                                 ]}
@@ -1149,16 +1165,16 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             onChange={(strictToolLoop) =>
                                 mutateActiveConn((c) => ({ ...c, strictToolLoop }))
                             }
-                            label="强约束工具闭环（防路由降智与半途罢工）"
-                            description="开启后全程强制工具解码，配合 finish_turn 门禁与重复只读熔断防止弱模型纯文本早停"
+                            label="强约束工具闭环（防模型跳过工具或早停）"
+                            description="开启后强制模型按规范调用工具，并拦截重复空转，避免弱模型中途停笔"
                         />
                     </div>
                 </Card>
 
                 {/* Sampling Parameters */}
-                <Card title="上下文窗口与采样参数">
+                <Card title="上下文长度与采样参数">
                     <div class="ag-grid-3">
-                        <FormField label="Context Size">
+                        <FormField label="上下文长度上限" hint="Context Size">
                             <TextInput
                                 type="number"
                                 min={1}
@@ -1170,7 +1186,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="Max Tokens">
+                        <FormField label="单次最大回复字数" hint="Max Tokens">
                             <TextInput
                                 type="number"
                                 min={1}
@@ -1182,7 +1198,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="Temperature (0 - 2)">
+                        <FormField label="随机度 (Temperature)" hint="0 - 2">
                             <TextInput
                                 type="number"
                                 min={0}
@@ -1194,7 +1210,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="Top P (0 - 1)">
+                        <FormField label="核采样 (Top P)" hint="0 - 1">
                             <TextInput
                                 type="number"
                                 min={0}
@@ -1206,7 +1222,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="Top K (0 = 关闭)">
+                        <FormField label="候选词上限 (Top K)" hint="0 = 关闭">
                             <TextInput
                                 type="number"
                                 min={0}
@@ -1218,7 +1234,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="Frequency Penalty (-2 - 2)">
+                        <FormField label="频率惩罚 (Frequency Penalty)" hint="-2 - 2">
                             <TextInput
                                 type="number"
                                 min={-2}
@@ -1230,7 +1246,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="Presence Penalty (-2 - 2)">
+                        <FormField label="话题新颖度 (Presence Penalty)" hint="-2 - 2">
                             <TextInput
                                 type="number"
                                 min={-2}
@@ -1246,13 +1262,13 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Custom Headers / Body / Exclude YAML Editors */}
                 <Card
-                    title="自定义请求扩展 (YAML / JSON)"
-                    subtitle="支持标准 YAML 或 JSON 对象映射；留空表示不附带"
+                    title="高级请求参数扩展 (YAML / JSON)"
+                    subtitle="支持标准 YAML 或 JSON 键值对；留空则不附带"
                 >
                     <div class="ag-stack-v">
                         <YamlRecordEditor
                             resetKey={`${activeConn.id}:headers`}
-                            label="自定义 Request Headers (includeHeaders)"
+                            label="自定义请求头 (includeHeaders)"
                             hint="示例：HTTP-Referer: https://sillytavern.local"
                             placeholder="HTTP-Referer: https://sillytavern.local"
                             record={activeConn.includeHeaders}
@@ -1262,7 +1278,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         />
                         <YamlRecordEditor
                             resetKey={`${activeConn.id}:includeBody`}
-                            label="自定义附加 Body 字段 (includeBody)"
+                            label="附加请求参数 (includeBody)"
                             hint={
                                 activeConn.providerFormat === 'gemini'
                                     ? '示例：generationConfig.thinkingConfig.includeThoughts: true'
@@ -1280,8 +1296,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         />
                         <YamlRecordEditor
                             resetKey={`${activeConn.id}:excludeBody`}
-                            label="排除默认 Body 字段 (excludeBody)"
-                            hint="设为 true 的字段将从请求 Body 中剔除（如 frequency_penalty: true）"
+                            label="排除默认请求参数 (excludeBody)"
+                            hint="设为 true 的字段将从请求中移除（如 frequency_penalty: true）"
                             placeholder="frequency_penalty: true"
                             record={activeConn.excludeBody}
                             onCommit={(excludeBody) =>

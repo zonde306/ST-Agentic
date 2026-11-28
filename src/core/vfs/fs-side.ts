@@ -36,15 +36,9 @@ import { applyTextEdits, resolveEditOperations } from './text-ops';
 export const SIDE_MOUNT = 'side';
 export const SIDE_MOUNT_PREFIX = `/${SIDE_MOUNT}`;
 
-/** Conventional subdirectories exposed under `/side/*`. */
-export const SIDE_SUBDIRS = ['comms', 'rumors', 'notes'] as const;
-export type SideSubdir = (typeof SIDE_SUBDIRS)[number];
-
-const SIDE_SUBDIR_SET: ReadonlySet<string> = new Set(SIDE_SUBDIRS);
-
 export interface SideClueListOptions extends VfsTargetOptions {
-    /** Optional subdirectory filter (e.g. `'comms'`, `'rumors'`, `'notes'`). */
-    subdir?: SideSubdir | string;
+    /** Optional legacy subdirectory prefix filter (for backward compatibility with nested `/side/<dir>/*` files). */
+    subdir?: string;
     /** Optional delivery policy filter. */
     delivery?: SideClueDelivery;
     /** Optional clue status filter. */
@@ -136,7 +130,7 @@ export function normalizeSideRelPath(pathOrRel: string): string {
 /**
  * Branch-safe `/side/*` VFS mount backed by `ChatDataStore` (`DATA_NAMESPACES.SIDE_FILES`).
  *
- * Exposes `/side/comms/*`, `/side/rumors/*`, and `/side/notes/*` (plus any custom nested paths)
+ * Supports flat `/side/*.md` notes as well as any legacy nested paths (e.g. `/side/comms/*.md`)
  * with causal `(messageId, swipeId)` isolation, Frontmatter codec helpers, and BM25 search metadata.
  */
 export class SideMount implements VfsMount {
@@ -161,19 +155,11 @@ export class SideMount implements VfsMount {
         const entry = this.readStored(clean, opts);
         if (entry) {
             const fullPath = `${SIDE_MOUNT_PREFIX}/${clean}`;
-            return {
-                path: fullPath,
-                name: basenameOf(fullPath),
-                kind: 'file',
-                size: utf8ByteLength(entry.content),
-                writable: true,
-                mount: SIDE_MOUNT,
-                source: entry.source,
-            };
+            return this.buildEntryStat(fullPath, entry.content, entry.source);
         }
 
         const snapshot = this.snapshotMap(opts);
-        if (SIDE_SUBDIR_SET.has(clean) || hasDirectoryPrefix(snapshot.keys(), clean)) {
+        if (hasDirectoryPrefix(snapshot.keys(), clean)) {
             const fullPath = `${SIDE_MOUNT_PREFIX}/${clean}`;
             return {
                 path: fullPath,
@@ -194,12 +180,6 @@ export class SideMount implements VfsMount {
 
         const dirs = new Set<string>();
         const files = new Map<string, { content: string; source: string }>();
-
-        if (!cleanDir) {
-            for (const subdir of SIDE_SUBDIRS) {
-                dirs.add(subdir);
-            }
-        }
 
         for (const [key, info] of snapshot.entries()) {
             const child = getImmediateChild(cleanDir, key);
@@ -228,15 +208,7 @@ export class SideMount implements VfsMount {
         }
 
         for (const [fileName, info] of files.entries()) {
-            stats.push({
-                path: `${basePrefix}/${fileName}`,
-                name: fileName,
-                kind: 'file',
-                size: utf8ByteLength(info.content),
-                writable: true,
-                mount: SIDE_MOUNT,
-                source: info.source,
-            });
+            stats.push(this.buildEntryStat(`${basePrefix}/${fileName}`, info.content, info.source));
         }
 
         return sortStats(stats);
@@ -244,9 +216,8 @@ export class SideMount implements VfsMount {
 
     async readFile(relPath: string, opts: VfsReadOptions = {}): Promise<string> {
         const clean = normalizeSideRelPath(relPath);
-        if (!clean || SIDE_SUBDIR_SET.has(clean)) {
-            const fullPath = clean ? `${SIDE_MOUNT_PREFIX}/${clean}` : SIDE_MOUNT_PREFIX;
-            throw new VfsError(`Path is a directory: ${fullPath}`, 'EISDIR', fullPath);
+        if (!clean) {
+            throw new VfsError(`Path is a directory: ${SIDE_MOUNT_PREFIX}`, 'EISDIR', SIDE_MOUNT_PREFIX);
         }
 
         const entry = this.readStored(clean, opts);
@@ -264,8 +235,8 @@ export class SideMount implements VfsMount {
 
     async writeFile(relPath: string, content: string, opts: VfsWriteOptions = {}): Promise<void> {
         const clean = normalizeSideRelPath(relPath);
-        if (!clean || SIDE_SUBDIR_SET.has(clean)) {
-            const fullPath = clean ? `${SIDE_MOUNT_PREFIX}/${clean}` : SIDE_MOUNT_PREFIX;
+        const fullPath = clean ? `${SIDE_MOUNT_PREFIX}/${clean}` : SIDE_MOUNT_PREFIX;
+        if (!clean || hasDirectoryPrefix(this.snapshotMap(opts).keys(), clean)) {
             throw new VfsError(`Cannot write to directory: ${fullPath}`, 'EISDIR', fullPath);
         }
 
@@ -285,8 +256,8 @@ export class SideMount implements VfsMount {
 
     async appendFile(relPath: string, content: string, opts: VfsWriteOptions = {}): Promise<void> {
         const clean = normalizeSideRelPath(relPath);
-        if (!clean || SIDE_SUBDIR_SET.has(clean)) {
-            const fullPath = clean ? `${SIDE_MOUNT_PREFIX}/${clean}` : SIDE_MOUNT_PREFIX;
+        const fullPath = clean ? `${SIDE_MOUNT_PREFIX}/${clean}` : SIDE_MOUNT_PREFIX;
+        if (!clean || hasDirectoryPrefix(this.snapshotMap(opts).keys(), clean)) {
             throw new VfsError(`Cannot append to directory: ${fullPath}`, 'EISDIR', fullPath);
         }
 
@@ -303,12 +274,15 @@ export class SideMount implements VfsMount {
     ): Promise<ToolEditResult> {
         const clean = normalizeSideRelPath(relPath);
         const fullPath = clean ? `${SIDE_MOUNT_PREFIX}/${clean}` : SIDE_MOUNT_PREFIX;
-        if (!clean || SIDE_SUBDIR_SET.has(clean)) {
+        if (!clean) {
             return { ok: false, code: 'EISDIR', path: fullPath, message: `Path is a directory: ${fullPath}` };
         }
 
         const existing = this.readStored(clean, opts);
         if (!existing) {
+            if (hasDirectoryPrefix(this.snapshotMap(opts).keys(), clean)) {
+                return { ok: false, code: 'EISDIR', path: fullPath, message: `Path is a directory: ${fullPath}` };
+            }
             return { ok: false, code: 'ENOENT', path: fullPath, message: `File not found: ${fullPath}` };
         }
         const ops = resolveEditOperations(oldText, newText, opts);
@@ -341,7 +315,7 @@ export class SideMount implements VfsMount {
 
     async deleteFile(relPath: string, opts: VfsWriteOptions = {}): Promise<boolean> {
         const clean = normalizeSideRelPath(relPath);
-        if (!clean || SIDE_SUBDIR_SET.has(clean)) {
+        if (!clean) {
             return false;
         }
         return this.store.erase(
@@ -357,17 +331,29 @@ export class SideMount implements VfsMount {
         const stats: VfsEntryStat[] = [];
         for (const [key, info] of snapshot.entries()) {
             const fullPath = `${SIDE_MOUNT_PREFIX}/${key}`;
-            stats.push({
-                path: fullPath,
-                name: basenameOf(fullPath),
-                kind: 'file',
-                size: utf8ByteLength(info.content),
-                writable: true,
-                mount: SIDE_MOUNT,
-                source: info.source,
-            });
+            stats.push(this.buildEntryStat(fullPath, info.content, info.source));
         }
         return sortStats(stats);
+    }
+
+    private buildEntryStat(fullPath: string, content: string, source?: string): VfsEntryStat {
+        const parsed = parseSideClueRaw(fullPath, content);
+        const title = parsed.meta.title?.trim();
+        const keys = parsed.meta.keywords.map((k) => k.trim()).filter(Boolean);
+        const keysecondary = (parsed.meta.secondaryKeys ?? []).map((k) => k.trim()).filter(Boolean);
+
+        return {
+            path: fullPath,
+            name: basenameOf(fullPath),
+            kind: 'file',
+            size: utf8ByteLength(content),
+            writable: true,
+            mount: SIDE_MOUNT,
+            source,
+            ...(title ? { title } : {}),
+            ...(keys.length > 0 ? { keys } : {}),
+            ...(keysecondary.length > 0 ? { keysecondary } : {}),
+        };
     }
 
     async collectSearchDocs(opts?: VfsTargetOptions): Promise<VfsSearchDocument[]> {
@@ -398,7 +384,7 @@ export class SideMount implements VfsMount {
      */
     async readSideClue(pathOrRel: string, opts?: VfsTargetOptions): Promise<SideClueDoc | null> {
         const clean = normalizeSideRelPath(pathOrRel);
-        if (!clean || SIDE_SUBDIR_SET.has(clean)) {
+        if (!clean) {
             return null;
         }
 
@@ -451,18 +437,16 @@ export class SideMount implements VfsMount {
      */
     async writeSideClue(input: SideClueWriteInput, opts: VfsWriteOptions = {}): Promise<SideClueDoc> {
         const clean = normalizeSideRelPath(input.path);
-        if (!clean || SIDE_SUBDIR_SET.has(clean)) {
-            const fullPath = clean ? `${SIDE_MOUNT_PREFIX}/${clean}` : SIDE_MOUNT_PREFIX;
-            throw new VfsError(`Cannot write clue to directory: ${fullPath}`, 'EISDIR', fullPath);
-        }
-
-        const fullPath = `${SIDE_MOUNT_PREFIX}/${clean}`;
+        const fullPath = clean ? `${SIDE_MOUNT_PREFIX}/${clean}` : SIDE_MOUNT_PREFIX;
         const effectiveTarget = opts.target ?? input.target;
         const effectiveWriteOpts: VfsWriteOptions = {
             ...opts,
             target: effectiveTarget,
             source: opts.source ?? 'side-clue',
         };
+        if (!clean || hasDirectoryPrefix(this.snapshotMap(effectiveWriteOpts).keys(), clean)) {
+            throw new VfsError(`Cannot write clue to directory: ${fullPath}`, 'EISDIR', fullPath);
+        }
 
         const existingRaw = this.readStored(clean, effectiveWriteOpts);
         const existingMeta = existingRaw

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { HostBridge } from '@/core/bridge';
 import { createDefaultConnection, createDefaultMainAgent } from '@/core/config';
 import { ContextAssembler, TrajectoryStore } from '@/core/context';
 import { PayloadCompiler } from '@/core/llm';
+import { TailRadar } from '@/core/lore';
 import type { RawLoreEntry, SideClueDoc } from '@/core/types';
 import hollowChineseCard from '../../fixtures/hollow-chinese-card.json';
 import { MemoryHostBridge } from '../../mocks';
@@ -999,5 +1001,437 @@ describe('Auto-injected prompt macros ({{coreManifest}}, {{systemRules}}, Layer 
         ).toBe(false);
         const triggerUser = triggerRun.layer0Messages.find((m) => String(m.content).includes('TRIGGER_BASE:'));
         expect(triggerUser?.content).toContain('You operate on top of a Virtual File System');
+    });
+
+    it('supports chat-level Author\'s Note via {{authorsNote}} aliases, unclaimed Layer 2 floating injection, interval/role/position semantics, and Layer 0/1 KV invariance', async () => {
+        const bridge = new MemoryHostBridge({
+            identity: { userName: '沈默', charName: '林晚' },
+            characterFields: {
+                description:
+                    '这是一段超过八十个字符的背景设定文本，用于确保不会触发空壳角色卡提示，专注于验证作者注释宏与 Layer 2 注入。',
+            },
+            ejsEvaluator: async (text, vars) =>
+                text.replace(/<%=\s*vars\.mood\s*%>/g, String(vars.mood ?? '')),
+        });
+        bridge.pushMessage({ name: '沈默', isUser: true, mes: '第一轮' });
+        bridge.pushMessage({ name: '林晚', isUser: false, mes: '回复一' });
+        bridge.setVariable('mood', '冷峻');
+
+        let noteState = {
+            prompt: '作者注释：{{user}} 在场，基调=<%= vars.mood %>。',
+            interval: 1,
+            depth: 2,
+            position: 1,
+            role: 1, // user
+        };
+        (bridge as HostBridge).readAuthorsNote = () => ({ ...noteState });
+
+        const assembler = new ContextAssembler();
+        const store = new TrajectoryStore();
+
+        // 1. Unclaimed: auto-injected into Layer 2 floatingTailMessages honoring role=1 (user) & depth>0 (prepended before tail blocks)
+        const baseAgent = createDefaultMainAgent({
+            sessionMode: 'persistent',
+            promptBlocks: [
+                {
+                    id: 'system_base',
+                    name: 'Base',
+                    role: 'system',
+                    placement: 'prefix',
+                    content: 'Static System Base',
+                    enabled: true,
+                },
+                {
+                    id: 'tail_guard',
+                    name: 'Tail Guard',
+                    role: 'system',
+                    placement: 'tail',
+                    content: 'TAIL_SENTINEL',
+                    enabled: true,
+                },
+            ],
+        });
+
+        const turn1 = await assembler.assembleWithHost({
+            agent: baseAgent,
+            trajectoryStore: store,
+            hostBridge: bridge,
+            userInput: '推进剧情',
+        });
+        expect(turn1.layer0Messages.some((m) => String(m.content).includes('作者注释'))).toBe(false);
+        expect(turn1.floatingTailMessages).toEqual([
+            { role: 'user', content: '作者注释：沈默 在场，基调=冷峻。' },
+            { role: 'system', content: 'TAIL_SENTINEL' },
+        ]);
+
+        assembler.finalizeTurn({
+            trajectoryStore: store,
+            agentId: baseAgent.id,
+            target: { messageId: 1, swipeId: 0 },
+            turnMessages: turn1.layer2Messages,
+            finalAssistantMessage: { role: 'assistant', content: '好的。' },
+        });
+
+        // 2. Changing Author's Note (role=2 assistant, position=1 depth=0 -> appended at end) MUST NOT mutate Layer 0 or Layer 1!
+        noteState = {
+            prompt: '新的作者注释：节奏加快。',
+            interval: 1,
+            depth: 0,
+            position: 1,
+            role: 2, // assistant
+        };
+        const turn2 = await assembler.assembleWithHost({
+            agent: baseAgent,
+            trajectoryStore: store,
+            hostBridge: bridge,
+            userInput: '第二回合',
+        });
+        expect(turn2.layer0Messages).toEqual(turn1.layer0Messages);
+        expect(turn2.layer1Messages).toEqual([
+            { role: 'user', content: '推进剧情' },
+            { role: 'assistant', content: '好的。' },
+        ]);
+        expect(turn2.floatingTailMessages).toEqual([
+            { role: 'system', content: 'TAIL_SENTINEL' },
+            { role: 'assistant', content: '新的作者注释：节奏加快。' },
+        ]);
+
+        // 3. Interval gating: interval <= 0 disabled; interval = 3 with 2 messages skipped, with 3 messages injected
+        noteState = { prompt: '间隔注释', interval: 0, depth: 0, position: 1, role: 0 };
+        const disabledRes = await assembler.assembleWithHost({
+            agent: baseAgent,
+            hostBridge: bridge,
+            userInput: '测试禁用',
+        });
+        expect(disabledRes.floatingTailMessages).toEqual([{ role: 'system', content: 'TAIL_SENTINEL' }]);
+
+        noteState = { prompt: '每三轮一次', interval: 3, depth: 0, position: 1, role: 0 };
+        const skippedRes = await assembler.assembleWithHost({
+            agent: baseAgent,
+            hostBridge: bridge,
+            userInput: '第2条消息跳过',
+        });
+        expect(skippedRes.floatingTailMessages).toEqual([{ role: 'system', content: 'TAIL_SENTINEL' }]);
+
+        bridge.pushMessage({ name: '沈默', isUser: true, mes: '第三条消息' });
+        const matchedRes = await assembler.assembleWithHost({
+            agent: baseAgent,
+            hostBridge: bridge,
+            userInput: '第3条消息触发',
+        });
+        expect(matchedRes.floatingTailMessages).toEqual([
+            { role: 'system', content: 'TAIL_SENTINEL' },
+            { role: 'system', content: '每三轮一次' },
+        ]);
+
+        // 4. Claiming via {{authorsNote}}, {{authors_note}}, {{authors-note}} suppresses auto-injection and works across inFlight rounds
+        noteState = { prompt: '接管注释：{{char}}', interval: 1, depth: 0, position: 1, role: 0 };
+        for (const alias of ['{{authorsNote}}', '{{authors_note}}', '{{authors-note}}'] as const) {
+            const claimingAgent = createDefaultMainAgent({
+                promptBlocks: [
+                    {
+                        id: 'system_base',
+                        name: 'Base',
+                        role: 'system',
+                        placement: 'prefix',
+                        content: 'Static System Base',
+                        enabled: true,
+                    },
+                    {
+                        id: 'tail_note_slot',
+                        name: 'Tail Note Slot',
+                        role: 'user',
+                        placement: 'tail',
+                        content: `[AN] ${alias}`,
+                        enabled: true,
+                    },
+                ],
+            });
+            const claimed = await assembler.assembleWithHost({
+                agent: claimingAgent,
+                hostBridge: bridge,
+                userInput: '测试接管',
+            });
+            expect(claimed.floatingTailMessages).toEqual([{ role: 'user', content: '[AN] 接管注释：林晚' }]);
+
+            // In-flight round preserves preRenderedAuthorsNote / effectiveMacroOverrides cleanly
+            const round2 = assembler.assemble({
+                agent: claimingAgent,
+                hostBridge: bridge,
+                inFlightMessages: [...claimed.layer2Messages],
+                macroOverrides: claimed.effectiveMacroOverrides,
+                preRenderedAuthorsNote: claimed.preRenderedAuthorsNote,
+            });
+            expect(round2.floatingTailMessages).toEqual([{ role: 'user', content: '[AN] 接管注释：林晚' }]);
+        }
+    });
+
+    it('supports {{loreHint}}, {{sideHint}}, and {{authorsNote}} inside prefix blocks across persistent turns and in-flight tool rounds in both assemble() and assembleWithHost()', async () => {
+        const bridge = new MemoryHostBridge({
+            identity: { userName: '沈默', charName: '林晚' },
+            characterFields: {
+                description:
+                    '这是一段超过八十个字符的背景设定描述，包含港城码头、密道档案与线外线索说明，确保不会触发空壳角色卡提示。',
+            },
+        });
+        bridge.pushMessage({ name: '沈默', isUser: true, mes: '开局消息' });
+
+        let noteText = '前缀作者注释-第一回合';
+        (bridge as HostBridge).readAuthorsNote = () => ({
+            prompt: noteText,
+            interval: 1,
+            depth: 2,
+            position: 1,
+            role: 0,
+        });
+
+        const prefixHintAgent = createDefaultMainAgent({
+            sessionMode: 'persistent',
+            promptBlocks: [
+                {
+                    id: 'system_base',
+                    name: 'Base',
+                    role: 'system',
+                    placement: 'prefix',
+                    content: 'Static System Base\n[NOTE]\n{{authorsNote}}',
+                    enabled: true,
+                },
+                {
+                    id: 'prefix_hints',
+                    name: 'Prefix Hints',
+                    role: 'system',
+                    placement: 'prefix',
+                    content: '[PREFIX_LORE]\n{{loreHint}}\n[PREFIX_SIDE]\n{{sideHint}}',
+                    enabled: true,
+                },
+            ],
+        });
+
+        const assembler = new ContextAssembler();
+
+        // === Part A: Direct synchronous assemble() in persistent mode ===
+        const syncStore = new TrajectoryStore();
+        const syncT1 = assembler.assemble({
+            agent: prefixHintAgent,
+            trajectoryStore: syncStore,
+            hostBridge: bridge,
+            userInput: '第一轮同步输入',
+            loreHint: '<lore-hint>\n- [未读] 档案A (/lorebooks/W/a-1.md)\n</lore-hint>',
+            sideHint: '<side-hint>\n- [未读] 线索A (/side/a.md)\n</side-hint>',
+        });
+
+        // Claimed in prefix -> suppressed in Layer 2 & floating tail!
+        const syncT1Prefix = syncT1.layer0Messages.map((m) => String(m.content)).join('\n');
+        expect(syncT1Prefix).toContain('前缀作者注释-第一回合');
+        expect(syncT1Prefix).toContain('档案A (/lorebooks/W/a-1.md)');
+        expect(syncT1Prefix).toContain('线索A (/side/a.md)');
+        expect(syncT1.layer2Messages).toEqual([{ role: 'user', content: '第一轮同步输入' }]);
+        expect(syncT1.floatingTailMessages).toEqual([]);
+
+        // Round 2 in-flight tool round stays 100% byte-for-byte identical in Layer 0
+        const syncT1Round2 = assembler.assemble({
+            agent: prefixHintAgent,
+            trajectoryStore: syncStore,
+            hostBridge: bridge,
+            inFlightMessages: [
+                ...syncT1.layer2Messages,
+                {
+                    role: 'assistant',
+                    content: '',
+                    toolCalls: [{ id: 'tc1', name: 'read_file', arguments: '{"path":"/lorebooks/W/a-1.md"}' }],
+                },
+                { role: 'tool', toolCallId: 'tc1', toolName: 'read_file', content: '内容A' },
+            ],
+            macroOverrides: syncT1.effectiveMacroOverrides,
+            preRenderedAuthorsNote: syncT1.preRenderedAuthorsNote,
+        });
+        expect(syncT1Round2.layer0Messages).toEqual(syncT1.layer0Messages);
+        expect(syncT1Round2.floatingTailMessages).toEqual([]);
+
+        assembler.finalizeTurn({
+            trajectoryStore: syncStore,
+            agentId: prefixHintAgent.id,
+            target: { messageId: 1, swipeId: 0 },
+            turnMessages: syncT1Round2.layer2Messages,
+            finalAssistantMessage: { role: 'assistant', content: '同步回复一' },
+        });
+
+        // Turn 2: fresh loreHint, sideHint, authorsNote MUST invalidate stale Layer 0 prefix and refresh cleanly!
+        noteText = '前缀作者注释-第二回合';
+        const syncT2 = assembler.assemble({
+            agent: prefixHintAgent,
+            trajectoryStore: syncStore,
+            hostBridge: bridge,
+            userInput: '第二轮同步输入',
+            loreHint: '<lore-hint>\n- [未读] 档案B (/lorebooks/W/b-2.md)\n</lore-hint>',
+            sideHint: '<side-hint>\n- [未读] 线索B (/side/b.md)\n</side-hint>',
+        });
+        const syncT2Prefix = syncT2.layer0Messages.map((m) => String(m.content)).join('\n');
+        expect(syncT2Prefix).toContain('前缀作者注释-第二回合');
+        expect(syncT2Prefix).toContain('档案B (/lorebooks/W/b-2.md)');
+        expect(syncT2Prefix).toContain('线索B (/side/b.md)');
+        expect(syncT2Prefix).not.toContain('档案A (/lorebooks/W/a-1.md)');
+        expect(syncT2Prefix).not.toContain('线索A (/side/a.md)');
+        expect(syncT2.layer2Messages).toEqual([{ role: 'user', content: '第二轮同步输入' }]);
+
+        // === Part B: Async assembleWithHost() with real TailRadar + sideClues across persistent turns & in-flight rounds ===
+        const loreEntries: RawLoreEntry[] = [
+            {
+                world: 'W',
+                uid: 1,
+                comment: '旧灯塔密档',
+                content: '旧灯塔下方藏着备用发电机。',
+                keys: ['灯塔'],
+                keysecondary: [],
+                constant: false,
+                selective: false,
+                disable: false,
+                position: 1,
+                depth: 4,
+                order: 100,
+                role: 0,
+                scanDepth: 1,
+            },
+            {
+                world: 'W',
+                uid: 2,
+                comment: '黑市船坞档案',
+                content: '三号泊位每逢涨潮开放。',
+                keys: ['船坞'],
+                keysecondary: [],
+                constant: false,
+                selective: false,
+                disable: false,
+                position: 1,
+                depth: 4,
+                order: 100,
+                role: 0,
+                scanDepth: 1,
+            },
+        ];
+        const sideClues: SideClueDoc[] = [
+            {
+                path: '/side/lantern.md',
+                meta: {
+                    id: 'lantern',
+                    title: '灯塔暗号便签',
+                    keywords: ['灯塔'],
+                    scanDepth: 1,
+                    delivery: 'radar_hint',
+                    status: 'dormant',
+                    anchor: '0#0',
+                    summary: '灯塔信号为三短一长。',
+                    createdAt: 1,
+                    updatedAt: 1,
+                },
+                body: '便签正文。',
+                contentHash: 'hash-lantern',
+            },
+            {
+                path: '/side/dock.md',
+                meta: {
+                    id: 'dock',
+                    title: '船坞接头时间',
+                    keywords: ['船坞'],
+                    scanDepth: 1,
+                    delivery: 'radar_hint',
+                    status: 'dormant',
+                    anchor: '0#0',
+                    summary: '子夜两点在三号泊位接头。',
+                    createdAt: 2,
+                    updatedAt: 2,
+                },
+                body: '船坞正文。',
+                contentHash: 'hash-dock',
+            },
+        ];
+
+        const hostStore = new TrajectoryStore();
+        const radar = TailRadar.fromBridge(bridge);
+        noteText = '主机前缀注释-回合一';
+
+        const hostT1 = await assembler.assembleWithHost({
+            agent: prefixHintAgent,
+            trajectoryStore: hostStore,
+            hostBridge: bridge,
+            tailRadar: radar,
+            loreEntries,
+            sideClues,
+            userInput: '去灯塔看看情况。',
+        });
+
+        const hostT1Prefix = hostT1.layer0Messages.map((m) => String(m.content)).join('\n');
+        expect(hostT1Prefix).toContain('主机前缀注释-回合一');
+        expect(hostT1Prefix).toContain('旧灯塔密档 (/lorebooks/W/旧灯塔密档-1.md)');
+        expect(hostT1Prefix).toContain('灯塔暗号便签 (/side/lantern.md)');
+        expect(hostT1.layer2Messages).toEqual([{ role: 'user', content: '去灯塔看看情况。' }]);
+        expect(hostT1.floatingTailMessages).toEqual([]);
+
+        // Round 2 in-flight re-assembly via assemble() (AgentRunner pattern) keeps Layer 0 byte-for-byte stable
+        const hostT1Round2 = assembler.assemble({
+            agent: prefixHintAgent,
+            trajectoryStore: hostStore,
+            hostBridge: bridge,
+            loreEntries,
+            inFlightMessages: [
+                ...hostT1.layer2Messages,
+                {
+                    role: 'assistant',
+                    content: '',
+                    toolCalls: [{ id: 'tc_h1', name: 'read_file', arguments: '{"path":"/side/lantern.md"}' }],
+                },
+                { role: 'tool', toolCallId: 'tc_h1', toolName: 'read_file', content: '便签正文。' },
+            ],
+            preRenderedBlocks: hostT1.preRenderedBlocks,
+            preRenderedAuthorsNote: hostT1.preRenderedAuthorsNote,
+            macroOverrides: hostT1.effectiveMacroOverrides,
+        });
+        expect(hostT1Round2.layer0Messages).toEqual(hostT1.layer0Messages);
+        expect(hostT1Round2.floatingTailMessages).toEqual([]);
+
+        assembler.finalizeTurn({
+            trajectoryStore: hostStore,
+            agentId: prefixHintAgent.id,
+            target: { messageId: 1, swipeId: 0 },
+            turnMessages: hostT1Round2.layer2Messages,
+            finalAssistantMessage: { role: 'assistant', content: '灯塔检查完毕。' },
+        });
+
+        // Turn 2: switch topic to 船坞 -> Layer 0 prefix updates cleanly with new radar hits while Layer 1 stays intact
+        noteText = '主机前缀注释-回合二';
+        const hostT2 = await assembler.assembleWithHost({
+            agent: prefixHintAgent,
+            trajectoryStore: hostStore,
+            hostBridge: bridge,
+            tailRadar: radar,
+            loreEntries,
+            sideClues,
+            userInput: '前往黑市船坞接头。',
+        });
+
+        const hostT2Prefix = hostT2.layer0Messages.map((m) => String(m.content)).join('\n');
+        expect(hostT2Prefix).toContain('主机前缀注释-回合二');
+        expect(hostT2Prefix).toContain('黑市船坞档案 (/lorebooks/W/黑市船坞档案-2.md)');
+        expect(hostT2Prefix).toContain('船坞接头时间 (/side/dock.md)');
+        expect(hostT2Prefix).not.toContain('旧灯塔密档 (/lorebooks/W/旧灯塔密档-1.md)');
+        expect(hostT2Prefix).not.toContain('灯塔暗号便签 (/side/lantern.md)');
+        expect(hostT2.layer2Messages).toEqual([{ role: 'user', content: '前往黑市船坞接头。' }]);
+        expect(hostT2.layer1Messages[0]).toEqual({ role: 'user', content: '去灯塔看看情况。' });
+
+        // Turn 3: no keywords matched -> prefix expands macros to '' with zero raw {{loreHint}}/{{sideHint}} tokens
+        const hostT3 = await assembler.assembleWithHost({
+            agent: prefixHintAgent,
+            trajectoryStore: hostStore,
+            hostBridge: bridge,
+            tailRadar: radar,
+            loreEntries,
+            sideClues,
+            userInput: '先回旅馆休息。',
+        });
+        const hostT3Prefix = hostT3.layer0Messages.map((m) => String(m.content)).join('\n');
+        expect(hostT3Prefix).not.toContain('{{loreHint}}');
+        expect(hostT3Prefix).not.toContain('{{sideHint}}');
+        expect(hostT3Prefix).not.toContain('<lore-hint>');
+        expect(hostT3Prefix).not.toContain('<side-hint>');
     });
 });

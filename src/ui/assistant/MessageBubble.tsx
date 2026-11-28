@@ -12,7 +12,7 @@ import type {
     PendingApproval,
     UndoRecord,
 } from '@/core/types';
-import { MarkdownContent } from '@/ui/components';
+import { MarkdownContent, MediaAttachmentGallery } from '@/ui/components';
 import {
     IconAlertTriangle,
     IconChevronDown,
@@ -401,6 +401,8 @@ export function MessageBubble({
 
     const attachments = Array.isArray(message.attachments) ? message.attachments : [];
     const hasAttachments = attachments.length > 0;
+    const media = Array.isArray(message.media) ? message.media : [];
+    const hasMedia = media.length > 0;
 
     useEffect(() => {
         return () => {
@@ -442,7 +444,7 @@ export function MessageBubble({
         if (
             target
             && typeof target.closest === 'function'
-            && target.closest('button, a, input, textarea, select, audio, video, [data-approval-id]')
+            && target.closest('button, a, input, textarea, select, audio, video, [data-approval-id], [data-media-lightbox]')
         ) {
             return;
         }
@@ -463,7 +465,8 @@ export function MessageBubble({
                 : message.content;
         const copyPayload =
             textPayload
-            || (hasAttachments ? attachments.map((att) => `[附件: ${att.name}]`).join('\n') : '');
+            || (hasAttachments ? attachments.map((att) => `[附件: ${att.name}]`).join('\n') : '')
+            || (hasMedia ? media.map((m, idx) => `[媒体: ${m.name ?? `${m.type}-${idx + 1}`}]`).join('\n') : '');
         await onCopy?.(copyPayload);
         setCopied(true);
         if (copyTimerRef.current) {
@@ -776,7 +779,7 @@ export function MessageBubble({
         && (canContinue
             || message.canContinue
             || message.interrupted
-            || (!displayContent.trim() && toolCalls.length > 0 && approvals.length === 0)),
+            || (!displayContent.trim() && !hasMedia && toolCalls.length > 0 && approvals.length === 0)),
     );
 
     return (
@@ -858,15 +861,26 @@ export function MessageBubble({
                             </div>
                         </div>
                     ) : (
-                        <div
-                            class="ag-ast-bubble-content ag-ast-bubble-markdown"
-                            data-assistant-message-content={message.id}
-                        >
-                            {displayContent ? <MarkdownContent content={displayContent} /> : null}
-                            {isStreaming ? (
-                                <span class="ag-ast-streaming-cursor" aria-label="生成中" />
+                        <>
+                            {(displayContent || isStreaming || !hasMedia) ? (
+                                <div
+                                    class="ag-ast-bubble-content ag-ast-bubble-markdown"
+                                    data-assistant-message-content={message.id}
+                                >
+                                    {displayContent ? <MarkdownContent content={displayContent} /> : null}
+                                    {isStreaming ? (
+                                        <span class="ag-ast-streaming-cursor" aria-label="生成中" />
+                                    ) : null}
+                                </div>
                             ) : null}
-                        </div>
+
+                            {hasMedia ? (
+                                <MediaAttachmentGallery
+                                    media={media}
+                                    contextId={message.id}
+                                />
+                            ) : null}
+                        </>
                     )}
 
                     {fileRefs.length > 0 ? (

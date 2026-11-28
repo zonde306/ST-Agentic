@@ -8,6 +8,7 @@ import {
     type Layer1TurnGroup,
     type TrajectoryMessageTransformState,
 } from '@/core/context';
+import { applyRegexRules } from '@/core/regex';
 import type {
     AssistantAttachment,
     AssistantCompactOptions,
@@ -23,6 +24,8 @@ import type {
     CanonicalMessage,
     CanonicalToolCall,
     CanonicalToolSchema,
+    MediaAttachment,
+    RegexRule,
 } from '@/core/types';
 import { canonicalClone, canonicalStringify } from '@/core/utils';
 
@@ -105,6 +108,8 @@ export interface AssistantCompactSessionOptions extends AssistantCompactOptions 
     foldThresholdChars?: number;
     summarizeWithLLM?: AssistantLLMSummarizer;
     archiveWriter?: AssistantArchiveWriter;
+    /** Optional regex rules applied at the `'compact'` stage to user/assistant messages during archiving & summarization. */
+    regexRules?: readonly RegexRule[];
     layer0?: readonly CanonicalMessage[];
     tools?: readonly CanonicalToolSchema[];
     /** Attach `compactionNotice` onto the latest UI message when compacted (default true). */
@@ -118,6 +123,7 @@ export interface AssistantSessionStoreOptions {
     storageKey?: string;
     watermark?: { high: number; low: number };
     archiveWriter?: AssistantArchiveWriter;
+    getRegexRules?: () => readonly RegexRule[];
     now?: () => number;
     idGenerator?: () => string;
 }
@@ -153,6 +159,7 @@ function isEmptyInterruptedAssistantMessage(msg: AssistantMessage): boolean {
         && !msg.content.trim()
         && !msg.think?.trim()
         && !(msg.toolCalls && msg.toolCalls.length > 0)
+        && !(msg.media && msg.media.length > 0)
     );
 }
 
@@ -303,6 +310,118 @@ export function buildAssistantUserContent(
     return parts;
 }
 
+export function canonicalPartToMediaAttachment(
+    part: CanonicalContentPart,
+): MediaAttachment | null {
+    if (part.type === 'image' || part.type === 'audio' || part.type === 'video') {
+        const rawUrl = part.url?.trim() || '';
+        const data = part.data?.trim() || '';
+        const url =
+            rawUrl
+            || (data.startsWith('data:')
+                ? data
+                : data && part.mimeType
+                  ? `data:${part.mimeType};base64,${data}`
+                  : data);
+        if (!url) {
+            return null;
+        }
+        return {
+            type: part.type,
+            url,
+            ...(part.mimeType ? { mimeType: part.mimeType } : {}),
+            ...(part.filename ? { name: part.filename } : {}),
+            ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+        };
+    }
+    if (part.type === 'image_url' && part.imageUrl) {
+        return {
+            type: 'image',
+            url: part.imageUrl,
+            ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+        };
+    }
+    if (part.type === 'video_url' && part.videoUrl) {
+        return {
+            type: 'video',
+            url: part.videoUrl,
+            ...(part.mimeType ? { mimeType: part.mimeType } : {}),
+            ...(part.filename ? { name: part.filename } : {}),
+            ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+        };
+    }
+    return null;
+}
+
+export function mediaAttachmentToCanonicalPart(
+    att: MediaAttachment,
+): CanonicalContentPart | null {
+    if (att.type !== 'image' && att.type !== 'audio' && att.type !== 'video') {
+        return null;
+    }
+    const rawUrl = att.url?.trim() || '';
+    if (!rawUrl) {
+        return null;
+    }
+    const isDataUrl = rawUrl.startsWith('data:');
+    let mimeType = att.mimeType;
+    if (!mimeType && isDataUrl) {
+        const match = /^data:([^;,]+)/i.exec(rawUrl);
+        if (match) {
+            mimeType = match[1];
+        }
+    }
+    return {
+        type: att.type,
+        data: isDataUrl ? stripDataUrlBase64Prefix(rawUrl) : '',
+        ...(!isDataUrl ? { url: rawUrl } : {}),
+        ...(mimeType ? { mimeType } : {}),
+        ...(att.name ? { filename: att.name } : {}),
+        ...(att.thoughtSignature ? { thoughtSignature: att.thoughtSignature } : {}),
+    };
+}
+
+export function buildAssistantCanonicalContent(
+    text: string,
+    mediaParts?: readonly CanonicalContentPart[],
+): string | CanonicalContentPart[] {
+    if (!mediaParts || mediaParts.length === 0) {
+        return text;
+    }
+    const parts: CanonicalContentPart[] = [];
+    if (text.length > 0) {
+        parts.push({ type: 'text', text });
+    }
+    for (const part of mediaParts) {
+        parts.push(canonicalClone(part));
+    }
+    return parts;
+}
+
+function buildAssistantContentFromUiMessage(ast: AssistantMessage): string | CanonicalContentPart[] {
+    if (!ast.media || ast.media.length === 0) {
+        return ast.content;
+    }
+    const mediaParts: CanonicalContentPart[] = [];
+    for (const item of ast.media) {
+        const part = mediaAttachmentToCanonicalPart(item);
+        if (part) {
+            mediaParts.push(part);
+        }
+    }
+    return buildAssistantCanonicalContent(ast.content, mediaParts);
+}
+
+function extractTextOnlyFromContent(content: string | CanonicalContentPart[]): string {
+    if (typeof content === 'string') {
+        return content;
+    }
+    return content
+        .filter((part): part is Extract<CanonicalContentPart, { type: 'text' }> => part.type === 'text')
+        .map((part) => part.text)
+        .join('\n');
+}
+
 function synthesizeTurnMessages(uiTurn: UiTurnGroup): CanonicalMessage[] {
     const out: CanonicalMessage[] = [];
     if (uiTurn.user) {
@@ -312,12 +431,13 @@ function synthesizeTurnMessages(uiTurn: UiTurnGroup): CanonicalMessage[] {
         });
     }
     for (const ast of uiTurn.assistants) {
-        if (!ast.content.trim() && !ast.think?.trim()) {
+        const hasMedia = Boolean(ast.media && ast.media.length > 0);
+        if (!ast.content.trim() && !ast.think?.trim() && !hasMedia) {
             continue;
         }
         out.push({
             role: 'assistant',
-            content: ast.content,
+            content: buildAssistantContentFromUiMessage(ast),
             ...(ast.think?.trim() ? { reasoningContent: ast.think } : {}),
         });
     }
@@ -344,7 +464,10 @@ function reconcileTurnMessages(
     const userMatches =
         canonicalStringify(firstExisting.content) === canonicalStringify(desiredUserContent);
     const nonEmptyAssistants = uiTurn.assistants.filter(
-        (ast) => ast.content.trim().length > 0 || Boolean(ast.think?.trim()),
+        (ast) =>
+            ast.content.trim().length > 0
+            || Boolean(ast.think?.trim())
+            || Boolean(ast.media && ast.media.length > 0),
     );
 
     if (nonEmptyAssistants.length === 0) {
@@ -363,8 +486,18 @@ function reconcileTurnMessages(
             && !(lastExisting.toolCalls && lastExisting.toolCalls.length > 0);
 
         if (canPreserveTail) {
-            const existingAssistantText = contentToPlainText(lastExisting.content);
-            if (userMatches && existingAssistantText === finalUiAssistant.content) {
+            const existingHasMedia =
+                Array.isArray(lastExisting.content)
+                && lastExisting.content.some(
+                    (p) => p.type === 'image' || p.type === 'audio' || p.type === 'video',
+                );
+            const uiHasMedia = Boolean(finalUiAssistant.media && finalUiAssistant.media.length > 0);
+            const existingAssistantText = existingHasMedia
+                ? extractTextOnlyFromContent(lastExisting.content)
+                : contentToPlainText(lastExisting.content);
+            const mediaMatches = existingHasMedia === uiHasMedia;
+
+            if (userMatches && existingAssistantText === finalUiAssistant.content && mediaMatches) {
                 return [...existingTurn.messages];
             }
             const nextMsgs = [...existingTurn.messages];
@@ -374,10 +507,21 @@ function reconcileTurnMessages(
                     content: canonicalClone(desiredUserContent),
                 };
             }
-            if (existingAssistantText !== finalUiAssistant.content) {
+            if (existingAssistantText !== finalUiAssistant.content || !mediaMatches) {
+                const preservedMediaParts = Array.isArray(lastExisting.content) && uiHasMedia
+                    ? lastExisting.content.filter(
+                          (p) => p.type === 'image' || p.type === 'audio' || p.type === 'video',
+                      )
+                    : [];
                 nextMsgs[nextMsgs.length - 1] = {
                     ...canonicalClone(lastExisting),
-                    content: finalUiAssistant.content,
+                    content:
+                        preservedMediaParts.length > 0
+                            ? buildAssistantCanonicalContent(
+                                  finalUiAssistant.content,
+                                  preservedMediaParts,
+                              )
+                            : buildAssistantContentFromUiMessage(finalUiAssistant),
                 };
             }
             return nextMsgs;
@@ -397,6 +541,15 @@ function contentToPlainText(content: string | CanonicalContentPart[]): string {
             if (part.type === 'image_url') return `[image:${part.imageUrl}]`;
             if (part.type === 'input_audio') return `[audio:${part.filename ?? part.format}]`;
             if (part.type === 'video_url') {
+                return `[video:${part.filename ?? part.mimeType ?? 'video'}]`;
+            }
+            if (part.type === 'image') {
+                return `[image:${part.filename ?? part.mimeType ?? 'image'}]`;
+            }
+            if (part.type === 'audio') {
+                return `[audio:${part.filename ?? part.mimeType ?? 'audio'}]`;
+            }
+            if (part.type === 'video') {
                 return `[video:${part.filename ?? part.mimeType ?? 'video'}]`;
             }
             return `[file:${part.filename ?? part.mimeType ?? 'attachment'}]`;
@@ -650,9 +803,43 @@ function countFoldableToolResults(
     }).foldedCount;
 }
 
+function applyCompactRegex(
+    text: string,
+    sender: 'user' | 'assistant',
+    regexRules?: readonly RegexRule[],
+): string {
+    if (!text || !regexRules || regexRules.length === 0) {
+        return text;
+    }
+    return applyRegexRules(text, regexRules, { stage: 'compact', sender });
+}
+
+function extractCleanChatTurnMessages(
+    turn: Layer1TurnGroup,
+    regexRules?: readonly RegexRule[],
+): Array<{ role: 'user' | 'assistant'; text: string }> {
+    const cleaned: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    for (const msg of turn.messages) {
+        if (msg.role === 'tool' || msg.role === 'system') {
+            continue;
+        }
+        if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+            continue;
+        }
+        const raw = contentToPlainText(msg.content);
+        const transformed = applyCompactRegex(raw, msg.role, regexRules).trim();
+        if (!transformed) {
+            continue;
+        }
+        cleaned.push({ role: msg.role, text: transformed });
+    }
+    return cleaned;
+}
+
 function formatArchivedTurnsTranscript(
     turns: readonly Layer1TurnGroup[],
     meta: { sessionId: string; chunkNumber: number; timestamp: number },
+    regexRules?: readonly RegexRule[],
 ): string {
     const lines: string[] = [
         '---',
@@ -669,27 +856,16 @@ function formatArchivedTurnsTranscript(
     ];
 
     turns.forEach((turn, idx) => {
+        const cleanMsgs = extractCleanChatTurnMessages(turn, regexRules);
+        if (cleanMsgs.length === 0) {
+            return;
+        }
         lines.push(`## Turn ${idx + 1}`);
-        for (const msg of turn.messages) {
+        for (const msg of cleanMsgs) {
             if (msg.role === 'user') {
-                lines.push(`### User\n${contentToPlainText(msg.content)}`);
-            } else if (msg.role === 'assistant') {
-                const body = contentToPlainText(msg.content);
-                if (body.trim()) {
-                    lines.push(`### Assistant\n${body}`);
-                }
-                if (msg.toolCalls?.length) {
-                    const calls = msg.toolCalls
-                        .map((tc) => `- ${tc.name}(${tc.arguments})`)
-                        .join('\n');
-                    lines.push(`### Assistant Tool Calls\n${calls}`);
-                }
-            } else if (msg.role === 'tool') {
-                lines.push(
-                    `### Tool (${msg.toolName ?? 'tool'} / ${msg.toolCallId ?? ''})\n${contentToPlainText(msg.content)}`,
-                );
+                lines.push(`### User\n${msg.text}`);
             } else {
-                lines.push(`### System\n${contentToPlainText(msg.content)}`);
+                lines.push(`### Assistant\n${msg.text}`);
             }
             lines.push('');
         }
@@ -698,31 +874,24 @@ function formatArchivedTurnsTranscript(
     return lines.join('\n');
 }
 
-function formatTranscriptForLLMSummary(turns: readonly Layer1TurnGroup[]): string {
+function formatTranscriptForLLMSummary(
+    turns: readonly Layer1TurnGroup[],
+    regexRules?: readonly RegexRule[],
+): string {
     const parts: string[] = [];
     let totalChars = 0;
 
     for (let i = 0; i < turns.length; i += 1) {
-        const turn = turns[i];
+        const cleanMsgs = extractCleanChatTurnMessages(turns[i], regexRules);
+        if (cleanMsgs.length === 0) {
+            continue;
+        }
         const blockLines: string[] = [`[Turn ${i + 1}]`];
-        for (const msg of turn.messages) {
-            const raw = contentToPlainText(msg.content).trim();
+        for (const msg of cleanMsgs) {
             if (msg.role === 'user') {
-                blockLines.push(`User: ${raw.slice(0, 1200)}`);
-            } else if (msg.role === 'assistant') {
-                if (raw) {
-                    blockLines.push(`Assistant: ${raw.slice(0, 1200)}`);
-                }
-                if (msg.toolCalls?.length) {
-                    const toolList = msg.toolCalls
-                        .map((tc) => `${tc.name}(${extractToolCallLabel(tc)})`)
-                        .join(', ');
-                    blockLines.push(`Assistant Tools: ${toolList}`);
-                }
-            } else if (msg.role === 'tool') {
-                blockLines.push(
-                    `Tool[${msg.toolName ?? 'tool'}]: ${raw.slice(0, 500)}${raw.length > 500 ? '...(truncated)' : ''}`,
-                );
+                blockLines.push(`User: ${msg.text.slice(0, 1200)}`);
+            } else {
+                blockLines.push(`Assistant: ${msg.text.slice(0, 1200)}`);
             }
         }
         const block = blockLines.join('\n');
@@ -743,6 +912,8 @@ function formatTranscriptForLLMSummary(turns: readonly Layer1TurnGroup[]): strin
 /**
  * Deterministic 0-token structured handoff summary builder used as the guaranteed
  * fallback whenever LLM summarization is disabled, fails, or times out.
+ * Operates exclusively on clean user/assistant chat messages (excluding tool calls
+ * and tool results) and honors `'compact'` stage regex rules when provided.
  */
 export function buildDeterministicSummary(
     turns: readonly Layer1TurnGroup[],
@@ -751,6 +922,7 @@ export function buildDeterministicSummary(
         focusInstruction?: string;
         archivedChunkPath?: string;
         maxLength?: number;
+        regexRules?: readonly RegexRule[];
     },
 ): string {
     const maxLength = Math.max(400, options?.maxLength ?? MAX_DETERMINISTIC_SUMMARY_CHARS);
@@ -770,56 +942,34 @@ export function buildDeterministicSummary(
         sections.push(trimmedPrior);
     }
 
-    const touchedObjects = new Set<string>();
     const errorHints: string[] = [];
     const turnLines: string[] = [];
 
     for (const turn of turns) {
-        const userMsg = turn.messages.find((m) => m.role === 'user');
-        const assistantMsgs = turn.messages.filter((m) => m.role === 'assistant');
-        const finalAssistant = assistantMsgs[assistantMsgs.length - 1];
-        const toolNames = new Set<string>();
-
-        for (const msg of turn.messages) {
-            if (msg.role === 'assistant' && msg.toolCalls?.length) {
-                for (const tc of msg.toolCalls) {
-                    toolNames.add(tc.name);
-                    const label = extractToolCallLabel(tc);
-                    if (label !== 'output') {
-                        touchedObjects.add(`${tc.name}:${label}`);
-                    }
-                }
-            }
-            if (msg.role === 'tool') {
-                const txt = contentToPlainText(msg.content);
-                if (txt.includes('"ok":false') || txt.includes('[Error]')) {
-                    errorHints.push(
-                        `${msg.toolName ?? 'tool'}: ${txt.replace(/\s+/g, ' ').trim().slice(0, 90)}`,
-                    );
-                }
-            }
+        const cleanMsgs = extractCleanChatTurnMessages(turn, options?.regexRules);
+        if (cleanMsgs.length === 0) {
+            continue;
         }
+        const userMsg = cleanMsgs.find((m) => m.role === 'user');
+        const assistantMsgs = cleanMsgs.filter((m) => m.role === 'assistant');
+        const finalAssistant = assistantMsgs[assistantMsgs.length - 1];
 
         const userText = userMsg
-            ? contentToPlainText(userMsg.content).replace(/\s+/g, ' ').trim().slice(0, 80)
+            ? userMsg.text.replace(/\s+/g, ' ').trim().slice(0, 80)
             : '';
         const assistantText = finalAssistant
-            ? contentToPlainText(finalAssistant.content).replace(/\s+/g, ' ').trim().slice(0, 100)
+            ? finalAssistant.text.replace(/\s+/g, ' ').trim().slice(0, 100)
             : '';
         if (assistantText.includes('[Error]')) {
             errorHints.push(assistantText.slice(0, 100));
         }
-        const toolsPart = toolNames.size > 0 ? ` [${Array.from(toolNames).join(',')}]` : '';
-        turnLines.push(`- U: ${userText} -> A${toolsPart}: ${assistantText}`);
+        if (userText || assistantText) {
+            turnLines.push(`- U: ${userText} -> A: ${assistantText}`);
+        }
     }
 
     if (turnLines.length > 0) {
         sections.push(`【归档回合提要】\n${turnLines.join('\n')}`);
-    }
-    if (touchedObjects.size > 0) {
-        sections.push(
-            `【涉及文件/对象】${Array.from(touchedObjects).slice(0, 12).join('、')}`,
-        );
     }
     if (errorHints.length > 0) {
         sections.push(`【报错线索】${errorHints.slice(-3).join(' | ')}`);
@@ -855,7 +1005,9 @@ function fingerprintUiTurn(turn: UiTurnGroup): string {
     const userPart = turn.user
         ? canonicalStringify(buildAssistantUserContent(turn.user.content, turn.user.attachments))
         : '';
-    const assistantParts = turn.assistants.map((a) => a.content).join('\u0000');
+    const assistantParts = turn.assistants
+        .map((a) => `${a.content}\u0002${(a.media ?? []).map((m) => m.url).join(',')}`)
+        .join('\u0000');
     return `${userPart}\u0001${assistantParts}`;
 }
 
@@ -903,6 +1055,7 @@ export class AssistantSessionStore {
     private readonly defaultWatermark: { high: number; low: number };
     private readonly customWatermarkConfigured: boolean;
     private readonly defaultArchiveWriter?: AssistantArchiveWriter;
+    private readonly getRegexRules?: () => readonly RegexRule[];
     private readonly now: () => number;
     private readonly idGenerator: () => string;
     private persistChain: Promise<void> = Promise.resolve();
@@ -922,6 +1075,7 @@ export class AssistantSessionStore {
             }
             : { ...DEFAULT_ASSISTANT_WATERMARK };
         this.defaultArchiveWriter = options.archiveWriter;
+        this.getRegexRules = options.getRegexRules;
         this.now = options.now ?? (() => Date.now());
         this.idGenerator =
             options.idGenerator ??
@@ -1797,6 +1951,7 @@ export class AssistantSessionStore {
         }
 
         // Stage 2: Cut earliest complete turns (keeping at least 1 latest complete turn).
+        const regexRules = options.regexRules ?? this.getRegexRules?.();
         const priorSummary = extractExistingSummaryBody(headerMessages);
         const maxArchive = workingTurns.length - 1;
         let archiveCount = mode === 'full' ? maxArchive : 1;
@@ -1806,6 +1961,7 @@ export class AssistantSessionStore {
                 const draftSummary = buildDeterministicSummary(workingTurns.slice(0, count), {
                     priorSummary,
                     focusInstruction,
+                    regexRules,
                 });
                 const hdr: CanonicalMessage = {
                     role: 'system',
@@ -1826,16 +1982,20 @@ export class AssistantSessionStore {
         const retainedTurns = workingTurns.slice(archiveCount);
         const nextChunkNumber = prevChunk + 1;
 
-        // Persist raw archive transcript when archiveWriter is available.
+        // Persist raw archive transcript (clean chat messages only, with 'compact' regex rules) when archiveWriter is available.
         let archivedChunkPath: string | undefined;
         const archiveWriter = options.archiveWriter ?? this.defaultArchiveWriter;
         if (archiveWriter) {
             const candidatePath = formatArchiveChunkPath(sessionId, nextChunkNumber);
-            const rawTranscript = formatArchivedTurnsTranscript(archivedTurns, {
-                sessionId,
-                chunkNumber: nextChunkNumber,
-                timestamp: now,
-            });
+            const rawTranscript = formatArchivedTurnsTranscript(
+                archivedTurns,
+                {
+                    sessionId,
+                    chunkNumber: nextChunkNumber,
+                    timestamp: now,
+                },
+                regexRules,
+            );
             try {
                 await archiveWriter(candidatePath, rawTranscript);
                 archivedChunkPath = candidatePath;
@@ -1863,7 +2023,7 @@ export class AssistantSessionStore {
             }
             try {
                 const llmSummary = await options.summarizeWithLLM({
-                    transcript: formatTranscriptForLLMSummary(archivedTurns),
+                    transcript: formatTranscriptForLLMSummary(archivedTurns, regexRules),
                     ...(priorSummary ? { previousSummary: priorSummary } : {}),
                     ...(focusInstruction ? { focusInstruction } : {}),
                     ...(options.signal ? { signal: options.signal } : {}),
@@ -1886,6 +2046,7 @@ export class AssistantSessionStore {
                 priorSummary,
                 focusInstruction,
                 archivedChunkPath,
+                regexRules,
             });
             summaryMode = 'deterministic';
         }
@@ -1966,7 +2127,11 @@ export class AssistantSessionStore {
      */
     public compactIfNeeded(
         sessionId: string,
-        options?: { watermark?: { high: number; low: number }; force?: boolean },
+        options?: {
+            watermark?: { high: number; low: number };
+            force?: boolean;
+            regexRules?: readonly RegexRule[];
+        },
     ): AssistantCompactionResult {
         const threadId = toAssistantThreadId(sessionId);
         const frozen = this.trajectoryStore.getFrozenPrefix(threadId);
@@ -2056,11 +2221,13 @@ export class AssistantSessionStore {
             };
         }
 
+        const regexRules = options?.regexRules ?? this.getRegexRules?.();
         const priorSummary = extractExistingSummaryBody(headerMessages);
         const maxArchive = workingTurns.length - 1;
         let archiveCount = 1;
         let summaryText = buildDeterministicSummary(workingTurns.slice(0, archiveCount), {
             priorSummary,
+            regexRules,
         });
         let summaryMsg: CanonicalMessage = {
             role: 'system',
@@ -2077,6 +2244,7 @@ export class AssistantSessionStore {
             archiveCount += 1;
             summaryText = buildDeterministicSummary(workingTurns.slice(0, archiveCount), {
                 priorSummary,
+                regexRules,
             });
             summaryMsg = {
                 role: 'system',

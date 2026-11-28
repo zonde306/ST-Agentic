@@ -103,9 +103,9 @@ const PROMPT_ROLE_OPTIONS: ReadonlyArray<{ value: PromptBlock['role']; label: st
 ];
 
 const STRICT_TOOL_LOOP_OPTIONS: ReadonlyArray<{ value: StrictToolLoopOverride; label: string }> = [
-    { value: 'inherit', label: '跟随连接 (inherit)' },
-    { value: 'on', label: '强制开启 (on)' },
-    { value: 'off', label: '强制关闭 (off)' },
+    { value: 'inherit', label: '跟随 API 连接设置' },
+    { value: 'on', label: '强制开启' },
+    { value: 'off', label: '强制关闭' },
 ];
 
 function hasTrailingSystemInPrefix(blocks: readonly PromptBlock[]): boolean {
@@ -126,20 +126,20 @@ function hasTrailingSystemInPrefix(blocks: readonly PromptBlock[]): boolean {
 }
 
 const BUILTIN_TOOL_DESCRIPTIONS: Record<string, string> = {
-    list_dir: '列出 VFS 目录结构',
-    glob_files: '按 Glob 模式匹配 VFS 文件路径',
-    grep_search: '逐行正则/子串搜索文件内容',
-    search_files: 'BM25 / 模糊语义检索设定与档案',
-    read_file: '读取 VFS 文件（触发宏/EJS 读取时求值）',
-    write_file: '写入或覆盖可写 VFS 文件（绑定因果分支）',
-    edit_file: '精确锚点局部替换可写 VFS 文件',
-    read_variables: '读取 /state/variables.json 与变量 Schema',
-    patch_variables: '增量合并/Patch 变量并执行 Schema 校验',
-    search_history: '检索 /history/* 冷归档对话块',
-    read_history: '读取 /history/* 归档块或摘要正文',
-    append_reply_view: '向消息展示层追加卡片（不破前缀缓存）',
-    replace_reply_view: '替换消息展示层文本（不改底层轨迹）',
-    attach_media: '挂载图片/音频/视频附件到锚定楼层',
+    list_dir: '列出目录内的文件清单',
+    glob_files: '按通配符查找文件路径',
+    grep_search: '按关键词或正则搜索文件内容',
+    search_files: '按相关度搜索世界书、笔记与资料',
+    read_file: '读取文件内容（读取时自动解析宏与脚本）',
+    write_file: '写入或覆盖文件（随当前回复分支保存）',
+    edit_file: '局部修改已有文件内容',
+    read_variables: '读取当前变量数据与结构定义',
+    patch_variables: '按字段增量更新变量并做格式校验',
+    search_history: '搜索早期已归档的对话记录 (/history/*)',
+    read_history: '读取早期归档对话或摘要正文',
+    append_reply_view: '在消息显示区域追加内容（不影响缓存）',
+    replace_reply_view: '替换消息显示文本（不改底层记录）',
+    attach_media: '为当前楼层附加图片、音频或视频',
 };
 
 interface PromptBlockCardProps {
@@ -306,7 +306,7 @@ function PromptBlockCard({
             </div>
 
             <div class="ag-grid-2">
-                <FormField label="注入位置 (缓存安全)">
+                <FormField label="插入位置" hint="固定开头（Prefix）适合稳定设定；末尾（Tail）适合动态提醒">
                     <SelectInput<PromptBlock['placement']>
                         ariaLabel="积木位置"
                         value={block.placement}
@@ -315,7 +315,7 @@ function PromptBlockCard({
                     />
                 </FormField>
 
-                <FormField label="消息角色 (Role)">
+                <FormField label="消息角色">
                     <SelectInput<PromptBlock['role']>
                         ariaLabel="积木角色"
                         value={block.role}
@@ -332,7 +332,7 @@ function PromptBlockCard({
                 </FormField>
             </div>
 
-            <FormField label="触发器 (生效模式筛选)">
+            <FormField label="生效场景筛选（可选）">
                 <PromptTriggerPicker
                     value={block.triggers ?? []}
                     onChange={(triggers) =>
@@ -659,7 +659,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
     const connectionOptions = useMemo(
         () => [
-            { value: 'inherit', label: '跟随当前主连接 (inherit)' },
+            { value: 'inherit', label: '跟随当前主连接' },
             ...Object.values(settings.connections).map((conn) => ({
                 value: conn.id,
                 label: `${conn.name} (${conn.model || '未填模型'})`,
@@ -874,8 +874,9 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                                 ? 'primary'
                                                 : 'warning'
                                         }
+                                        title={`sessionMode: ${agent.sessionMode}`}
                                     >
-                                        {agent.sessionMode}
+                                        {agent.sessionMode === 'persistent' ? '连续记忆' : '单次调用'}
                                     </Badge>
                                 </div>
                             </div>
@@ -900,14 +901,14 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                         <span class="ag-row-wrap">
                             <span>{activeAgent.name}</span>
                             {activeAgent.id === activePreset.mainAgentId ? (
-                                <Badge tone="success">主叙事 Agent</Badge>
+                                <Badge tone="success">主叙事智能体</Badge>
                             ) : null}
                             <Badge tone="neutral" className="ag-mono">
                                 {activeAgent.id}
                             </Badge>
                         </span>
                     }
-                    subtitle="配置连接绑定、持久/瞬态轨迹模式、Prefix/Tail 积木、工具白名单与 VFS 读写权限"
+                    subtitle="配置模型连接、记忆模式、提示词积木、可用工具与文件读写范围"
                     actions={
                         <div class="ag-row-wrap">
                             {activeAgent.id !== activePreset.mainAgentId ? (
@@ -919,10 +920,10 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             ...preset,
                                             mainAgentId: activeAgent.id,
                                         }));
-                                        store.pushToast(`已将「${activeAgent.name}」设为主叙事 Agent`, 'success');
+                                        store.pushToast(`已将「${activeAgent.name}」设为主智能体`, 'success');
                                     }}
                                 >
-                                    设为主 Agent
+                                    设为主智能体
                                 </Button>
                             ) : null}
                             <Button
@@ -955,7 +956,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="绑定 API 连接">
+                            <FormField label="使用的 API 连接">
                                 <SelectInput
                                     value={activeAgent.connectionId}
                                     options={connectionOptions}
@@ -966,14 +967,14 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="会话轨迹模式 (sessionMode)"
-                                hint="persistent 享受三层前缀 KV 缓存；ephemeral 按需拉取最近 K 轮"
+                                label="记忆模式"
+                                hint="sessionMode · 连续记忆保留多轮上下文并享受缓存；单次调用每次仅看最近几轮"
                             >
                                 <SelectInput<SessionMode>
                                     value={activeAgent.sessionMode}
                                     options={[
-                                        { value: 'persistent', label: 'persistent（持久伴生缓存轨）' },
-                                        { value: 'ephemeral', label: 'ephemeral（瞬态按需轨）' },
+                                        { value: 'persistent', label: '连续记忆（保留多轮上下文与缓存）' },
+                                        { value: 'ephemeral', label: '单次调用（每次仅附带最近几轮）' },
                                     ]}
                                     onChange={(sessionMode) =>
                                         mutateActiveAgent((ag) => ({
@@ -992,8 +993,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="单轮最大工具调用步数 (maxToolRounds)"
-                                hint="0 表示不限制（默认），设为正整数可限制单轮最大工具轮次"
+                                label="单轮最多调用工具次数"
+                                hint="maxToolRounds · 0 表示不限制（默认），设为正整数可限制单轮步数"
                             >
                                 <TextInput
                                     type="number"
@@ -1008,7 +1009,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                             <FormField
                                 label="强约束工具闭环"
-                                hint="strictToolLoop · 覆盖当前连接的强约束工具闭环开关"
+                                hint="strictToolLoop · 覆盖当前连接的设置，防止模型跳过工具或中途停止"
                             >
                                 <SelectInput<StrictToolLoopOverride>
                                     ariaLabel="强约束工具闭环"
@@ -1022,8 +1023,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                             {activeAgent.sessionMode === 'ephemeral' ? (
                                 <FormField
-                                    label="瞬态窗口轮数 (ephemeralWindowSize)"
-                                    hint="仅 ephemeral 模式生效：拉取最近 K 轮对话上下文"
+                                    label="附带最近对话轮数"
+                                    hint="ephemeralWindowSize · 仅在单次调用模式下生效"
                                 >
                                     <TextInput
                                         type="number"
@@ -1038,8 +1039,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             ) : (
                                 <>
                                     <FormField
-                                        label="高水位线 High Watermark (Tokens)"
-                                        hint="达到 H 时在 maintenance 阶段触发原子分块归档"
+                                        label="自动归档字数上限"
+                                        hint="High Watermark (Tokens) · 对话达到此长度时自动将早期消息归档"
                                     >
                                         <TextInput
                                             type="number"
@@ -1052,8 +1053,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                         />
                                     </FormField>
                                     <FormField
-                                        label="低水位线 Low Watermark (Tokens)"
-                                        hint="压缩后回落至 L（必须 <= High Watermark）"
+                                        label="归档后保留字数"
+                                        hint="Low Watermark (Tokens) · 每次归档后保留的最近对话长度（不能高于上限）"
                                     >
                                         <TextInput
                                             type="number"
@@ -1069,7 +1070,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             )}
                         </div>
 
-                        <FormField label="职责备注 (可选，供 @@agent 工具说明使用)">
+                        <FormField label="职责说明（可选）" hint="供主智能体或 @@agent 调用时了解该智能体的用途">
                             <TextInput
                                 value={descDraft.value}
                                 placeholder="例如：负责考据角色过往设定与世界观细节"
@@ -1082,8 +1083,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Prompt Blocks Editor */}
                 <Card
-                    title="模块化提示词积木 (promptBlocks)"
-                    subtitle="严格限定为 Layer 0 Prefix (静态前缀) 或 Tail (瞬态沉底，不入历史)，禁止 @D1~@DN 历史中间插拔"
+                    title="提示词积木"
+                    subtitle="支持固定开头（Prefix，保持缓存命中）或末尾提醒（Tail，仅本轮生效不写入历史）"
                     actions={
                         <Button
                             size="sm"
@@ -1155,8 +1156,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Enabled Tools Checklist */}
                 <Card
-                    title={`授权工具清单 (${activeAgent.enabledTools.length})`}
-                    subtitle="勾选该智能体在工具循环中允许调用的内置工具、自定义工具与斜杠命令工具"
+                    title={`可用工具清单 (${activeAgent.enabledTools.length})`}
+                    subtitle="勾选允许该智能体调用的内置工具、自定义工具与斜杠命令"
                     actions={
                         <div class="ag-row-wrap">
                             <Button
@@ -1259,13 +1260,13 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* VFS Glob Permissions */}
                 <Card
-                    title="VFS 沙箱读写权限 (ScopedToolGuard)"
-                    subtitle="运行时强制拦截未授权路径；只读挂载区（/character, /persona, /preset, /history, /skills）即使匹配写规则也只读"
+                    title="文件读写范围限制"
+                    subtitle="限制智能体能访问哪些虚拟文件路径；角色卡、人设、预设文件、历史归档和技能目录始终只读"
                 >
                     <div class="ag-grid-2">
                         <GlobPatternListEditor
-                            label="可读路径 Glob 白名单 (read)"
-                            hint="例：/** 允许读全局，或 /lorebooks/**, /state/variables.json"
+                            label="可读路径白名单"
+                            hint="read · 例：/** 允许读全部，或 /lorebooks/**, /state/variables.json"
                             patterns={activeAgent.permissions.read}
                             presets={['/**', '/lorebooks/**', '/character/**', '/state/variables.json', '/history/**']}
                             onChange={(read) =>
@@ -1276,8 +1277,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             }
                         />
                         <GlobPatternListEditor
-                            label="可写路径 Glob 白名单 (write)"
-                            hint="例：/memory/**, /scratch/**, /state/variables.json, /lorebooks/**"
+                            label="可写路径白名单"
+                            hint="write · 例：/memory/**, /scratch/**, /state/variables.json, /lorebooks/**"
                             patterns={activeAgent.permissions.write}
                             presets={['/memory/**', '/scratch/**', '/state/variables.json', '/lorebooks/**']}
                             onChange={(write) =>

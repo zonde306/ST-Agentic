@@ -8,9 +8,9 @@ import { SideSessionsPane } from './SideSessionsPane';
 import { formatErrorMessage, useSideGenStoreSlice } from './sidegen-helpers';
 
 const SUB_TABS: readonly { id: SideGenSubTab; label: string }[] = [
-    { id: 'clues', label: '线索 (/side/*)' },
-    { id: 'sessions', label: '线外会话' },
-    { id: 'sdk', label: 'SDK 试跑' },
+    { id: 'clues', label: '暗线笔记 (/side/*)' },
+    { id: 'sessions', label: '支线对话' },
+    { id: 'sdk', label: '接口调试' },
 ];
 
 /**
@@ -29,7 +29,7 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
         async (showToastOnDone = false) => {
             if (!store.getSideGenRuntime()) {
                 if (showToastOnDone) {
-                    store.pushToast('SideGen 运行时未连接，展示当前缓存数据', 'primary');
+                    store.pushToast('支线运行时未连接，展示当前缓存数据', 'primary');
                 }
                 return;
             }
@@ -37,10 +37,10 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
             try {
                 await store.refreshSideGenState(activeTarget);
                 if (showToastOnDone) {
-                    store.pushToast('已刷新 /side/* 线索与线外会话', 'success');
+                    store.pushToast('已刷新暗线笔记与支线对话', 'success');
                 }
             } catch (err) {
-                store.pushToast(`刷新线外数据失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(`刷新支线数据失败：${formatErrorMessage(err)}`, 'error');
             } finally {
                 setRefreshing(false);
             }
@@ -59,7 +59,7 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
                 <div
                     class="ag-side-tabs ag-no-scrollbar ag-min-w-0"
                     role="tablist"
-                    aria-label="线外会话与线索子视图"
+                    aria-label="支线对话与暗线子视图"
                 >
                     {SUB_TABS.map((tab) => {
                         const isActive = sideGenSubTab === tab.id;
@@ -89,16 +89,16 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
                 <div class="ag-row" style={{ gap: '8px', flexShrink: 0, maxWidth: '50%' }}>
                     {!isMobile ? (
                         <span class="ag-side-subbar-hint">
-                            业务交互 UI 由写卡作者经{' '}
-                            <code class="ag-mono">Agentic.sideGen</code> 自建
+                            角色卡脚本可通过{' '}
+                            <code class="ag-mono">Agentic.sideGen</code> 调用支线对话
                         </span>
                     ) : null}
                     <Button
                         variant="ghost"
                         size="sm"
                         loading={refreshing}
-                        ariaLabel="刷新线外会话与线索"
-                        title="刷新 /side/* 线索与线外会话"
+                        ariaLabel="刷新暗线笔记与支线对话"
+                        title="刷新暗线笔记与支线对话"
                         icon={<IconRefresh size={14} />}
                         onClick={() => {
                             void refreshData(true);

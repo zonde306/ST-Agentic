@@ -10,7 +10,6 @@ import {
 import { hashText } from '@/core/utils';
 import {
     SIDE_MOUNT,
-    SIDE_SUBDIRS,
     SideMount,
     VfsError,
     VfsInvalidPathError,
@@ -50,7 +49,7 @@ describe('DATA_NAMESPACES.SIDE_FILES & SideMount (/side/*)', () => {
         expect(isCompactableNamespace(DATA_NAMESPACES.SIDE_FILES)).toBe(true);
     });
 
-    it('mounts /side in VirtualFileSystem with standard subdirs and supports full CRUD, glob, grep, and BM25 search', async () => {
+    it('mounts flat /side without hardcoded subdirs while preserving legacy nested-dir compatibility, CRUD, glob, grep, and BM25 search', async () => {
         const bridge = createBranchingBridge();
         const vfs = new VirtualFileSystem({ bridge });
 
@@ -66,17 +65,26 @@ describe('DATA_NAMESPACES.SIDE_FILES & SideMount (/side/*)', () => {
             mount: 'side',
         });
 
-        // Standard subdirs are advertised even before clues are written
-        const sideDirEntries = await vfs.listDir('/side');
-        expect(sideDirEntries.map((e) => e.name)).toEqual([...SIDE_SUBDIRS].sort());
-        expect(await vfs.stat('/side/comms')).toMatchObject({ kind: 'directory', path: '/side/comms' });
+        // Empty /side no longer injects hardcoded virtual subdirectories (comms/rumors/notes)
+        expect(await vfs.listDir('/side')).toEqual([]);
+        expect(await vfs.stat('/side/comms')).toBeNull();
         expect(await vfs.listDir('/side/comms')).toEqual([]);
 
-        // Write clues across /side/comms/*, /side/rumors/*, /side/notes/*
+        // Flat /side/*.md file CRUD works directly
+        await vfs.writeFile('/side/quick-note.md', '扁平暗线笔记内容');
+        expect(await vfs.exists('/side/quick-note.md')).toBe(true);
+        expect(await vfs.readFile('/side/quick-note.md')).toBe('扁平暗线笔记内容');
+        expect((await vfs.listDir('/side')).map((e) => e.name)).toEqual(['quick-note.md']);
+        expect(await vfs.deleteFile('/side/quick-note.md')).toBe(true);
+
+        // Legacy nested paths (/side/comms/*, /side/rumors/*, /side/notes/*) stay 100% backward compatible
         await vfs.writeFile('/side/comms/linwan.md', SAMPLE_LINWAN_COMMS_RAW);
         await vfs.writeFile('/side/rumors/harbor.md', SAMPLE_VFS_ONLY_RUMOR_RAW);
         await vfs.writeFile('/side/notes/dock-brief.md', SAMPLE_NEXT_TURN_BRIEF_RAW);
         await vfs.writeFile('/side/notes/private.md', SAMPLE_ISOLATED_NOTE_RAW);
+
+        expect((await vfs.listDir('/side')).map((e) => e.name)).toEqual(['comms', 'notes', 'rumors']);
+        expect(await vfs.stat('/side/comms')).toMatchObject({ kind: 'directory', path: '/side/comms' });
 
         expect(await vfs.exists('/side/comms/linwan.md')).toBe(true);
         expect(await vfs.readFile('/side/comms/linwan.md')).toBe(SAMPLE_LINWAN_COMMS_RAW);
@@ -260,6 +268,23 @@ describe('DATA_NAMESPACES.SIDE_FILES & SideMount (/side/*)', () => {
 
         const readBack = await vfs.readSideClue('/side/comms/linwan.md', { target: { messageId: 1, swipeId: 0 } });
         expect(readBack).toEqual(written);
+
+        // VfsEntryStat for /side/* exposes title, keys, and keysecondary for listDir & stat
+        const sideStat = await vfs.stat('/side/comms/linwan.md', { target: { messageId: 1, swipeId: 0 } });
+        expect(sideStat).toMatchObject({
+            path: '/side/comms/linwan.md',
+            title: '林晚的加密通讯线索',
+            keys: ['老码头', '灯塔'],
+            keysecondary: ['门禁卡'],
+        });
+        const sideList = await vfs.listDir('/side/comms', { target: { messageId: 1, swipeId: 0 } });
+        expect(sideList).toHaveLength(1);
+        expect(sideList[0]).toMatchObject({
+            name: 'linwan.md',
+            title: '林晚的加密通讯线索',
+            keys: ['老码头', '灯塔'],
+            keysecondary: ['门禁卡'],
+        });
 
         // Filter listSideClues by subdir / delivery / status
         expect(

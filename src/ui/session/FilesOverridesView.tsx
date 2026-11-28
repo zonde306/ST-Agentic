@@ -51,15 +51,15 @@ const CATEGORY_FILTERS: readonly { id: CategoryFilter; label: string }[] = [
     { id: 'instructions', label: '规范与文档' },
     { id: 'workspace', label: '工作区' },
     { id: 'variables', label: '变量' },
-    { id: 'worldinfo', label: 'WI覆写' },
+    { id: 'worldinfo', label: '世界书临时改动' },
     { id: 'message', label: '输出 (/output.md)' },
 ];
 
 const SCOPE_OPTIONS: readonly { value: CreateUploadScope; label: string }[] = [
-    { value: 'workspace_docs', label: '会话规范 (/workspace/docs/ · 全分支)' },
-    { value: 'workspace_shared', label: '共享协作区 (/workspace/shared/ · 跟随分支)' },
+    { value: 'workspace_docs', label: '会话规范 (/workspace/docs/ · 整局聊天保留)' },
+    { value: 'workspace_shared', label: '共享协作区 (/workspace/shared/ · 随重生成回退)' },
     { value: 'preset', label: '预设参考 (/preset/ · 随预设导出)' },
-    { value: 'global', label: '全局规范 (/global/ · 跨聊天生效)' },
+    { value: 'global', label: '全局规范 (/global/ · 跨聊天通用)' },
 ];
 
 const DEFAULT_AGENTS_MD_TEMPLATE = [
@@ -351,7 +351,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 });
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
-                setErrorText(`加载文件与覆盖列表失败：${msg}`);
+                setErrorText(`加载文件与改动列表失败：${msg}`);
             } finally {
                 setLoading(false);
             }
@@ -503,7 +503,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 setItems(nextItems);
                 setDetailOpen(false);
                 setSelectedId((prev) => (prev === selectedItem.id ? (nextItems[0]?.id ?? null) : prev));
-                store.pushToast(`内容与原书一致，已移出覆写列表：${saved.path}`, 'primary');
+                store.pushToast(`内容与世界书原文一致，已移出改动列表：${saved.path}`, 'primary');
                 return;
             }
             setItems((prev) =>
@@ -771,14 +771,14 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             title: isWorldInfo
                 ? '确认恢复世界书原文'
                 : isVariables
-                    ? '确认移除当前分支变量覆写'
+                    ? '确认清除当前分支的变量改动'
                     : '确认删除文件',
             message: isWorldInfo
-                ? `确定清除 ${selectedItem.path} 在 ${selectedItem.layerLabel} 的覆写并恢复原书内容吗？`
+                ? `确定清除 ${selectedItem.path} 在 ${selectedItem.layerLabel} 的临时改动并恢复世界书原文吗？`
                 : isVariables
-                    ? `确定清除 ${selectedItem.path} 在 ${selectedItem.layerLabel} 的变量覆写吗？`
+                    ? `确定清除 ${selectedItem.path} 在 ${selectedItem.layerLabel} 的变量改动吗？`
                     : `确定永久删除 ${selectedItem.path}（${selectedItem.layerLabel}）吗？`,
-            confirmLabel: isWorldInfo ? '恢复原书' : '确认删除',
+            confirmLabel: isWorldInfo ? '恢复原文' : '确认删除',
             cancelLabel: '取消',
             tone: 'danger',
             onConfirm: async () => {
@@ -793,7 +793,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 setDetailOpen(false);
                 store.pushToast(
                     isWorldInfo
-                        ? `已清除覆写并恢复原书：${selectedItem.path}`
+                        ? `已清除临时改动并恢复世界书原文：${selectedItem.path}`
                         : `已移除：${selectedItem.path}`,
                     'warning',
                 );
@@ -814,11 +814,11 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         const renderedOnlyCount = targets.filter((item) => item.renderedOnlyOverride).length;
         store.openModal({
             kind: 'confirm',
-            title: '确认批量恢复世界书原书',
-            message: `确定清除当前列表中 ${targets.length} 条世界书覆写${
-                renderedOnlyCount > 0 ? `（其中 ${renderedOnlyCount} 条仅包含宏/EJS求值结果）` : ''
-            }并恢复原书内容吗？`,
-            confirmLabel: '批量恢复原书',
+            title: '确认批量恢复世界书原文',
+            message: `确定清除当前列表中 ${targets.length} 条世界书临时改动${
+                renderedOnlyCount > 0 ? `（其中 ${renderedOnlyCount} 条仅包含宏/模板展开结果）` : ''
+            }并恢复原文内容吗？`,
+            confirmLabel: '批量恢复原文',
             cancelLabel: '取消',
             tone: 'danger',
             onConfirm: async () => {
@@ -837,7 +837,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     }
                     await loadFiles(scopeByTarget ? effectiveTarget : undefined);
                     setDetailOpen(false);
-                    store.pushToast(`已批量清除 ${cleared} 条世界书覆写并恢复原书`, 'warning');
+                    store.pushToast(`已批量清除 ${cleared} 条世界书临时改动并恢复原文`, 'warning');
                 } catch (error) {
                     const msg = error instanceof Error ? error.message : String(error);
                     store.pushToast(`批量恢复失败：${msg}`, 'error');
@@ -919,8 +919,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     <TextInput
                         type="search"
                         value={searchQuery}
-                        placeholder="搜索路径 / 来源 / 层级..."
-                        ariaLabel="搜索文件或覆写"
+                        placeholder="搜索路径 / 来源 / 保存位置..."
+                        ariaLabel="搜索文件或改动"
                         onInput={setSearchQuery}
                     />
                 </div>
@@ -928,12 +928,12 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     size="sm"
                     variant={scopeByTarget ? 'primary' : 'secondary'}
                     active={scopeByTarget}
-                    title="切换仅看目标因果分支或全部会话"
+                    title="切换仅看当前回复进度，或查看全部保存位置"
                     onClick={() => setScopeByTarget((prev) => !prev)}
                 >
                     {scopeByTarget
-                        ? `分支 #${effectiveTarget.messageId}#${effectiveTarget.swipeId}`
-                        : '全部层'}
+                        ? `当前进度 #${effectiveTarget.messageId}#${effectiveTarget.swipeId}`
+                        : '全部文件'}
                 </Button>
             </div>
 
@@ -972,10 +972,10 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         variant="danger"
                         icon={<IconTrash size={14} />}
                         loading={saving}
-                        title="批量清除当前列表中的世界书分支覆写并恢复原书"
+                        title="批量清除当前列表中的世界书临时改动并恢复原文"
                         onClick={handleBatchRestoreWorldInfo}
                     >
-                        批量恢复 WI 原书 ({worldinfoOverrideItems.length})
+                        批量恢复世界书原文 ({worldinfoOverrideItems.length})
                     </Button>
                 ) : null}
             </div>
@@ -991,13 +991,13 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             {loading && items.length === 0 ? (
                 <EmptyState
                     icon={<IconFolder size={20} />}
-                    title="正在加载工作区与覆写层..."
+                    title="正在加载文件与临时改动..."
                 />
             ) : filteredItems.length === 0 ? (
                 <EmptyState
                     icon={<IconFolder size={20} />}
-                    title="暂无匹配的文件或覆写"
-                    description="可切换分类筛选、取消目标分支限定，或在聊天中产生变量/WI 写入后再查看。"
+                    title="暂无匹配的文件或改动"
+                    description="可切换分类筛选、取消当前进度限定，或在聊天中产生变量或世界书改动后再查看。"
                 />
             ) : (
                 <div class="ag-list" style={{ padding: 0 }}>
@@ -1071,7 +1071,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                         ) : null}
                                         {item.renderedOnlyOverride ? (
                                             <span style={{ flexShrink: 0 }}>
-                                                <Badge tone="warning">仅宏/EJS渲染</Badge>
+                                                <Badge tone="warning">仅模板展开</Badge>
                                             </span>
                                         ) : null}
                                         <Badge tone={item.overridden ? 'success' : 'neutral'} title={item.layerLabel}>
@@ -1112,13 +1112,13 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             <Badge tone={getCategoryTone(selectedItem.category)}>
                                 {getCategoryLabel(selectedItem.category)}
                             </Badge>
-                            <span>归属层：{selectedItem.layerLabel}</span>
+                            <span>归属位置：{selectedItem.layerLabel}</span>
                             <span>来源：{selectedItem.source}</span>
                             <Badge tone={selectedItem.overridden ? 'success' : 'neutral'}>
-                                {selectedItem.overridden ? '已覆写' : '基线原文'}
+                                {selectedItem.overridden ? '已修改' : '原始内容'}
                             </Badge>
                             {selectedItem.renderedOnlyOverride ? (
-                                <Badge tone="warning">仅宏/EJS渲染</Badge>
+                                <Badge tone="warning">仅模板展开</Badge>
                             ) : null}
                             {hasUnsavedChanges ? (
                                 <Badge tone="warning">未保存修改</Badge>
@@ -1132,7 +1132,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             value={viewMode}
                             options={[
                                 { value: 'edit', label: '编辑' },
-                                { value: 'diff', label: 'Diff 对比' },
+                                { value: 'diff', label: '改动对比' },
                             ]}
                             onChange={setViewMode}
                         />
@@ -1181,14 +1181,14 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             onClick={handleRequestRestoreOrDelete}
                         >
                             {selectedItem.category === 'worldinfo'
-                                ? '恢复原书'
+                                ? '恢复原文'
                                 : selectedItem.category === 'variables'
-                                    ? '清除覆写'
+                                    ? '清除改动'
                                     : '删除'}
                         </Button>
                     </div>
                     {!selectedItem.writable ? (
-                        <Badge tone="neutral">只读层</Badge>
+                        <Badge tone="neutral">只读文件</Badge>
                     ) : null}
                 </div>
                 {selectedItem.renderedOnlyOverride ? (
@@ -1196,7 +1196,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         class="ag-banner ag-banner-warning"
                         style={{ margin: '0 14px 12px 14px', fontSize: '12px' }}
                     >
-                        该历史覆写的内容仅等于原书经过宏/EJS求值后的静态快照，没有实质内容改动；继续保留会冻结原书中的动态模板逻辑，建议点击“恢复原书”。
+                        这条临时改动的内容只是世界书原文经过宏/模板展开后的静态文本，并没有实质修改；继续保留会冻结原书中的动态模板效果，建议点击“恢复原文”。
                     </div>
                 ) : null}
             </div>
@@ -1226,11 +1226,11 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 >
                     <div class="ag-card-header">
                         <div class="ag-card-headings">
-                            <span class="ag-card-title">原书 / 基线 vs 当前分支层</span>
+                            <span class="ag-card-title">原始内容 vs 当前改动</span>
                             <span class="ag-card-subtitle">
                                 {selectedItem.baseContent
-                                    ? `基线对照 (${selectedItem.layerLabel})`
-                                    : '无原书基线（展示新增/覆写内容）'}
+                                    ? `原文对照 (${selectedItem.layerLabel})`
+                                    : '无原文对照（展示新增或修改内容）'}
                             </span>
                         </div>
                     </div>
@@ -1241,7 +1241,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             lines={diffSummary?.rows ?? []}
                             emptyText={
                                 <div class="ag-banner ag-banner-neutral">
-                                    当前内容与基线完全一致，暂无行级差异。
+                                    当前内容与原文完全一致，暂无改动。
                                 </div>
                             }
                         />
@@ -1258,8 +1258,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 detailOpen={detailOpen}
                 onDetailOpenChange={setDetailOpen}
                 detailTitle={selectedItem?.path ?? '文件详情'}
-                emptyDetailTitle="选择左侧文件或覆写条目"
-                emptyDetailDescription="支持工作区与协作文件、AGENTS.md 规范树、/state/variables.json、世界书覆写及 /output.md 消息输出的导入、导出、编辑与 Diff 对比。"
+                emptyDetailTitle="选择左侧文件或改动条目"
+                emptyDetailDescription="可在这里查看、编辑、对比与导入导出工作区文档、AGENTS.md 规范、状态变量 (/state/variables.json)、世界书临时改动及当前回复正文 (/output.md)。"
                 master={masterPane}
                 detail={detailPane}
             />
@@ -1283,7 +1283,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                 handleTriggerUpload(createScope);
                             }}
                         >
-                            导入本地文件至此域
+                            导入本地文件到这里
                         </Button>
                         <Button
                             variant="primary"
@@ -1313,11 +1313,11 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         </div>
                     </div>
 
-                    <FormField label="目标作用域">
+                    <FormField label="目标保存位置">
                         <SelectInput<CreateUploadScope>
                             value={createScope}
                             options={SCOPE_OPTIONS}
-                            ariaLabel="文件目标作用域"
+                            ariaLabel="目标保存位置"
                             onChange={(val) => {
                                 setCreateScope(val);
                                 setNewBranchWide(val !== 'workspace_shared');
@@ -1332,7 +1332,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         error={createError ?? undefined}
                         hint={
                             previewResolvedCreate
-                                ? `最终 VFS 路径：${previewResolvedCreate.fullPath}`
+                                ? `最终文件路径：${previewResolvedCreate.fullPath}`
                                 : '例如：AGENTS.md、writing-style.md、combat/rules.md'
                         }
                     >
@@ -1354,8 +1354,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     {createScope === 'workspace_shared' ? (
                         <ToggleSwitch
                             checked={newBranchWide}
-                            label="全分支生效（切换 Swipe / 重生成保留）"
-                            description="关闭时跟随当前消息分支回滚；规范索引与 docs/** 始终跨分支保留。"
+                            label="整局聊天保留（切换回复版本 / 重生成时保留）"
+                            description="关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。"
                             onChange={setNewBranchWide}
                         />
                     ) : null}
