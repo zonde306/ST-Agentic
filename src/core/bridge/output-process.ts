@@ -60,11 +60,13 @@ export interface OutputProcessPayload {
     readonly originalText: string;
     readonly meta: OutputProcessMeta;
     readonly control: OutputProcessControl;
+    readonly signal?: AbortSignal;
 }
 
 export interface OutputProcessInput {
     readonly text: string;
     readonly meta: OutputProcessMeta;
+    readonly signal?: AbortSignal;
 }
 
 export interface OutputProcessResult {
@@ -172,6 +174,7 @@ export function createOutputProcessPayload(input: OutputProcessInput): OutputPro
             ...(resolvedSwipeId !== undefined ? { swipeId: resolvedSwipeId } : {}),
         },
         control,
+        ...(input.signal ? { signal: input.signal } : {}),
     };
 }
 
@@ -209,19 +212,40 @@ export function createNoopOutputProcessResult(text: string): OutputProcessResult
     };
 }
 
+function isAbortLikeError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') {
+        return false;
+    }
+    const rec = error as { name?: unknown; code?: unknown };
+    return rec.name === 'AbortError' || rec.code === 'ABORT_ERR';
+}
+
 /**
- * Invoke `bridge.processOutputText` safely with fallback to identity accept on hook error.
+ * Invoke `bridge.processOutputText` safely with fallback to identity accept on hook error,
+ * while strictly propagating abort/cancellation signals.
  */
 export async function runOutputProcess(
     bridge: Pick<HostBridge, 'processOutputText'>,
     input: OutputProcessInput,
 ): Promise<OutputProcessResult> {
+    if (input.signal?.aborted) {
+        const reason = input.signal.reason;
+        if (reason instanceof Error && isAbortLikeError(reason)) {
+            throw reason;
+        }
+        const abortErr = new Error('Output process aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+    }
     if (!bridge.processOutputText) {
         return createNoopOutputProcessResult(input.text);
     }
     try {
         return await bridge.processOutputText(input);
     } catch (error) {
+        if (isAbortLikeError(error) || input.signal?.aborted) {
+            throw error;
+        }
         const normalizedError = error instanceof Error ? error : new Error(String(error));
         return {
             text: input.text,

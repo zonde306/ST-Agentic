@@ -508,4 +508,111 @@ describe('Entry Wiring: createLiveUiServices & emitOffMainlineGenerationError', 
             sessionId: 'asst_1',
         });
     });
+
+    it('reconciles orphaned running traces and aborts direct runId executions via stopTrace', async () => {
+        const memBridge = new MemoryHostBridge({
+            chat: [
+                { id: 0, name: 'User', isUser: true, mes: 'hello', swipeId: 0 },
+                { id: 1, name: 'Assistant', isUser: false, mes: 'world', swipeId: 0, swipes: ['world'] },
+            ],
+        });
+        let currentSettings: Settings = createDefaultSettings();
+        const store = new ChatDataStore(memBridge);
+        const vfs = new VirtualFileSystem({ bridge: memBridge, store });
+        const traceLogger = new TraceLogger();
+        const barrierCoordinator = new BarrierCoordinator({ traceLogger });
+        const trajectoryStore = new TrajectoryStore();
+
+        let onStarted!: () => void;
+        const startedPromise = new Promise<void>((resolve) => {
+            onStarted = resolve;
+        });
+        const hangingTransport = {
+            async complete() {
+                onStarted();
+                return await new Promise<never>(() => {});
+            },
+            async *stream() {
+                onStarted();
+                await new Promise<void>(() => {});
+                yield { type: 'done' as const };
+            },
+        };
+
+        const orchestrator = new PipelineOrchestrator({
+            bridge: memBridge,
+            transport: hangingTransport,
+            settings: () => currentSettings,
+            store,
+            vfs,
+            trajectoryStore,
+            traceLogger,
+            barrierCoordinator,
+        });
+
+        const services = createLiveUiServices({
+            bridge: memBridge as unknown as STHostBridge,
+            store,
+            dataCompactor: new DataCompactor(memBridge),
+            vfs,
+            sideGen: {} as never,
+            traceLogger,
+            sandbox: new IframeJsSandbox(),
+            toolRegistry: createBuiltinToolRegistry(),
+            trajectoryStore,
+            watermarkCompactor: new WatermarkCompactor({ vfs, bridge: memBridge }),
+            transport: new FetchLLMTransport(),
+            barrierCoordinator,
+            orchestrator,
+            classifier: new WIClassifier(),
+            getSettings: () => currentSettings,
+            setSettings: (next) => {
+                currentSettings = next;
+                return next;
+            },
+            syncTools: async () => {},
+            getAppStore: () => undefined,
+            getInterceptorHandle: () => undefined,
+            isSuppressingSave: () => false,
+        });
+
+        // 1. Orphaned zombie `running` trace (no active BarrierCoordinator task or AgentRunner run)
+        const zombieTrace = traceLogger.recordTrace(
+            {
+                runId: 'run_zombie_1',
+                target: { messageId: 1, swipeId: 0 },
+                phase: 'after_turn',
+                agentProfileId: 'ag_draw',
+                agentName: '🎨生图调用',
+                connectionId: 'default',
+                model: 'gemini-4-hydrogen',
+                status: 'running',
+                startedAt: Date.now() - 5000,
+                durationMs: 118,
+                usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, totalTokens: 0, cacheHitRate: 0 },
+                toolSteps: [],
+            },
+            true,
+        );
+        expect(services.stopTrace!(zombieTrace)).toBe(true);
+        expect(traceLogger.getTrace('run_zombie_1')?.status).toBe('aborted');
+
+        // 2. Active AgentRunner execution with NO BarrierCoordinator taskId -> aborted directly by runId
+        const directRunPromise = orchestrator.agentRunner.run({
+            agent: 'main',
+            target: { messageId: 1, swipeId: 0 },
+            phase: 'after_turn',
+            userInput: 'draw something',
+            stream: false,
+            requireOutputFile: false,
+        });
+        await startedPromise;
+        const liveTrace = traceLogger.listTraces().find((t) => t.status === 'running');
+        expect(liveTrace).toBeDefined();
+        expect(liveTrace?.taskId).toBeUndefined();
+
+        expect(services.stopTrace!(liveTrace!)).toBe(true);
+        await expect(directRunPromise).rejects.toThrow();
+        expect(traceLogger.getTrace(liveTrace!.runId)?.status).toBe('aborted');
+    });
 });

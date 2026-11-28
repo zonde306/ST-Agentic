@@ -401,6 +401,67 @@ function renumberDisplayedChatMessages(startIndex: number): void {
     });
 }
 
+function createHostAbortError(signal: AbortSignal | undefined, fallbackMessage: string): Error {
+    const reason = signal?.reason;
+    if (reason instanceof Error) {
+        if (reason.name === 'AbortError') {
+            return reason;
+        }
+        const err = new Error(reason.message || fallbackMessage, { cause: reason });
+        err.name = 'AbortError';
+        return err;
+    }
+    const err = new Error(typeof reason === 'string' && reason.trim() ? reason : fallbackMessage);
+    err.name = 'AbortError';
+    return err;
+}
+
+function raceHostPromiseWithAbort<T>(
+    promise: Promise<T>,
+    signal: AbortSignal | undefined,
+    fallbackMessage: string,
+): Promise<T> {
+    if (!signal) {
+        return promise;
+    }
+    if (signal.aborted) {
+        promise.catch(() => {});
+        return Promise.reject(createHostAbortError(signal, fallbackMessage));
+    }
+
+    promise.catch(() => {});
+
+    return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            reject(createHostAbortError(signal, fallbackMessage));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            (val) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                resolve(val);
+            },
+            (err) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                reject(err);
+            },
+        );
+    });
+}
+
 /**
  * Thin SillyTavern implementation of `HostBridge`.
  * Isolates all `@st/*` runtime dependencies behind the core bridge contract.
@@ -1719,7 +1780,11 @@ export class STHostBridge implements HostBridge {
         const payload = createPromptTransformPayload(normalizedInput);
         this.promptTransformDepth += 1;
         try {
-            await eventSource.emit(PROMPT_TRANSFORM_EVENTS.TRANSFORM, payload);
+            await raceHostPromiseWithAbort(
+                Promise.resolve(eventSource.emit(PROMPT_TRANSFORM_EVENTS.TRANSFORM, payload)),
+                input.signal,
+                'Prompt transform aborted',
+            );
         } finally {
             this.promptTransformDepth -= 1;
         }
@@ -1753,7 +1818,11 @@ export class STHostBridge implements HostBridge {
         const payload = createOutputProcessPayload(normalizedInput);
         this.outputProcessDepth += 1;
         try {
-            await eventSource.emit(PROMPT_TRANSFORM_EVENTS.OUTPUT_PROCESS, payload);
+            await raceHostPromiseWithAbort(
+                Promise.resolve(eventSource.emit(PROMPT_TRANSFORM_EVENTS.OUTPUT_PROCESS, payload)),
+                input.signal,
+                'Output process aborted',
+            );
         } finally {
             this.outputProcessDepth -= 1;
         }
@@ -1773,7 +1842,11 @@ export class STHostBridge implements HostBridge {
         }
         this.promptPreprocessDepth += 1;
         try {
-            await eventSource.emit(PROMPT_TRANSFORM_EVENTS.PROMPT_PREPROCESS, payload);
+            await raceHostPromiseWithAbort(
+                Promise.resolve(eventSource.emit(PROMPT_TRANSFORM_EVENTS.PROMPT_PREPROCESS, payload)),
+                payload.signal,
+                'Prompt preprocess aborted',
+            );
         } finally {
             this.promptPreprocessDepth -= 1;
         }
@@ -1792,7 +1865,11 @@ export class STHostBridge implements HostBridge {
         }
         this.outputPostprocessDepth += 1;
         try {
-            await eventSource.emit(PROMPT_TRANSFORM_EVENTS.OUTPUT_POSTPROCESS, payload);
+            await raceHostPromiseWithAbort(
+                Promise.resolve(eventSource.emit(PROMPT_TRANSFORM_EVENTS.OUTPUT_POSTPROCESS, payload)),
+                payload.signal,
+                'Output postprocess aborted',
+            );
         } finally {
             this.outputPostprocessDepth -= 1;
         }

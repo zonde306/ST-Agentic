@@ -347,6 +347,14 @@ export function createEjsPromptTransformListener(
                 payload.cache.disable('EJS template evaluated', extId);
             }
         } catch (err) {
+            if (
+                payload.signal?.aborted
+                || (err && typeof err === 'object'
+                    && ((err as { name?: unknown }).name === 'AbortError'
+                        || (err as { code?: unknown }).code === 'ABORT_ERR'))
+            ) {
+                throw err;
+            }
             payload.reportError(err, extId);
         }
     };

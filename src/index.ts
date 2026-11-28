@@ -1639,6 +1639,37 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
         },
 
         stopTrace(trace: AgentRunTrace): boolean {
+            const reconcileRunningTraceAsAborted = (runId: string, reason: string): boolean => {
+                const live = traceLogger.getTrace(runId);
+                if (!live || live.status !== 'running') {
+                    return false;
+                }
+                const now = Date.now();
+                traceLogger.recordTrace(
+                    {
+                        ...live,
+                        status: 'aborted',
+                        interruptedReason: 'user_stop',
+                        endedAt: now,
+                        durationMs: Math.max(live.durationMs, Math.max(0, now - live.startedAt)),
+                        error: reason,
+                    },
+                    true,
+                );
+                return true;
+            };
+
+            const scheduleRunningTraceReconcile = (
+                runId: string,
+                reason: string,
+                delayMs = 250,
+            ): void => {
+                const timer = setTimeout(() => {
+                    reconcileRunningTraceAsAborted(runId, reason);
+                }, delayMs);
+                (timer as { unref?: () => void }).unref?.();
+            };
+
             if (
                 trace.offMainlineKind === 'assistant'
                 || trace.agentProfileId.startsWith('assistant:')
@@ -1658,7 +1689,11 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 if (assistantRunner && isActive) {
                     store?.abortAssistantStream(sessionId, { silentToast: true });
                     assistantRunner.abort(sessionId);
+                    scheduleRunningTraceReconcile(trace.runId, 'Stopped from logs', 250);
                     return true;
+                }
+                if (trace.status === 'running') {
+                    return reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
                 }
                 return false;
             }
@@ -1671,53 +1706,86 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             ) {
                 if (trace.status === 'running' && abortSideGen) {
                     abortSideGen('Stopped from logs');
+                    scheduleRunningTraceReconcile(trace.runId, 'Stopped from logs', 250);
                     return true;
+                }
+                if (trace.status === 'running') {
+                    return reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
                 }
                 return false;
             }
 
             if (trace.phase === 'main_turn' || trace.phase === 'before_turn') {
-                return Boolean(getInterceptorHandle()?.abortActiveTakeover('Stopped from logs'));
+                const abortedTakeover = Boolean(
+                    getInterceptorHandle()?.abortActiveTakeover('Stopped from logs'),
+                );
+                const abortedRun = orchestrator.abortRun(trace.runId, 'Stopped from logs');
+                if (abortedTakeover || abortedRun) {
+                    // Allow main_turn salvageAndInterrupt() time to save /output.md checkpoint first.
+                    scheduleRunningTraceReconcile(trace.runId, 'Stopped from logs', 1200);
+                    return true;
+                }
+                if (trace.status === 'running') {
+                    return reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
+                }
+                return false;
             }
 
             if (trace.phase === 'after_turn' || trace.phase === 'maintenance') {
+                const abortedRun = orchestrator.abortRun(trace.runId, 'Stopped from logs');
+                let cancelledAny = false;
+
                 if (trace.taskId?.trim()) {
                     const cancelled = orchestrator.cancelBackgroundTask(
                         trace.taskId.trim(),
                         'Stopped from logs',
                     );
                     if (cancelled) {
-                        getAppStore()?.setBackgroundTasks(barrierCoordinator.listTasks());
-                        return true;
-                    }
-                }
-
-                const matchingTasks = barrierCoordinator.listTasks({
-                    target: trace.target,
-                    agentProfileId: trace.agentProfileId,
-                    state: ['queued', 'running'],
-                });
-                const candidates =
-                    matchingTasks.length > 0
-                        ? matchingTasks
-                        : trace.phase === 'after_turn'
-                            ? barrierCoordinator.listTasks({
-                                target: trace.target,
-                                phase: 'after_turn',
-                                agentProfileId: 'after_turn_batch',
-                                state: ['queued', 'running'],
-                            })
-                            : [];
-                let cancelledAny = false;
-                for (const task of candidates) {
-                    if (orchestrator.cancelBackgroundTask(task.taskId, 'Stopped from logs')) {
                         cancelledAny = true;
                     }
                 }
+
+                if (!cancelledAny) {
+                    const matchingTasks = barrierCoordinator.listTasks({
+                        target: trace.target,
+                        agentProfileId: trace.agentProfileId,
+                        state: ['queued', 'running'],
+                    });
+                    const candidates =
+                        matchingTasks.length > 0
+                            ? matchingTasks
+                            : trace.phase === 'after_turn'
+                                ? barrierCoordinator.listTasks({
+                                    target: trace.target,
+                                    phase: 'after_turn',
+                                    agentProfileId: 'after_turn_batch',
+                                    state: ['queued', 'running'],
+                                })
+                                : [];
+                    for (const task of candidates) {
+                        if (orchestrator.cancelBackgroundTask(task.taskId, 'Stopped from logs')) {
+                            cancelledAny = true;
+                        }
+                    }
+                }
+
                 if (cancelledAny) {
                     getAppStore()?.setBackgroundTasks(barrierCoordinator.listTasks());
                 }
-                return cancelledAny;
+
+                if (abortedRun) {
+                    scheduleRunningTraceReconcile(trace.runId, 'Stopped from logs', 250);
+                    return true;
+                }
+                if (cancelledAny) {
+                    // Barrier task was cancelled while no live AgentRunner handle was active for this runId.
+                    reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
+                    return true;
+                }
+                if (trace.status === 'running') {
+                    return reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
+                }
+                return false;
             }
 
             return false;

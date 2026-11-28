@@ -459,7 +459,11 @@ export class ToolRegistry {
         };
 
         try {
-            const rawResult = await tool.execute(validated.data, ctx);
+            const rawResult = await raceToolExecutionWithAbort(
+                Promise.resolve().then(() => tool.execute(validated.data, ctx)),
+                ctx.signal,
+                `Tool "${name}" aborted`,
+            );
             if (ctx.signal.aborted) {
                 throw createAbortError(`Tool "${name}" aborted`);
             }
@@ -521,4 +525,56 @@ export class ToolRegistry {
         const result = await this.executeToolCall(name, rawArgs, ctx, options);
         return result.output;
     }
+}
+
+function raceToolExecutionWithAbort<T>(
+    promise: Promise<T>,
+    signal: AbortSignal | undefined,
+    message: string,
+): Promise<T> {
+    if (!signal) {
+        return promise;
+    }
+    if (signal.aborted) {
+        promise.catch(() => {});
+        const reason = signal.reason;
+        return Promise.reject(
+            reason instanceof Error && isAbortError(reason) ? reason : createAbortError(message),
+        );
+    }
+
+    promise.catch(() => {});
+
+    return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            const reason = signal.reason;
+            reject(
+                reason instanceof Error && isAbortError(reason) ? reason : createAbortError(message),
+            );
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            (val) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                resolve(val);
+            },
+            (err) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                reject(err);
+            },
+        );
+    });
 }

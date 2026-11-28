@@ -583,6 +583,12 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     stopped ? '已发送停止信号' : '当前任务已结束或无法停止',
                     'warning',
                 );
+                if (stopped) {
+                    // Let synchronous-abort microtasks (AgentRunner catch -> TraceLogger) flush before listing.
+                    await Promise.resolve();
+                    await Promise.resolve();
+                    await Promise.resolve();
+                }
                 await store.refreshTraces().catch(() => {});
             } else if (trace.taskId) {
                 await store.cancelBackgroundTask(trace.taskId);

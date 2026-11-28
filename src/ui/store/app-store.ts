@@ -611,6 +611,8 @@ export class AppStore {
     private disposed = false;
     private toastCounter = 0;
     private resumedEventCount = 0;
+    private traceMutationVersion = 0;
+    private readonly traceVersionByRunId = new Map<string, number>();
 
     constructor(options: AppStoreOptions = {}) {
         const usingCustomServices = Boolean(options.services);
@@ -1390,11 +1392,29 @@ export class AppStore {
         }
     }
 
+    private markTraceMutated(runId?: string): void {
+        this.traceMutationVersion += 1;
+        if (runId) {
+            this.traceVersionByRunId.set(runId, this.traceMutationVersion);
+            if (this.traceVersionByRunId.size > 300) {
+                const oldestKey = this.traceVersionByRunId.keys().next().value;
+                if (oldestKey !== undefined) {
+                    this.traceVersionByRunId.delete(oldestKey);
+                }
+            }
+        }
+    }
+
     setTraces(traces: AgentRunTrace[]): void {
+        this.traceMutationVersion += 1;
+        if (traces.length === 0) {
+            this.traceVersionByRunId.clear();
+        }
         this.setState({ traces: [...traces] });
     }
 
     upsertTrace(trace: AgentRunTrace): void {
+        this.markTraceMutated(trace.runId);
         const idx = this.state.traces.findIndex((item) => item.runId === trace.runId);
         const nextTraces = [...this.state.traces];
         if (idx >= 0) {
@@ -1409,8 +1429,61 @@ export class AppStore {
     }
 
     async refreshTraces(filter?: { messageId?: number; swipeId?: number }): Promise<void> {
-        const traces = await this.services.listTraces(filter);
-        this.setState({ traces });
+        const versionBefore = this.traceMutationVersion;
+        const fetchedTraces = await this.services.listTraces(filter);
+        if (this.traceMutationVersion === versionBefore) {
+            this.setTraces(fetchedTraces);
+            return;
+        }
+
+        // Live trace events arrived while `listTraces()` was in flight: preserve newer
+        // live transitions (such as `running` -> `aborted`/`completed`/`error`) instead
+        // of clobbering them with a stale pre-transition snapshot.
+        const liveByRunId = new Map(this.state.traces.map((item) => [item.runId, item]));
+        const seenRunIds = new Set<string>();
+        const merged: AgentRunTrace[] = [];
+
+        for (const fetched of fetchedTraces) {
+            seenRunIds.add(fetched.runId);
+            const live = liveByRunId.get(fetched.runId);
+            const liveVer = this.traceVersionByRunId.get(fetched.runId) ?? 0;
+            if (
+                live
+                && liveVer > versionBefore
+                && !(live.status === 'running' && fetched.status !== 'running')
+            ) {
+                merged.push(live);
+            } else {
+                merged.push(fetched);
+            }
+        }
+
+        const newlyRecorded: AgentRunTrace[] = [];
+        for (const live of this.state.traces) {
+            if (seenRunIds.has(live.runId)) {
+                continue;
+            }
+            const liveVer = this.traceVersionByRunId.get(live.runId) ?? 0;
+            if (liveVer <= versionBefore) {
+                continue;
+            }
+            if (
+                filter?.messageId !== undefined
+                && live.target.messageId !== filter.messageId
+            ) {
+                continue;
+            }
+            if (
+                filter?.swipeId !== undefined
+                && live.target.swipeId !== filter.swipeId
+            ) {
+                continue;
+            }
+            newlyRecorded.push(live);
+        }
+
+        this.traceMutationVersion += 1;
+        this.setState({ traces: [...newlyRecorded, ...merged].slice(0, 100) });
     }
 
     setBackgroundTasks(tasks: BackgroundTaskStatus[]): void {
@@ -1627,6 +1700,7 @@ export class AppStore {
                 ),
                 toolSteps: nextSteps,
             };
+            this.markTraceMutated(existing.runId);
             this.setState({ traces: nextTraces });
             return;
         }
@@ -1644,6 +1718,7 @@ export class AppStore {
                         ...existing,
                         outputPreview: event.outputPreview,
                     };
+                    this.markTraceMutated(existing.runId);
                     this.setState({ traces: nextTraces });
                 }
             }
@@ -1666,6 +1741,7 @@ export class AppStore {
                     outputPreview: event.outputPreview ?? existing.outputPreview,
                     endedAt: event.timestamp || Date.now(),
                 };
+                this.markTraceMutated(existing.runId);
                 this.setState({ traces: nextTraces });
             }
             return;

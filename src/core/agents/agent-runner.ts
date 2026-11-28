@@ -1766,6 +1766,7 @@ export class AgentRunner {
         ctx: AgentPostprocessResponseContext,
     ) => Promise<void> | void;
     private runSequence = 0;
+    private readonly activeRunControllers = new Map<string, AbortController>();
 
     constructor(deps: AgentRunnerDependencies) {
         this.bridge = deps.bridge;
@@ -1850,6 +1851,28 @@ export class AgentRunner {
             });
     }
 
+    /** Abort a specific in-flight `AgentRunner` run by its `runId`. */
+    abortRun(runId: string, reason = 'Agent run aborted'): boolean {
+        const trimmed = runId.trim();
+        if (!trimmed) {
+            return false;
+        }
+        const controller = this.activeRunControllers.get(trimmed);
+        if (!controller) {
+            return false;
+        }
+        if (!controller.signal.aborted) {
+            controller.abort(createAbortError(reason));
+        }
+        return true;
+    }
+
+    /** Check whether a specific `runId` is currently active inside this `AgentRunner`. */
+    isRunActive(runId: string): boolean {
+        const trimmed = runId.trim();
+        return trimmed.length > 0 && this.activeRunControllers.has(trimmed);
+    }
+
     /** Execute a full single-agent or multi-round tool-calling turn. */
     async run(input: AgentRunInput): Promise<AgentRunResult> {
         const runSandboxIds: string[] = [];
@@ -1871,7 +1894,62 @@ export class AgentRunner {
         effectiveSandbox?: ScriptSandbox,
     ): Promise<AgentRunResult> {
         const target = assertValidTarget(input.target);
-        const signal = input.signal ?? new AbortController().signal;
+        const externalSignal = input.signal;
+        throwIfAborted(externalSignal);
+
+        const runController = new AbortController();
+        const signal = runController.signal;
+        const onExternalAbort = (): void => {
+            if (!runController.signal.aborted) {
+                const reason = externalSignal?.reason;
+                runController.abort(
+                    reason instanceof Error && isAbortError(reason)
+                        ? reason
+                        : createAbortError('Agent run aborted'),
+                );
+            }
+        };
+        if (externalSignal) {
+            if (externalSignal.aborted) {
+                onExternalAbort();
+            } else {
+                externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+            }
+        }
+
+        let registeredRunId: string | undefined;
+        try {
+            return await this.runInternalWithSignal(
+                input,
+                target,
+                signal,
+                runController,
+                (id) => {
+                    registeredRunId = id;
+                    this.activeRunControllers.set(id, runController);
+                },
+                runSandboxIds,
+                effectiveSandbox,
+            );
+        } finally {
+            externalSignal?.removeEventListener('abort', onExternalAbort);
+            if (registeredRunId !== undefined) {
+                if (this.activeRunControllers.get(registeredRunId) === runController) {
+                    this.activeRunControllers.delete(registeredRunId);
+                }
+            }
+        }
+    }
+
+    private async runInternalWithSignal(
+        input: AgentRunInput,
+        target: MessageTarget,
+        signal: AbortSignal,
+        _runController: AbortController,
+        registerRunId: (runId: string) => void,
+        runSandboxIds: string[],
+        effectiveSandbox?: ScriptSandbox,
+    ): Promise<AgentRunResult> {
         throwIfAborted(signal);
 
         const settings = this.settingsProvider();
@@ -1939,10 +2017,17 @@ export class AgentRunner {
 
         this.runSequence += 1;
         const runId = `run_${target.messageId}_${target.swipeId}_${this.runSequence}`;
+        registerRunId(runId);
         const startedAt = Date.now();
 
         const regex = this.resolveRegexSource(input.regex, preset);
-        const loreEntries = input.loreEntries ?? (await this.loadRawLoreEntries());
+        const loreEntries =
+            input.loreEntries
+            ?? (await racePromiseWithAbort(
+                this.loadRawLoreEntries(),
+                signal,
+                'Lorebook loading aborted',
+            ));
         throwIfAborted(signal);
 
         const characterFields = input.characterFields ?? this.bridge.getCharacterFields();
@@ -1969,30 +2054,34 @@ export class AgentRunner {
             : [];
 
         // Compile tool registry for this run (built-ins + preset customTools + @@tool + @@agent + extraTools)
-        const { registry, autoAttachedToolNames } = await this.buildRunRegistry({
-            agent,
-            preset,
-            loreEntries,
-            extraTools: input.extraTools,
-            subAgents: input.subAgents,
-            allowSubAgentDelegation:
-                input.allowSubAgentDelegation
-                ?? (input.phase === 'main_turn'
-                    || agent.enabledTools.some(
-                        (t) => t === 'call_agent' || t === 'delegate_agent_*' || t.startsWith('delegate_agent_'),
-                    )),
-            includeSubAgentTools: input.includeSubAgentTools ?? true,
-            delegationDepth,
-            parentPhase: input.phase,
-            lorebookNames: normalizedLorebookNames,
-            target,
-            connection,
-            presetFiles: preset.files,
-            sandbox: effectiveSandbox,
-            sandboxScope: runSandboxScope,
-            createdSandboxIds: runSandboxIds,
+        const { registry, autoAttachedToolNames } = await racePromiseWithAbort(
+            this.buildRunRegistry({
+                agent,
+                preset,
+                loreEntries,
+                extraTools: input.extraTools,
+                subAgents: input.subAgents,
+                allowSubAgentDelegation:
+                    input.allowSubAgentDelegation
+                    ?? (input.phase === 'main_turn'
+                        || agent.enabledTools.some(
+                            (t) => t === 'call_agent' || t === 'delegate_agent_*' || t.startsWith('delegate_agent_'),
+                        )),
+                includeSubAgentTools: input.includeSubAgentTools ?? true,
+                delegationDepth,
+                parentPhase: input.phase,
+                lorebookNames: normalizedLorebookNames,
+                target,
+                connection,
+                presetFiles: preset.files,
+                sandbox: effectiveSandbox,
+                sandboxScope: runSandboxScope,
+                createdSandboxIds: runSandboxIds,
+                signal,
+            }),
             signal,
-        });
+            'Tool registry build aborted',
+        );
 
         const strictToolLoop = resolveStrictToolLoop(effectiveAgent, connection);
         const finishTurnMode: FinishTurnMode = resolveFinishTurnMode(
@@ -2138,7 +2227,11 @@ export class AgentRunner {
         const hasRollbackableRoundNow = (): boolean =>
             Boolean(previousRoundSnapshot && toolSteps.length > 0);
 
+        let terminalTraceRecorded = false;
         const publishRunningTrace = (now = Date.now()): void => {
+            if (terminalTraceRecorded || signal.aborted) {
+                return;
+            }
             const liveSteps = activeToolStep ? [...toolSteps, activeToolStep] : toolSteps;
             const previewSource = lastOutputPreview || lastContent || lastReasoning;
             this.traceLogger.recordTrace(
@@ -2295,6 +2388,7 @@ export class AgentRunner {
                 this.trajectoryStore.saveInterruptedCheckpoint(savedCheckpoint);
             }
 
+            terminalTraceRecorded = true;
             const failTrace = this.traceLogger.recordTrace(
                 {
                     runId,
@@ -2395,6 +2489,7 @@ export class AgentRunner {
                             : 'Generation interrupted due to error');
 
             const endedAt = Date.now();
+            terminalTraceRecorded = true;
             const interruptedTrace = this.traceLogger.recordTrace(
                 {
                     runId,
@@ -2553,22 +2648,27 @@ export class AgentRunner {
                             }
                         }
                         if (prefixBlocksToRender.length > 0) {
-                            preRenderedBlocks = await prerenderPromptBlocks(prefixBlocksToRender, {
-                                hostBridge: this.bridge,
-                                macroOverrides: resumePreRenderMacroOverrides,
-                                vars: resumeVars,
-                                injectionSession: input.injectionSession,
-                                ejsSession: resumeEjsSession,
-                                transformSessionId: runId,
-                                transformAgentId: effectiveAgent.id,
-                                transformPhase: input.phase,
-                                transformTarget: target,
-                                transformSessionBag,
-                                transformLayer: 'layer0_prefix',
-                                onVariablesMutated: (updates) => {
-                                    Object.assign(resumeVars, updates);
-                                },
-                            });
+                            preRenderedBlocks = await racePromiseWithAbort(
+                                prerenderPromptBlocks(prefixBlocksToRender, {
+                                    hostBridge: this.bridge,
+                                    macroOverrides: resumePreRenderMacroOverrides,
+                                    vars: resumeVars,
+                                    injectionSession: input.injectionSession,
+                                    ejsSession: resumeEjsSession,
+                                    transformSessionId: runId,
+                                    transformAgentId: effectiveAgent.id,
+                                    transformPhase: input.phase,
+                                    transformTarget: target,
+                                    transformSessionBag,
+                                    transformLayer: 'layer0_prefix',
+                                    signal,
+                                    onVariablesMutated: (updates) => {
+                                        Object.assign(resumeVars, updates);
+                                    },
+                                }),
+                                signal,
+                                'Prefix prompt rendering aborted',
+                            );
                             throwIfAborted(signal);
                         }
                     }
@@ -2583,22 +2683,27 @@ export class AgentRunner {
                             && matchesPromptTriggers(block.triggers, promptTriggerContext),
                     );
                     if (floatingTailBlocksToRender.length > 0) {
-                        const renderedFloating = await prerenderPromptBlocks(floatingTailBlocksToRender, {
-                            hostBridge: this.bridge,
-                            macroOverrides: resumePreRenderMacroOverrides,
-                            vars: resumeVars,
-                            injectionSession: input.injectionSession,
-                            ejsSession: resumeEjsSession,
-                            transformSessionId: runId,
-                            transformAgentId: effectiveAgent.id,
-                            transformPhase: input.phase,
-                            transformTarget: target,
-                            transformSessionBag,
-                            transformLayer: 'layer2_floating',
-                            onVariablesMutated: (updates) => {
-                                Object.assign(resumeVars, updates);
-                            },
-                        });
+                        const renderedFloating = await racePromiseWithAbort(
+                            prerenderPromptBlocks(floatingTailBlocksToRender, {
+                                hostBridge: this.bridge,
+                                macroOverrides: resumePreRenderMacroOverrides,
+                                vars: resumeVars,
+                                injectionSession: input.injectionSession,
+                                ejsSession: resumeEjsSession,
+                                transformSessionId: runId,
+                                transformAgentId: effectiveAgent.id,
+                                transformPhase: input.phase,
+                                transformTarget: target,
+                                transformSessionBag,
+                                transformLayer: 'layer2_floating',
+                                signal,
+                                onVariablesMutated: (updates) => {
+                                    Object.assign(resumeVars, updates);
+                                },
+                            }),
+                            signal,
+                            'Floating prompt rendering aborted',
+                        );
                         throwIfAborted(signal);
                         if (!preRenderedBlocks) {
                             preRenderedBlocks = renderedFloating;
@@ -2693,21 +2798,25 @@ export class AgentRunner {
                 && agent.sessionMode === 'persistent'
                 && this.bridge.transformPromptText
             ) {
-                baseAssembleInput.overrideLayer1Messages = await resolveTrajectoryLayer1Messages({
-                    bridge: this.bridge,
-                    trajectoryStore: this.trajectoryStore,
-                    threadId: agent.id,
-                    sessionId: runId,
-                    agentId: agent.id,
-                    phase: input.phase,
-                    target,
-                    defaultIsChatMessage:
-                        promptTriggerContext === undefined
-                        || promptTriggerContext.kind === 'main',
-                    vars: workingVars,
-                    sessionBag: transformSessionBag,
+                baseAssembleInput.overrideLayer1Messages = await racePromiseWithAbort(
+                    resolveTrajectoryLayer1Messages({
+                        bridge: this.bridge,
+                        trajectoryStore: this.trajectoryStore,
+                        threadId: agent.id,
+                        sessionId: runId,
+                        agentId: agent.id,
+                        phase: input.phase,
+                        target,
+                        defaultIsChatMessage:
+                            promptTriggerContext === undefined
+                            || promptTriggerContext.kind === 'main',
+                        vars: workingVars,
+                        sessionBag: transformSessionBag,
+                        signal,
+                    }),
                     signal,
-                });
+                    'Layer 1 prompt transform aborted',
+                );
             }
 
             let currentAssembled = input.resumeMessages !== undefined
@@ -2716,28 +2825,32 @@ export class AgentRunner {
                     forceRecompilePrefix: input.forceRecompilePrefix,
                     inFlightMessages: turnMessages,
                 })
-                : await this.contextAssembler.assembleWithHost({
-                    ...baseAssembleInput,
-                    forceRecompilePrefix: input.forceRecompilePrefix,
-                    userInput: effectiveUserInput,
-                    userName: input.userName,
-                    turnBrief: input.turnBrief,
-                    dynamicReminders: input.dynamicReminders,
-                    includeCategory4DynamicEntries:
-                        input.includeCategory4DynamicEntries ?? (input.phase === 'main_turn'),
-                    loreHint: input.loreHint,
-                    runTailRadar: input.runTailRadar ?? (input.phase === 'main_turn'),
-                    target,
-                    tailRadar: this.tailRadar,
-                    ...(input.injectionSession ? { injectionSession: input.injectionSession } : {}),
-                    ...(workspaceNotices.noticeXml ? { workspaceNotice: workspaceNotices.noticeXml } : {}),
-                    ...(isMainTurnRoot ? { vfs: this.vfs } : {}),
-                    transformSessionId: runId,
-                    transformPhase: input.phase,
-                    transformSessionBag,
-                    canEditPath,
-                    canWritePath,
-                });
+                : await racePromiseWithAbort(
+                    this.contextAssembler.assembleWithHost({
+                        ...baseAssembleInput,
+                        forceRecompilePrefix: input.forceRecompilePrefix,
+                        userInput: effectiveUserInput,
+                        userName: input.userName,
+                        turnBrief: input.turnBrief,
+                        dynamicReminders: input.dynamicReminders,
+                        includeCategory4DynamicEntries:
+                            input.includeCategory4DynamicEntries ?? (input.phase === 'main_turn'),
+                        loreHint: input.loreHint,
+                        runTailRadar: input.runTailRadar ?? (input.phase === 'main_turn'),
+                        target,
+                        tailRadar: this.tailRadar,
+                        ...(input.injectionSession ? { injectionSession: input.injectionSession } : {}),
+                        ...(workspaceNotices.noticeXml ? { workspaceNotice: workspaceNotices.noticeXml } : {}),
+                        ...(isMainTurnRoot ? { vfs: this.vfs } : {}),
+                        transformSessionId: runId,
+                        transformPhase: input.phase,
+                        transformSessionBag,
+                        canEditPath,
+                        canWritePath,
+                    }),
+                    signal,
+                    'Context assembly aborted',
+                );
 
             if (currentAssembled.preRenderedBlocks) {
                 baseAssembleInput.preRenderedBlocks = new Map(currentAssembled.preRenderedBlocks);
@@ -2797,18 +2910,22 @@ export class AgentRunner {
                             : {}),
                         ...workingVars,
                     };
-                    await refreshNonCacheableInFlightMessages({
-                        bridge: this.bridge,
-                        messages: turnMessages,
-                        states: turnTransformStates,
-                        sessionId: runId,
-                        agentId: agent.id,
-                        phase: input.phase,
-                        target,
-                        vars: roundVars,
-                        sessionBag: transformSessionBag,
+                    await racePromiseWithAbort(
+                        refreshNonCacheableInFlightMessages({
+                            bridge: this.bridge,
+                            messages: turnMessages,
+                            states: turnTransformStates,
+                            sessionId: runId,
+                            agentId: agent.id,
+                            phase: input.phase,
+                            target,
+                            vars: roundVars,
+                            sessionBag: transformSessionBag,
+                            signal,
+                        }),
                         signal,
-                    });
+                        'In-flight message refresh aborted',
+                    );
                 }
                 if (nonCacheableFloatingBlockIds.size > 0) {
                     const floatTailBlocks = shouldFloatTailPromptBlocks(promptTriggerContext);
@@ -2833,19 +2950,23 @@ export class AgentRunner {
                             roundVars,
                             baseAssembleInput.macroOverrides,
                         );
-                        const refreshed = await prerenderPromptBlocks(blocksToRefresh, {
-                            hostBridge: this.bridge,
-                            macroOverrides: roundMacroOverrides,
-                            vars: roundVars,
-                            injectionSession: input.injectionSession,
-                            transformSessionId: runId,
-                            transformAgentId: effectiveAgent.id,
-                            transformPhase: input.phase,
-                            transformTarget: target,
-                            transformSessionBag,
-                            transformLayer: 'layer2_floating',
+                        const refreshed = await racePromiseWithAbort(
+                            prerenderPromptBlocks(blocksToRefresh, {
+                                hostBridge: this.bridge,
+                                macroOverrides: roundMacroOverrides,
+                                vars: roundVars,
+                                injectionSession: input.injectionSession,
+                                transformSessionId: runId,
+                                transformAgentId: effectiveAgent.id,
+                                transformPhase: input.phase,
+                                transformTarget: target,
+                                transformSessionBag,
+                                transformLayer: 'layer2_floating',
+                                signal,
+                            }),
                             signal,
-                        });
+                            'Floating block refresh aborted',
+                        );
                         const nextPreRendered = new Map(baseAssembleInput.preRenderedBlocks ?? []);
                         const blockById = new Map(blocksToRefresh.map((b) => [b.id, b]));
                         for (const [blockId, msgs] of refreshed.entries()) {
@@ -3180,6 +3301,7 @@ export class AgentRunner {
                         ? params.assistantSummary
                         : undefined;
                 const endedAt = Date.now();
+                terminalTraceRecorded = true;
                 const finalTrace = this.traceLogger.recordTrace(
                     {
                         runId,
@@ -3245,6 +3367,7 @@ export class AgentRunner {
                     savedCheckpoint = buildInterruptedCheckpoint('error', errorMessage, endedAt);
                     this.trajectoryStore.saveInterruptedCheckpoint(savedCheckpoint);
                 }
+                terminalTraceRecorded = true;
                 const errorTrace = this.traceLogger.recordTrace(
                     {
                         runId,
@@ -3427,26 +3550,30 @@ export class AgentRunner {
                         }
 
                         if (shouldRunCallbackPreprocess && effectiveOnPreprocess) {
-                            await effectiveOnPreprocess({
-                                target: { ...target },
-                                phase: input.phase,
-                                runId,
-                                agentId: agent.id,
-                                agentName: agent.name,
-                                ...(input.triggerId ? { triggerId: input.triggerId } : {}),
-                                round: roundIndexForTurn + 1,
-                                attempt: roundRetriesUsed,
-                                maxRetries: maxRoundRetries,
-                                promptTriggerContext,
-                                messages: preprocessController,
-                                body: workingBody,
-                                layers: preprocessTracker.getLayers(),
-                                request: llmRequest,
-                                connection: attemptConnection,
-                                vars: workingVars,
+                            await racePromiseWithAbort(
+                                Promise.resolve(effectiveOnPreprocess({
+                                    target: { ...target },
+                                    phase: input.phase,
+                                    runId,
+                                    agentId: agent.id,
+                                    agentName: agent.name,
+                                    ...(input.triggerId ? { triggerId: input.triggerId } : {}),
+                                    round: roundIndexForTurn + 1,
+                                    attempt: roundRetriesUsed,
+                                    maxRetries: maxRoundRetries,
+                                    promptTriggerContext,
+                                    messages: preprocessController,
+                                    body: workingBody,
+                                    layers: preprocessTracker.getLayers(),
+                                    request: llmRequest,
+                                    connection: attemptConnection,
+                                    vars: workingVars,
+                                    signal,
+                                    toolContext: preprocessToolCtx,
+                                })),
                                 signal,
-                                toolContext: preprocessToolCtx,
-                            });
+                                'Prompt preprocess callback aborted',
+                            );
                             throwIfAborted(signal);
                         }
 
@@ -3485,7 +3612,11 @@ export class AgentRunner {
                                 },
                                 signal,
                             });
-                            await runPromptPreprocessHook(this.bridge, hostPreprocessPayload);
+                            await racePromiseWithAbort(
+                                runPromptPreprocessHook(this.bridge, hostPreprocessPayload),
+                                signal,
+                                'Prompt preprocess hook aborted',
+                            );
                             throwIfAborted(signal);
                         }
 
@@ -3733,26 +3864,30 @@ export class AgentRunner {
                             if (shouldRunCallbackPostprocess && effectiveOnPostprocess) {
                                 const prevText = postOutput.text;
                                 const prevContent = postOutput.content;
-                                await effectiveOnPostprocess({
-                                    target: { ...target },
-                                    phase: input.phase,
-                                    runId,
-                                    agentId: agent.id,
-                                    agentName: agent.name,
-                                    ...(input.triggerId ? { triggerId: input.triggerId } : {}),
-                                    round: roundIndexForTurn + 1,
-                                    attempt: roundRetriesUsed,
-                                    maxRetries: maxRoundRetries,
-                                    fixAttempt: postprocessFixAttempts,
-                                    maxFixAttempts: maxPostprocessFixAttempts,
-                                    promptTriggerContext,
-                                    output: postOutput,
-                                    control: postControl,
-                                    connection: attemptConnection,
-                                    vars: workingVars,
+                                await racePromiseWithAbort(
+                                    Promise.resolve(effectiveOnPostprocess({
+                                        target: { ...target },
+                                        phase: input.phase,
+                                        runId,
+                                        agentId: agent.id,
+                                        agentName: agent.name,
+                                        ...(input.triggerId ? { triggerId: input.triggerId } : {}),
+                                        round: roundIndexForTurn + 1,
+                                        attempt: roundRetriesUsed,
+                                        maxRetries: maxRoundRetries,
+                                        fixAttempt: postprocessFixAttempts,
+                                        maxFixAttempts: maxPostprocessFixAttempts,
+                                        promptTriggerContext,
+                                        output: postOutput,
+                                        control: postControl,
+                                        connection: attemptConnection,
+                                        vars: workingVars,
+                                        signal,
+                                        toolContext: postToolCtx,
+                                    })),
                                     signal,
-                                    toolContext: postToolCtx,
-                                });
+                                    'Output postprocess callback aborted',
+                                );
                                 throwIfAborted(signal);
                                 reconcileInPlaceOutput(prevText, prevContent);
                             }
@@ -3801,7 +3936,11 @@ export class AgentRunner {
                                     },
                                     signal,
                                 });
-                                await runOutputPostprocessHook(this.bridge, hostPostPayload);
+                                await racePromiseWithAbort(
+                                    runOutputPostprocessHook(this.bridge, hostPostPayload),
+                                    signal,
+                                    'Output postprocess hook aborted',
+                                );
                                 throwIfAborted(signal);
                                 reconcileInPlaceOutput(prevText, prevContent);
                             }
@@ -3995,15 +4134,20 @@ export class AgentRunner {
                                     const candidateText = isMainOutputMode
                                         ? currentOut
                                         : `${prefillPrefix}${turnOutput.content ?? ''}`;
-                                    const res = await runOutputProcess(this.bridge, {
-                                        text: candidateText,
-                                        meta: {
-                                            ...buildBaseMeta('turn_finish', 'plain_finish'),
-                                            ...(isMainOutputMode
-                                                ? { filePath: OUTPUT_FILE_PATH }
-                                                : {}),
-                                        },
-                                    });
+                                    const res = await racePromiseWithAbort(
+                                        runOutputProcess(this.bridge, {
+                                            text: candidateText,
+                                            meta: {
+                                                ...buildBaseMeta('turn_finish', 'plain_finish'),
+                                                ...(isMainOutputMode
+                                                    ? { filePath: OUTPUT_FILE_PATH }
+                                                    : {}),
+                                            },
+                                            signal,
+                                        }),
+                                        signal,
+                                        'Output validation aborted',
+                                    );
                                     if (
                                         res.action === 'retry'
                                         && !isMainOutputMode
@@ -4059,17 +4203,22 @@ export class AgentRunner {
                                     }
 
                                     if (ready) {
-                                        const res = await runOutputProcess(this.bridge, {
-                                            text: candidateText,
-                                            meta: {
-                                                ...buildBaseMeta('turn_finish', 'finish_turn'),
-                                                toolCallId: primaryFinish.id,
-                                                toolName: primaryFinish.name,
-                                                ...(isMainOutputMode
-                                                    ? { filePath: OUTPUT_FILE_PATH }
-                                                    : {}),
-                                            },
-                                        });
+                                        const res = await racePromiseWithAbort(
+                                            runOutputProcess(this.bridge, {
+                                                text: candidateText,
+                                                meta: {
+                                                    ...buildBaseMeta('turn_finish', 'finish_turn'),
+                                                    toolCallId: primaryFinish.id,
+                                                    toolName: primaryFinish.name,
+                                                    ...(isMainOutputMode
+                                                        ? { filePath: OUTPUT_FILE_PATH }
+                                                        : {}),
+                                                },
+                                                signal,
+                                            }),
+                                            signal,
+                                            'Output validation aborted',
+                                        );
                                         if (
                                             res.action === 'retry'
                                             && !isMainOutputMode
@@ -4105,16 +4254,21 @@ export class AgentRunner {
                                     if (!sim) {
                                         continue;
                                     }
-                                    const res = await runOutputProcess(this.bridge, {
-                                        text: sim.candidateText,
-                                        meta: {
-                                            ...buildBaseMeta('output_mutation', sim.operation),
-                                            filePath: OUTPUT_FILE_PATH,
-                                            toolCallId: tc.id,
-                                            toolName: tc.name,
-                                            previousText: simulatedOutput,
-                                        },
-                                    });
+                                    const res = await racePromiseWithAbort(
+                                        runOutputProcess(this.bridge, {
+                                            text: sim.candidateText,
+                                            meta: {
+                                                ...buildBaseMeta('output_mutation', sim.operation),
+                                                filePath: OUTPUT_FILE_PATH,
+                                                toolCallId: tc.id,
+                                                toolName: tc.name,
+                                                previousText: simulatedOutput,
+                                            },
+                                            signal,
+                                        }),
+                                        signal,
+                                        'Output mutation validation aborted',
+                                    );
                                     if (
                                         res.action === 'retry'
                                         && roundRetriesUsed < maxRoundRetries
@@ -4286,24 +4440,28 @@ export class AgentRunner {
 
                             let decision: AgentGenerationErrorDecision | void;
                             try {
-                                decision = await input.onGenerationError({
-                                    target: { ...target },
-                                    phase: input.phase,
-                                    runId,
-                                    agentId: agent.id,
-                                    agentName: agent.name,
-                                    ...(input.triggerId ? { triggerId: input.triggerId } : {}),
-                                    round: roundIndexForTurn + 1,
-                                    attempt: errorRecoveryAttemptsUsed,
-                                    maxAttempts: maxErrorRecoveryAttempts,
-                                    error: errorInfo,
-                                    rawError: error,
-                                    ephemeralMessages: trackedEphemeral,
-                                    layers: { ...lastSentLayers },
-                                    connection: Object.freeze(canonicalClone(attemptConnection)),
+                                decision = await racePromiseWithAbort(
+                                    Promise.resolve(input.onGenerationError({
+                                        target: { ...target },
+                                        phase: input.phase,
+                                        runId,
+                                        agentId: agent.id,
+                                        agentName: agent.name,
+                                        ...(input.triggerId ? { triggerId: input.triggerId } : {}),
+                                        round: roundIndexForTurn + 1,
+                                        attempt: errorRecoveryAttemptsUsed,
+                                        maxAttempts: maxErrorRecoveryAttempts,
+                                        error: errorInfo,
+                                        rawError: error,
+                                        ephemeralMessages: trackedEphemeral,
+                                        layers: { ...lastSentLayers },
+                                        connection: Object.freeze(canonicalClone(attemptConnection)),
+                                        signal,
+                                        toolContext: recoveryToolCtx,
+                                    })),
                                     signal,
-                                    toolContext: recoveryToolCtx,
-                                });
+                                    'Error recovery hook aborted',
+                                );
                             } catch (hookError) {
                                 if (isAbortError(hookError) || signal.aborted) {
                                     throw hookError;
@@ -5221,23 +5379,27 @@ export class AgentRunner {
                     const canEditVariables =
                         allCanonicalToolNames.includes('patch_variables')
                         || canWritePath('/state/variables.json');
-                    const preSendTool = await transformToolResultBeforeSend({
-                        bridge: this.bridge,
-                        toolName: toolCall.name,
-                        toolCallId: toolCall.id,
-                        toolArgs: parsedArgs,
-                        outputText: rawToolResultContent,
-                        ok: execResult.ok,
-                        sessionId: runId,
-                        agentId: agent.id,
-                        phase: input.phase,
-                        target,
-                        canEditVariables,
-                        alreadyTransformedByVfs: true,
-                        vars: workingVars,
-                        sessionBag: transformSessionBag,
+                    const preSendTool = await racePromiseWithAbort(
+                        transformToolResultBeforeSend({
+                            bridge: this.bridge,
+                            toolName: toolCall.name,
+                            toolCallId: toolCall.id,
+                            toolArgs: parsedArgs,
+                            outputText: rawToolResultContent,
+                            ok: execResult.ok,
+                            sessionId: runId,
+                            agentId: agent.id,
+                            phase: input.phase,
+                            target,
+                            canEditVariables,
+                            alreadyTransformedByVfs: true,
+                            vars: workingVars,
+                            sessionBag: transformSessionBag,
+                            signal,
+                        }),
                         signal,
-                    });
+                        'Tool result prompt transform aborted',
+                    );
 
                     const toolResultMsg: CanonicalMessage = {
                         role: 'tool',
@@ -5638,6 +5800,9 @@ export class AgentRunner {
                     registry.register(tool, { replace: true });
                 }
             } catch (error) {
+                if (isAbortError(error) || params.signal.aborted) {
+                    throw error;
+                }
                 console.warn(
                     `[ST-Agentic] Failed to compile custom tool "${custom.name || custom.id}":`,
                     error,
@@ -5678,6 +5843,9 @@ export class AgentRunner {
                         }
                     }
                 } catch (error) {
+                    if (isAbortError(error) || params.signal.aborted) {
+                        throw error;
+                    }
                     console.warn(
                         `[ST-Agentic] Failed to compile @@tool "${entry.world}/${entry.uid}":`,
                         error,
@@ -5950,6 +6118,7 @@ function racePromiseWithAbort<T>(
     message: string,
 ): Promise<T> {
     if (signal.aborted) {
+        promise.catch(() => {});
         return Promise.reject(
             signal.reason instanceof Error && isAbortError(signal.reason)
                 ? signal.reason
@@ -5957,8 +6126,15 @@ function racePromiseWithAbort<T>(
         );
     }
 
+    promise.catch(() => {});
+
     return new Promise<T>((resolve, reject) => {
+        let settled = false;
         const onAbort = () => {
+            if (settled) {
+                return;
+            }
+            settled = true;
             reject(
                 signal.reason instanceof Error && isAbortError(signal.reason)
                     ? signal.reason
@@ -5968,10 +6144,18 @@ function racePromiseWithAbort<T>(
         signal.addEventListener('abort', onAbort, { once: true });
         promise.then(
             (val) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
                 signal.removeEventListener('abort', onAbort);
                 resolve(val);
             },
             (err) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
                 signal.removeEventListener('abort', onAbort);
                 reject(err);
             },

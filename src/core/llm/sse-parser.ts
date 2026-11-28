@@ -1512,10 +1512,15 @@ export async function* parseSSEStream(
         }
     } finally {
         if (!streamCompleted) {
-            try {
-                await reader.cancel();
-            } catch {
-                // Stream may already be closed or errored.
+            if (signal?.aborted) {
+                // Do not block stream teardown (and ConcurrencyLimiter release) on a stalled cancel().
+                void reader.cancel().catch(() => {});
+            } else {
+                try {
+                    await reader.cancel();
+                } catch {
+                    // Stream may already be closed or errored.
+                }
             }
         }
         try {

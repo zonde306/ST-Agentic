@@ -1222,6 +1222,16 @@ export class PipelineOrchestrator {
         return cancelled;
     }
 
+    /** Abort an active `AgentRunner` execution directly by its `runId`. */
+    abortRun(runId: string, reason?: string): boolean {
+        return this.agentRunner.abortRun(runId, reason);
+    }
+
+    /** Check whether a specific `runId` is currently executing inside `AgentRunner`. */
+    isRunActive(runId: string): boolean {
+        return this.agentRunner.isRunActive(runId);
+    }
+
     /**
      * Resume an interrupted `after_turn` trigger task from its composite `(target, phase, triggerId)`
      * checkpoint (optionally rolling back the last tool round if `rollbackLastToolRound` is true).
@@ -1606,12 +1616,16 @@ export class PipelineOrchestrator {
                                 output: assistantText,
                                 target,
                             };
-                            const evaluated = await this.bridge.evaluateOptionalEjs(
-                                code,
-                                ejsVars,
-                                options.injectionSession
-                                    ? { injectionSession: options.injectionSession }
-                                    : undefined,
+                            const evaluated = await racePromiseWithAbortSignal(
+                                this.bridge.evaluateOptionalEjs(
+                                    code,
+                                    ejsVars,
+                                    options.injectionSession
+                                        ? { injectionSession: options.injectionSession }
+                                        : undefined,
+                                ),
+                                signal,
+                                'Event EJS evaluation aborted',
                             );
                             throwIfAborted(signal);
                             rawResult = evaluated;
@@ -2612,6 +2626,7 @@ export class PipelineOrchestrator {
                 const evalResult = await this.sandbox.evaluateScript(code, toolCtx, {
                     id: `predicate_${rule.id}_${context.target.messageId}_${context.target.swipeId}`,
                     allowNetwork: false,
+                    signal: context.signal,
                 });
                 matched = Boolean(evalResult);
                 break;
@@ -2940,7 +2955,11 @@ export class PipelineOrchestrator {
                     label: `after_turn batch (order=${batchOrder})`,
                 },
                 async (taskCtx) => {
-                    await waitBeforeBatch;
+                    await racePromiseWithAbortSignal(
+                        waitBeforeBatch,
+                        taskCtx.signal,
+                        `after_turn batch (order=${batchOrder}) aborted while waiting`,
+                    );
                     throwIfAborted(taskCtx.signal);
 
                     const { matchedRules, matchOverridesByRuleId } =
@@ -3406,10 +3425,14 @@ export class PipelineOrchestrator {
                         output: ctx.assistantText,
                         target: ctx.target,
                     };
-                    const evaluated = await this.bridge.evaluateOptionalEjs(
-                        code,
-                        ejsVars,
-                        ctx.injectionSession ? { injectionSession: ctx.injectionSession } : undefined,
+                    const evaluated = await racePromiseWithAbortSignal(
+                        this.bridge.evaluateOptionalEjs(
+                            code,
+                            ejsVars,
+                            ctx.injectionSession ? { injectionSession: ctx.injectionSession } : undefined,
+                        ),
+                        ctx.signal,
+                        'Script EJS evaluation aborted',
                     );
                     throwIfAborted(ctx.signal);
 
@@ -3438,6 +3461,7 @@ export class PipelineOrchestrator {
                 const rawResult = await this.sandbox.evaluateScript(code, toolCtx, {
                     id: runId,
                     allowNetwork: true,
+                    signal: ctx.signal,
                 });
                 throwIfAborted(ctx.signal);
                 if (typeof rawResult === 'string') {
@@ -3959,6 +3983,58 @@ function sanitizeSegmentLocal(raw: string): string {
         .toLowerCase()
         .replace(/[^\p{L}\p{N}_-]+/gu, '_')
         .replace(/^_+|_+$/g, '') || 'agent';
+}
+
+function racePromiseWithAbortSignal<T>(
+    promise: Promise<T>,
+    signal: AbortSignal | undefined,
+    message: string,
+): Promise<T> {
+    if (!signal) {
+        return promise;
+    }
+    if (signal.aborted) {
+        promise.catch(() => {});
+        const reason = signal.reason;
+        return Promise.reject(
+            reason instanceof Error && isAbortError(reason) ? reason : createAbortError(message),
+        );
+    }
+
+    promise.catch(() => {});
+
+    return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            const reason = signal.reason;
+            reject(
+                reason instanceof Error && isAbortError(reason) ? reason : createAbortError(message),
+            );
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            (val) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                resolve(val);
+            },
+            (err) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                reject(err);
+            },
+        );
+    });
 }
 
 function linkAbortSignals(
