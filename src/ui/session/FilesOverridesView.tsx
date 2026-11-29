@@ -2,7 +2,6 @@ import { diffLines } from 'diff';
 import type { TargetedEvent } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { MessageTarget } from '@/core/types';
-import { isInstructionIndexPath } from '@/core/vfs';
 import {
     Badge,
     Button,
@@ -20,8 +19,11 @@ import {
 } from '@/ui/components';
 import {
     IconCheck,
+    IconClose,
     IconCopy,
+    IconEdit,
     IconExport,
+    IconFiles,
     IconFolder,
     IconImport,
     IconPlus,
@@ -32,11 +34,29 @@ import type {
     ConsoleViewProps,
     FileOverrideCategory,
     FileOverrideItem,
-    FileStorageScope,
 } from '@/ui/store';
+import { isChatBaseWorkspacePath, isInstructionIndexPath } from '@/core/vfs';
+import {
+    FILE_DESTINATION_SCOPE_OPTIONS,
+    type FileDestinationScope,
+    type FileTransferMode,
+    type ResolveTargetResult,
+    buildRenamedPath,
+    buildUploadTargetForFile,
+    canManageFileItem,
+    collectExistingDirectories,
+    executeFileTransfer,
+    inferScopeAndRelPath,
+    replaceDirectoryKeepingBasename,
+    resolveBasename,
+    resolveParentDir,
+    resolveTargetPathAndScope,
+    suggestCopyRelPath,
+} from './file-operations';
 import {
     copyTextToClipboard,
     downloadTextFile,
+    formatBytes,
     getCategoryLabel,
     getCategoryTone,
     useStoreSlice,
@@ -44,7 +64,6 @@ import {
 
 type CategoryFilter = 'all' | FileOverrideCategory;
 type EditorViewMode = 'edit' | 'diff';
-type CreateUploadScope = 'workspace_docs' | 'workspace_shared' | 'preset' | 'global';
 
 const CATEGORY_FILTERS: readonly { id: CategoryFilter; label: string }[] = [
     { id: 'all', label: '全部' },
@@ -53,13 +72,6 @@ const CATEGORY_FILTERS: readonly { id: CategoryFilter; label: string }[] = [
     { id: 'variables', label: '变量' },
     { id: 'worldinfo', label: '世界书临时改动' },
     { id: 'message', label: '输出 (/output.md)' },
-];
-
-const SCOPE_OPTIONS: readonly { value: CreateUploadScope; label: string }[] = [
-    { value: 'workspace_docs', label: '会话规范 (/workspace/docs/ · 整局聊天保留)' },
-    { value: 'workspace_shared', label: '共享协作区 (/workspace/shared/ · 随重生成回退)' },
-    { value: 'preset', label: '预设参考 (/preset/ · 随预设导出)' },
-    { value: 'global', label: '全局规范 (/global/ · 跨聊天通用)' },
 ];
 
 const DEFAULT_AGENTS_MD_TEMPLATE = [
@@ -75,12 +87,6 @@ const DEFAULT_AGENTS_MD_TEMPLATE = [
     '',
 ].join('\n');
 
-function resolveBasename(filePath: string): string {
-    const clean = filePath.replace(/^\/+/, '');
-    const idx = clean.lastIndexOf('/');
-    return idx >= 0 ? clean.slice(idx + 1) || 'file.txt' : clean || 'file.txt';
-}
-
 function resolveMimeType(filePath: string): string {
     const lower = filePath.toLowerCase();
     if (lower.endsWith('.json')) {
@@ -90,87 +96,6 @@ function resolveMimeType(filePath: string): string {
         return 'text/markdown;charset=utf-8';
     }
     return 'text/plain;charset=utf-8';
-}
-
-function sanitizeRelativeInputPath(rawPath: string): string | null {
-    const posix = rawPath.trim().replace(/\\/g, '/').replace(/[\0%#?]/g, '_');
-    const rawSegs = posix.split('/');
-    const safeSegs: string[] = [];
-    for (const seg of rawSegs) {
-        const cleaned = seg.trim();
-        if (!cleaned || cleaned === '.' || cleaned === '..') {
-            continue;
-        }
-        const noLeadingDots = cleaned.replace(/^\.+/, '');
-        if (noLeadingDots) {
-            safeSegs.push(noLeadingDots);
-        }
-    }
-    return safeSegs.length > 0 ? safeSegs.join('/') : null;
-}
-
-function resolveTargetPathAndScope(
-    scope: CreateUploadScope,
-    rawRelPath: string,
-    branchWideOverride: boolean,
-): { fullPath: string; key: string; storageScope: FileStorageScope } | null {
-    const safeRel = sanitizeRelativeInputPath(rawRelPath);
-    if (!safeRel) {
-        return null;
-    }
-
-    const lowerRel = safeRel.toLowerCase();
-    if (scope === 'preset') {
-        const rel = lowerRel.startsWith('preset/') ? safeRel.slice('preset/'.length) : safeRel;
-        if (!rel) {
-            return null;
-        }
-        return { fullPath: `/preset/${rel}`, key: rel, storageScope: 'preset' };
-    }
-
-    if (scope === 'global') {
-        const rel = lowerRel.startsWith('global/') ? safeRel.slice('global/'.length) : safeRel;
-        if (!rel) {
-            return null;
-        }
-        return { fullPath: `/global/${rel}`, key: rel, storageScope: 'global' };
-    }
-
-    if (scope === 'workspace_shared') {
-        const rel = lowerRel.startsWith('workspace/shared/')
-            ? safeRel.slice('workspace/shared/'.length)
-            : lowerRel.startsWith('shared/')
-                ? safeRel.slice('shared/'.length)
-                : safeRel;
-        if (!rel) {
-            return null;
-        }
-        const key = `workspace/shared/${rel}`;
-        return {
-            fullPath: `/${key}`,
-            key,
-            storageScope: branchWideOverride ? 'chat_base' : 'chat_branch',
-        };
-    }
-
-    // workspace_docs: route AGENTS.md directly to /workspace/AGENTS.md, otherwise /workspace/docs/*
-    const stripped = lowerRel.startsWith('workspace/') ? safeRel.slice('workspace/'.length) : safeRel;
-    const strippedLower = stripped.toLowerCase();
-    if (strippedLower === 'agents.md') {
-        return {
-            fullPath: '/workspace/AGENTS.md',
-            key: 'workspace/AGENTS.md',
-            storageScope: 'chat_base',
-        };
-    }
-    const key = strippedLower.startsWith('docs/') || strippedLower.startsWith('shared/')
-        ? `workspace/${stripped}`
-        : `workspace/docs/${stripped}`;
-    return {
-        fullPath: `/${key}`,
-        key,
-        storageScope: key.startsWith('workspace/docs/') || branchWideOverride ? 'chat_base' : 'chat_branch',
-    };
 }
 
 function inferLanguageHint(
@@ -312,14 +237,32 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
     const [draftContent, setDraftContent] = useState('');
 
     const [createModalOpen, setCreateModalOpen] = useState(false);
-    const [createScope, setCreateScope] = useState<CreateUploadScope>('workspace_docs');
+    const [createScope, setCreateScope] = useState<FileDestinationScope>('workspace_docs');
     const [newRelPath, setNewRelPath] = useState('');
     const [newBranchWide, setNewBranchWide] = useState(true);
     const [createError, setCreateError] = useState<string | null>(null);
     const [dragActive, setDragActive] = useState(false);
 
+    const [uploadModalOpen, setUploadModalOpen] = useState(false);
+    const [uploadScope, setUploadScope] = useState<FileDestinationScope>('workspace_docs');
+    const [uploadSubdir, setUploadSubdir] = useState('');
+    const [uploadBranchWide, setUploadBranchWide] = useState(true);
+    const [pendingUploadFiles, setPendingUploadFiles] = useState<File[]>([]);
+    const [uploadSingleName, setUploadSingleName] = useState('');
+    const [uploadError, setUploadError] = useState<string | null>(null);
+    const [uploadDropActive, setUploadDropActive] = useState(false);
+
+    const [transferModalMode, setTransferModalMode] = useState<FileTransferMode | null>(null);
+    const [transferSourceScope, setTransferSourceScope] = useState<FileDestinationScope>('workspace_docs');
+    const [transferSourceRelPath, setTransferSourceRelPath] = useState('');
+    const [transferScope, setTransferScope] = useState<FileDestinationScope>('workspace_docs');
+    const [transferRelPath, setTransferRelPath] = useState('');
+    const [transferRenameInput, setTransferRenameInput] = useState('');
+    const [transferBranchWide, setTransferBranchWide] = useState(true);
+    const [transferPathTouched, setTransferPathTouched] = useState(false);
+    const [transferError, setTransferError] = useState<string | null>(null);
+
     const fileInputRef = useRef<HTMLInputElement | null>(null);
-    const uploadScopeOverrideRef = useRef<CreateUploadScope | null>(null);
     const lastDeepLinkSigRef = useRef<string>('');
     const consumedDeepLinkFileRef = useRef<string | null>(null);
     const selectedIdRef = useRef<string | null>(selectedId);
@@ -569,31 +512,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         );
     };
 
-    const upsertWorkspaceOrSpecFile = useCallback(
-        async (
-            scope: CreateUploadScope,
-            relPath: string,
-            content: string,
-            branchWide: boolean,
-        ): Promise<FileOverrideItem | null> => {
-            const resolved = resolveTargetPathAndScope(scope, relPath, branchWide);
-            if (!resolved) {
-                return null;
-            }
-            const saved = await store.services.saveFileOrOverride({
-                path: resolved.fullPath,
-                namespace: 'files',
-                key: resolved.key,
-                content,
-                target: effectiveTarget,
-                storageScope: resolved.storageScope,
-            });
-            return saved;
-        },
-        [effectiveTarget, store],
-    );
-
-    const resolveDefaultScopeFromFilter = useCallback((): CreateUploadScope => {
+    const resolveDefaultScopeFromFilter = useCallback((): FileDestinationScope => {
         if (categoryFilter === 'workspace') {
             return 'workspace_shared';
         }
@@ -604,32 +523,36 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         const defaultScope = resolveDefaultScopeFromFilter();
         setCreateScope(defaultScope);
         setNewRelPath('');
-        setNewBranchWide(defaultScope === 'workspace_docs');
+        setNewBranchWide(defaultScope !== 'workspace_shared');
         setCreateError(null);
         setCreateModalOpen(true);
     };
 
     const handleCreateFile = async () => {
         const resolved = resolveTargetPathAndScope(createScope, newRelPath, newBranchWide);
-        if (!resolved) {
-            setCreateError('请输入合法的文件相对路径（不可为空或包含 ..）');
+        if (!resolved.ok) {
+            setCreateError(resolved.error);
             return;
         }
+        const target = resolved.value;
         try {
             setSaving(true);
             setCreateError(null);
-            const initialContent = isInstructionIndexPath(resolved.fullPath)
+            const initialContent = isInstructionIndexPath(target.fullPath)
                 ? DEFAULT_AGENTS_MD_TEMPLATE
                 : '';
             const saved = await store.services.saveFileOrOverride({
-                path: resolved.fullPath,
+                path: target.fullPath,
                 namespace: 'files',
-                key: resolved.key,
+                key: target.key,
                 content: initialContent,
                 target: effectiveTarget,
-                storageScope: resolved.storageScope,
+                storageScope: target.storageScope,
             });
             await loadFiles(scopeByTarget ? effectiveTarget : undefined);
+            if (categoryFilter !== 'all' && saved.category !== categoryFilter) {
+                setCategoryFilter('all');
+            }
             setSelectedId(saved.id);
             setDetailOpen(true);
             setViewMode('edit');
@@ -678,75 +601,315 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         }
     };
 
-    const processUploadedFiles = useCallback(
-        async (fileList: FileList | File[], explicitScope?: CreateUploadScope) => {
-            const files = Array.from(fileList);
-            if (files.length === 0) {
-                return;
+    const appendUploadFiles = useCallback((incoming: FileList | File[]) => {
+        const list = Array.from(incoming);
+        if (list.length === 0) {
+            return;
+        }
+        setPendingUploadFiles((prev) => {
+            const seen = new Set(prev.map((f) => `${f.name}::${f.size}::${f.lastModified}`));
+            const next = [...prev];
+            for (const file of list) {
+                const sig = `${file.name}::${file.size}::${file.lastModified}`;
+                if (!seen.has(sig)) {
+                    seen.add(sig);
+                    next.push(file);
+                }
             }
-            const scope = explicitScope ?? resolveDefaultScopeFromFilter();
-            const branchWide = scope === 'workspace_docs';
-            let lastSaved: FileOverrideItem | null = null;
-            let successCount = 0;
-            const failures: string[] = [];
+            if (next.length === 1) {
+                const relRaw =
+                    (next[0] as File & { webkitRelativePath?: string }).webkitRelativePath
+                    || next[0].name;
+                if (prev.length === 0) {
+                    setUploadSingleName(relRaw);
+                }
+            } else {
+                setUploadSingleName('');
+            }
+            return next;
+        });
+        setUploadError(null);
+    }, []);
 
-            setSaving(true);
-            try {
-                for (const file of files) {
-                    try {
-                        const relRaw =
-                            (file as File & { webkitRelativePath?: string }).webkitRelativePath
-                            || file.name;
-                        const content = await file.text();
-                        const saved = await upsertWorkspaceOrSpecFile(scope, relRaw, content, branchWide);
-                        if (saved) {
-                            lastSaved = saved;
-                            successCount += 1;
-                        } else {
-                            failures.push(`${file.name}: 文件路径不合法`);
-                        }
-                    } catch (error) {
-                        const msg = error instanceof Error ? error.message : String(error);
-                        failures.push(`${file.name}: ${msg}`);
-                    }
-                }
-                await loadFiles(scopeByTarget ? effectiveTarget : undefined);
-                if (lastSaved) {
-                    setSelectedId(lastSaved.id);
-                    setDetailOpen(true);
-                    setViewMode('edit');
-                }
-                if (successCount > 0) {
-                    store.pushToast(
-                        successCount === 1 && lastSaved
-                            ? `已导入 ${lastSaved.path}`
-                            : `已成功导入 ${successCount} 个文件`,
-                        'success',
-                    );
-                }
-                if (failures.length > 0) {
-                    store.pushToast(`部分文件导入失败：${failures[0]}`, 'error');
-                }
-            } finally {
-                setSaving(false);
+    const handleOpenUploadModal = useCallback(
+        (options?: {
+            scope?: FileDestinationScope;
+            branchWide?: boolean;
+            initialFiles?: FileList | File[];
+        }) => {
+            const defaultScope = options?.scope ?? resolveDefaultScopeFromFilter();
+            const initialList = options?.initialFiles ? Array.from(options.initialFiles) : [];
+            setUploadScope(defaultScope);
+            setUploadSubdir('');
+            setUploadBranchWide(options?.branchWide ?? defaultScope !== 'workspace_shared');
+            setPendingUploadFiles(initialList);
+            if (initialList.length === 1) {
+                const relRaw =
+                    (initialList[0] as File & { webkitRelativePath?: string }).webkitRelativePath
+                    || initialList[0].name;
+                setUploadSingleName(relRaw);
+            } else {
+                setUploadSingleName('');
             }
+            setUploadError(null);
+            setUploadDropActive(false);
+            setUploadModalOpen(true);
         },
-        [effectiveTarget, loadFiles, resolveDefaultScopeFromFilter, scopeByTarget, store, upsertWorkspaceOrSpecFile],
+        [resolveDefaultScopeFromFilter],
     );
 
-    const handleTriggerUpload = (scopeOverride?: CreateUploadScope) => {
-        uploadScopeOverrideRef.current = scopeOverride ?? null;
-        fileInputRef.current?.click();
+    const handleRemovePendingUploadFile = (index: number) => {
+        setPendingUploadFiles((prev) => {
+            const next = prev.filter((_, idx) => idx !== index);
+            if (next.length === 1) {
+                const relRaw =
+                    (next[0] as File & { webkitRelativePath?: string }).webkitRelativePath
+                    || next[0].name;
+                setUploadSingleName(relRaw);
+            } else {
+                setUploadSingleName('');
+            }
+            return next;
+        });
+        setUploadError(null);
     };
 
     const handleFileInputChange = (event: TargetedEvent<HTMLInputElement, Event>) => {
         const list = event.currentTarget.files;
-        const explicitScope = uploadScopeOverrideRef.current ?? undefined;
-        uploadScopeOverrideRef.current = null;
         if (list && list.length > 0) {
-            void processUploadedFiles(list, explicitScope);
+            appendUploadFiles(list);
+            setUploadModalOpen(true);
         }
         event.currentTarget.value = '';
+    };
+
+    const existingPathSet = useMemo(
+        () => new Set(items.map((item) => item.path.toLowerCase())),
+        [items],
+    );
+
+    const uploadEntries = useMemo(() => {
+        const singleOverride = pendingUploadFiles.length === 1 ? uploadSingleName : undefined;
+        const resolvedList = pendingUploadFiles.map((file) => {
+            const rawFileName =
+                (file as File & { webkitRelativePath?: string }).webkitRelativePath
+                || file.name;
+            const resolved = buildUploadTargetForFile({
+                scope: uploadScope,
+                subdir: uploadSubdir,
+                rawFileName,
+                branchWide: uploadBranchWide,
+                singleFileNameOverride: singleOverride,
+            });
+            return { file, rawFileName, resolved };
+        });
+
+        const pathCounts = new Map<string, number>();
+        for (const entry of resolvedList) {
+            if (entry.resolved.ok) {
+                const key = entry.resolved.value.fullPath.toLowerCase();
+                pathCounts.set(key, (pathCounts.get(key) ?? 0) + 1);
+            }
+        }
+
+        return resolvedList.map((entry) => {
+            if (!entry.resolved.ok) {
+                return {
+                    ...entry,
+                    duplicateError: null as string | null,
+                    willOverwrite: false,
+                };
+            }
+            const lowerPath = entry.resolved.value.fullPath.toLowerCase();
+            const isDuplicate = (pathCounts.get(lowerPath) ?? 0) > 1;
+            return {
+                ...entry,
+                duplicateError: isDuplicate ? '本次上传列表中存在重复的目标路径' : null,
+                willOverwrite: existingPathSet.has(lowerPath),
+            };
+        });
+    }, [existingPathSet, pendingUploadFiles, uploadBranchWide, uploadScope, uploadSingleName, uploadSubdir]);
+
+    const uploadHasBlockingError = useMemo(
+        () => uploadEntries.some((entry) => !entry.resolved.ok || Boolean(entry.duplicateError)),
+        [uploadEntries],
+    );
+
+    const uploadExistingDirs = useMemo(
+        () => collectExistingDirectories(items, uploadScope),
+        [items, uploadScope],
+    );
+
+    const handleConfirmUpload = async () => {
+        if (pendingUploadFiles.length === 0) {
+            setUploadError('请先选择或拖拽至少一个本地文件');
+            return;
+        }
+        if (uploadHasBlockingError) {
+            setUploadError('请先修正标红的无效或重复目标路径后再上传');
+            return;
+        }
+
+        let lastSaved: FileOverrideItem | null = null;
+        let successCount = 0;
+        const failures: string[] = [];
+
+        setSaving(true);
+        setUploadError(null);
+        try {
+            for (const entry of uploadEntries) {
+                if (!entry.resolved.ok) {
+                    failures.push(`${entry.file.name}: ${entry.resolved.error}`);
+                    continue;
+                }
+                try {
+                    const content = await entry.file.text();
+                    const saved = await store.services.saveFileOrOverride({
+                        path: entry.resolved.value.fullPath,
+                        namespace: 'files',
+                        key: entry.resolved.value.key,
+                        content,
+                        target: effectiveTarget,
+                        storageScope: entry.resolved.value.storageScope,
+                    });
+                    lastSaved = saved;
+                    successCount += 1;
+                } catch (error) {
+                    const msg = error instanceof Error ? error.message : String(error);
+                    failures.push(`${entry.file.name}: ${msg}`);
+                }
+            }
+
+            await loadFiles(scopeByTarget ? effectiveTarget : undefined);
+            if (lastSaved) {
+                if (categoryFilter !== 'all' && lastSaved.category !== categoryFilter) {
+                    setCategoryFilter('all');
+                }
+                setSelectedId(lastSaved.id);
+                setDetailOpen(true);
+                setViewMode('edit');
+            }
+            if (successCount > 0) {
+                store.pushToast(
+                    successCount === 1 && lastSaved
+                        ? `已上传 ${lastSaved.path}`
+                        : `已成功上传 ${successCount} 个文件`,
+                    'success',
+                );
+            }
+            if (failures.length > 0) {
+                setUploadError(`部分文件上传失败：${failures[0]}`);
+                store.pushToast(`部分文件上传失败：${failures[0]}`, 'error');
+            } else {
+                setUploadModalOpen(false);
+                setPendingUploadFiles([]);
+                setUploadSingleName('');
+            }
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const canManageSelected = canManageFileItem(selectedItem);
+
+    const handleOpenTransferModal = (mode: FileTransferMode) => {
+        if (!selectedItem || !canManageFileItem(selectedItem)) {
+            return;
+        }
+        const inferred = inferScopeAndRelPath(selectedItem);
+        setTransferSourceScope(inferred.scope);
+        setTransferSourceRelPath(inferred.relPath);
+        setTransferScope(inferred.scope);
+        setTransferBranchWide(inferred.branchWide);
+        setTransferRenameInput(resolveBasename(selectedItem.path));
+        setTransferRelPath(mode === 'copy' ? suggestCopyRelPath(inferred.relPath) : inferred.relPath);
+        setTransferPathTouched(false);
+        setTransferError(null);
+        setTransferModalMode(mode);
+    };
+
+    const transferPreview: ResolveTargetResult | null = useMemo(() => {
+        if (!selectedItem || !transferModalMode) {
+            return null;
+        }
+        if (transferModalMode === 'rename') {
+            return buildRenamedPath(selectedItem, transferRenameInput);
+        }
+        return resolveTargetPathAndScope(transferScope, transferRelPath, transferBranchWide);
+    }, [selectedItem, transferBranchWide, transferModalMode, transferRelPath, transferRenameInput, transferScope]);
+
+    const transferIsSameTarget = Boolean(
+        selectedItem
+        && transferPreview?.ok
+        && transferPreview.value.fullPath === selectedItem.path
+        && transferPreview.value.storageScope === selectedItem.storageScope,
+    );
+
+    const transferWillOverwrite = Boolean(
+        selectedItem
+        && transferPreview?.ok
+        && !transferIsSameTarget
+        && items.some(
+            (item) =>
+                item.path.toLowerCase() === transferPreview.value.fullPath.toLowerCase()
+                && item.id !== selectedItem.id,
+        ),
+    );
+
+    const transferExistingDirs = useMemo(
+        () => collectExistingDirectories(items, transferScope),
+        [items, transferScope],
+    );
+
+    const handleConfirmTransfer = async () => {
+        if (!selectedItem || !transferModalMode || !transferPreview || saving) {
+            return;
+        }
+        if (!transferPreview.ok) {
+            setTransferError(transferPreview.error);
+            return;
+        }
+        if (transferIsSameTarget) {
+            setTransferError('目标路径与当前文件相同，请修改目标位置或路径');
+            return;
+        }
+
+        setSaving(true);
+        setTransferError(null);
+        try {
+            const sourcePath = selectedItem.path;
+            const saved = await executeFileTransfer(store.services, {
+                mode: transferModalMode,
+                source: selectedItem,
+                destination: transferPreview.value,
+                content: draftContent,
+                target: effectiveTarget,
+            });
+            await loadFiles(scopeByTarget ? effectiveTarget : undefined);
+            if (categoryFilter !== 'all' && saved.category !== categoryFilter) {
+                setCategoryFilter('all');
+            }
+            setSelectedId(saved.id);
+            setDetailOpen(true);
+            setViewMode('edit');
+            setDraftContent(saved.content);
+            setTransferModalMode(null);
+            const actionLabel =
+                transferModalMode === 'rename'
+                    ? '已重命名'
+                    : transferModalMode === 'move'
+                        ? '已移动'
+                        : '已复制文件';
+            store.pushToast(
+                `${actionLabel}：${sourcePath} → ${saved.path}`,
+                'success',
+            );
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            setTransferError(msg);
+        } finally {
+            setSaving(false);
+        }
     };
 
     const canDeleteSelected = Boolean(
@@ -876,7 +1039,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 e.preventDefault();
                 setDragActive(false);
                 if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-                    void processUploadedFiles(e.dataTransfer.files);
+                    handleOpenUploadModal({ initialFiles: e.dataTransfer.files });
                 }
             }}
         >
@@ -951,8 +1114,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     variant="secondary"
                     icon={<IconImport size={14} />}
                     loading={saving}
-                    title="导入本地 .md / .txt / .json 文件（或直接拖拽到列表）"
-                    onClick={() => handleTriggerUpload()}
+                    title="上传本地文件并指定保存位置（或直接拖拽文件到列表）"
+                    onClick={() => handleOpenUploadModal()}
                 >
                     导入
                 </Button>
@@ -982,7 +1145,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
 
             {dragActive ? (
                 <div class="ag-banner ag-banner-primary">
-                    松开鼠标即可导入文件到 {resolveDefaultScopeFromFilter() === 'workspace_shared' ? '/workspace/shared/' : '/workspace/docs/ (AGENTS.md 自动入根规范)'}
+                    松开鼠标即可选择上传目标位置并导入文件
                 </div>
             ) : null}
 
@@ -1161,10 +1324,42 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             variant="secondary"
                             size="sm"
                             icon={<IconCopy size={14} />}
+                            title="复制当前文件内容到剪贴板"
                             onClick={() => void handleCopy()}
                         >
-                            复制
+                            复制内容
                         </Button>
+                        {canManageSelected ? (
+                            <>
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    icon={<IconEdit size={14} />}
+                                    disabled={saving}
+                                    onClick={() => handleOpenTransferModal('rename')}
+                                >
+                                    重命名
+                                </Button>
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    icon={<IconFolder size={14} />}
+                                    disabled={saving}
+                                    onClick={() => handleOpenTransferModal('move')}
+                                >
+                                    移动
+                                </Button>
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    icon={<IconFiles size={14} />}
+                                    disabled={saving}
+                                    onClick={() => handleOpenTransferModal('copy')}
+                                >
+                                    复制文件
+                                </Button>
+                            </>
+                        ) : null}
                         <Button
                             variant="secondary"
                             size="sm"
@@ -1280,7 +1475,11 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             loading={saving}
                             onClick={() => {
                                 setCreateModalOpen(false);
-                                handleTriggerUpload(createScope);
+                                handleOpenUploadModal({
+                                    scope: createScope,
+                                    branchWide: newBranchWide,
+                                });
+                                fileInputRef.current?.click();
                             }}
                         >
                             导入本地文件到这里
@@ -1314,9 +1513,9 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     </div>
 
                     <FormField label="目标保存位置">
-                        <SelectInput<CreateUploadScope>
+                        <SelectInput<FileDestinationScope>
                             value={createScope}
-                            options={SCOPE_OPTIONS}
+                            options={FILE_DESTINATION_SCOPE_OPTIONS}
                             ariaLabel="目标保存位置"
                             onChange={(val) => {
                                 setCreateScope(val);
@@ -1331,9 +1530,13 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         required
                         error={createError ?? undefined}
                         hint={
-                            previewResolvedCreate
-                                ? `最终文件路径：${previewResolvedCreate.fullPath}`
-                                : '例如：AGENTS.md、writing-style.md、combat/rules.md'
+                            previewResolvedCreate.ok
+                                ? `最终文件路径：${previewResolvedCreate.value.fullPath}`
+                                : newRelPath.trim()
+                                    ? previewResolvedCreate.error
+                                    : createScope === 'workspace_custom'
+                                        ? '例如：memory/outline.md、scratch/notes.md'
+                                        : '例如：AGENTS.md、writing-style.md、combat/rules.md'
                         }
                     >
                         <TextInput
@@ -1342,7 +1545,9 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             placeholder={
                                 createScope === 'workspace_shared'
                                     ? 'handoff.md'
-                                    : 'AGENTS.md 或 writing-style.md'
+                                    : createScope === 'workspace_custom'
+                                        ? 'memory/outline.md'
+                                        : 'AGENTS.md 或 writing-style.md'
                             }
                             onInput={(val) => {
                                 setNewRelPath(val);
@@ -1351,7 +1556,9 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         />
                     </FormField>
 
-                    {createScope === 'workspace_shared' ? (
+                    {createScope === 'workspace_shared'
+                    || (createScope === 'workspace_custom'
+                        && !(previewResolvedCreate.ok && isChatBaseWorkspacePath(previewResolvedCreate.value.fullPath))) ? (
                         <ToggleSwitch
                             checked={newBranchWide}
                             label="整局聊天保留（切换回复版本 / 重生成时保留）"
@@ -1360,6 +1567,467 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         />
                     ) : null}
                 </div>
+            </ShadowModal>
+
+            <ShadowModal
+                open={uploadModalOpen}
+                title="上传 / 导入本地文件"
+                maxWidth="520px"
+                onClose={() => {
+                    if (!saving) {
+                        setUploadModalOpen(false);
+                    }
+                }}
+                footer={
+                    <>
+                        <Button
+                            variant="secondary"
+                            disabled={saving}
+                            onClick={() => setUploadModalOpen(false)}
+                        >
+                            取消
+                        </Button>
+                        <Button
+                            variant="primary"
+                            icon={<IconImport size={14} />}
+                            disabled={pendingUploadFiles.length === 0 || uploadHasBlockingError}
+                            loading={saving}
+                            onClick={() => void handleConfirmUpload()}
+                        >
+                            {`开始上传 (${pendingUploadFiles.length})`}
+                        </Button>
+                    </>
+                }
+            >
+                <div class="ag-stack-v">
+                    <FormField label="目标保存位置">
+                        <SelectInput<FileDestinationScope>
+                            value={uploadScope}
+                            options={FILE_DESTINATION_SCOPE_OPTIONS}
+                            ariaLabel="上传目标保存位置"
+                            onChange={(val) => {
+                                setUploadScope(val);
+                                setUploadBranchWide(val !== 'workspace_shared');
+                                setUploadError(null);
+                            }}
+                        />
+                    </FormField>
+
+                    <FormField
+                        label="目标子目录（可选）"
+                        hint="留空则直接放入所选位置的根目录；支持多级子目录如 lore/faction"
+                    >
+                        <TextInput
+                            className="ag-mono"
+                            value={uploadSubdir}
+                            ariaLabel="目标子目录"
+                            placeholder={
+                                uploadScope === 'workspace_custom'
+                                    ? '例如：memory 或 scratch/drafts'
+                                    : '例如：guides 或 characters'
+                            }
+                            onInput={(val) => {
+                                setUploadSubdir(val);
+                                setUploadError(null);
+                            }}
+                        />
+                    </FormField>
+
+                    {uploadExistingDirs.length > 0 ? (
+                        <div class="ag-row-wrap" style={{ gap: '6px', alignItems: 'center' }}>
+                            <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
+                                快捷目录：
+                            </span>
+                            <Button
+                                size="sm"
+                                variant={uploadSubdir.trim() === '' ? 'primary' : 'secondary'}
+                                active={uploadSubdir.trim() === ''}
+                                onClick={() => {
+                                    setUploadSubdir('');
+                                    setUploadError(null);
+                                }}
+                            >
+                                根目录
+                            </Button>
+                            {uploadExistingDirs.map((dir) => {
+                                const active = uploadSubdir.trim().replace(/^\/+|\/+$/g, '') === dir;
+                                return (
+                                    <Button
+                                        key={dir}
+                                        size="sm"
+                                        variant={active ? 'primary' : 'secondary'}
+                                        active={active}
+                                        onClick={() => {
+                                            setUploadSubdir(dir);
+                                            setUploadError(null);
+                                        }}
+                                    >
+                                        {dir}
+                                    </Button>
+                                );
+                            })}
+                        </div>
+                    ) : null}
+
+                    {uploadScope === 'workspace_shared' || uploadScope === 'workspace_custom' ? (
+                        <ToggleSwitch
+                            checked={uploadBranchWide}
+                            label="整局聊天保留（切换回复版本 / 重生成时保留）"
+                            description="关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。"
+                            onChange={setUploadBranchWide}
+                        />
+                    ) : null}
+
+                    <div
+                        class="ag-card"
+                        style={{
+                            padding: '12px',
+                            borderStyle: 'dashed',
+                            borderColor: uploadDropActive ? 'var(--primary)' : undefined,
+                        }}
+                        onDragOver={(e) => {
+                            e.preventDefault();
+                            if (!uploadDropActive) {
+                                setUploadDropActive(true);
+                            }
+                        }}
+                        onDragLeave={() => {
+                            setUploadDropActive(false);
+                        }}
+                        onDrop={(e) => {
+                            e.preventDefault();
+                            setUploadDropActive(false);
+                            if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                                appendUploadFiles(e.dataTransfer.files);
+                            }
+                        }}
+                    >
+                        <div class="ag-row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
+                                支持拖拽文件到此区域，或点击选择本地文本文件（可多选）
+                            </span>
+                            <div class="ag-row-wrap" style={{ gap: '6px' }}>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    icon={<IconImport size={14} />}
+                                    disabled={saving}
+                                    onClick={() => fileInputRef.current?.click()}
+                                >
+                                    选择本地文件
+                                </Button>
+                                {pendingUploadFiles.length > 0 ? (
+                                    <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={saving}
+                                        onClick={() => {
+                                            setPendingUploadFiles([]);
+                                            setUploadSingleName('');
+                                            setUploadError(null);
+                                        }}
+                                    >
+                                        清空列表
+                                    </Button>
+                                ) : null}
+                            </div>
+                        </div>
+                    </div>
+
+                    {pendingUploadFiles.length === 1 ? (
+                        <FormField
+                            label="保存文件名（可重命名）"
+                            hint="留空则使用原始文件名"
+                        >
+                            <TextInput
+                                className="ag-mono"
+                                value={uploadSingleName}
+                                ariaLabel="保存文件名"
+                                placeholder={pendingUploadFiles[0].name}
+                                onInput={(val) => {
+                                    setUploadSingleName(val);
+                                    setUploadError(null);
+                                }}
+                            />
+                        </FormField>
+                    ) : null}
+
+                    {uploadEntries.length > 0 ? (
+                        <div
+                            class="ag-stack-v"
+                            style={{
+                                maxHeight: '180px',
+                                overflowY: 'auto',
+                                gap: '6px',
+                            }}
+                        >
+                            {uploadEntries.map((entry, idx) => {
+                                const entryError = !entry.resolved.ok
+                                    ? entry.resolved.error
+                                    : entry.duplicateError;
+                                return (
+                                    <div
+                                        key={`${entry.file.name}-${entry.file.size}-${entry.file.lastModified}-${idx}`}
+                                        class="ag-card"
+                                        style={{ padding: '8px 10px' }}
+                                    >
+                                        <div
+                                            class="ag-row"
+                                            style={{
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                gap: '8px',
+                                                minWidth: 0,
+                                            }}
+                                        >
+                                            <div class="ag-stack-v" style={{ minWidth: 0, flex: '1 1 auto', gap: '2px' }}>
+                                                <div class="ag-row-wrap" style={{ gap: '6px', alignItems: 'center' }}>
+                                                    <span class="ag-mono" style={{ fontSize: '12px', wordBreak: 'break-all' }}>
+                                                        {entry.file.name}
+                                                    </span>
+                                                    <span style={{ fontSize: '11px', color: 'var(--muted-foreground)' }}>
+                                                        {formatBytes(entry.file.size)}
+                                                    </span>
+                                                    {entryError ? (
+                                                        <Badge tone="error">路径无效</Badge>
+                                                    ) : entry.willOverwrite ? (
+                                                        <Badge tone="warning">将覆盖</Badge>
+                                                    ) : null}
+                                                </div>
+                                                <div
+                                                    class="ag-mono"
+                                                    style={{
+                                                        fontSize: '12px',
+                                                        color: entryError ? 'var(--error)' : 'var(--muted-foreground)',
+                                                        wordBreak: 'break-all',
+                                                    }}
+                                                >
+                                                    {entry.resolved.ok
+                                                        ? `→ ${entry.resolved.value.fullPath}`
+                                                        : entry.resolved.error}
+                                                    {entry.resolved.ok && entry.duplicateError
+                                                        ? `（${entry.duplicateError}）`
+                                                        : ''}
+                                                </div>
+                                            </div>
+                                            <Button
+                                                size="sm"
+                                                variant="ghost"
+                                                icon={<IconClose size={14} />}
+                                                ariaLabel={`移除 ${entry.file.name}`}
+                                                title="从上传列表移除"
+                                                disabled={saving}
+                                                onClick={() => handleRemovePendingUploadFile(idx)}
+                                            />
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : null}
+
+                    {uploadError ? (
+                        <div class="ag-banner ag-banner-error">{uploadError}</div>
+                    ) : null}
+                </div>
+            </ShadowModal>
+
+            <ShadowModal
+                open={transferModalMode !== null && Boolean(selectedItem)}
+                title={
+                    transferModalMode === 'rename'
+                        ? '重命名文件'
+                        : transferModalMode === 'move'
+                            ? '移动文件'
+                            : '复制文件'
+                }
+                maxWidth="500px"
+                onClose={() => {
+                    if (!saving) {
+                        setTransferModalMode(null);
+                    }
+                }}
+                footer={
+                    <>
+                        <Button
+                            variant="secondary"
+                            disabled={saving}
+                            onClick={() => setTransferModalMode(null)}
+                        >
+                            取消
+                        </Button>
+                        <Button
+                            variant="primary"
+                            disabled={
+                                !transferPreview
+                                || !transferPreview.ok
+                                || transferIsSameTarget
+                            }
+                            loading={saving}
+                            onClick={() => void handleConfirmTransfer()}
+                        >
+                            {transferModalMode === 'rename'
+                                ? '确认重命名'
+                                : transferModalMode === 'move'
+                                    ? '确认移动'
+                                    : '确认复制'}
+                        </Button>
+                    </>
+                }
+            >
+                {selectedItem && transferModalMode ? (
+                    <div class="ag-stack-v">
+                        <div class="ag-banner ag-banner-neutral">
+                            <div class="ag-row-wrap" style={{ gap: '6px', alignItems: 'center' }}>
+                                <span style={{ fontSize: '12px' }}>当前文件：</span>
+                                <span class="ag-mono" style={{ fontSize: '12px', wordBreak: 'break-all' }}>
+                                    {selectedItem.path}
+                                </span>
+                                <Badge tone={selectedItem.overridden ? 'success' : 'neutral'}>
+                                    {selectedItem.layerLabel}
+                                </Badge>
+                            </div>
+                        </div>
+
+                        {hasUnsavedChanges ? (
+                            <div class="ag-banner ag-banner-warning" style={{ fontSize: '12px' }}>
+                                检测到编辑器中有未保存改动，本次操作将一并使用当前编辑内容写入目标文件。
+                            </div>
+                        ) : null}
+
+                        {transferModalMode === 'rename' ? (
+                            <>
+                                <div style={{ fontSize: '12px', color: 'var(--muted-foreground)', wordBreak: 'break-all' }}>
+                                    所在目录：<span class="ag-mono">{resolveParentDir(selectedItem.path)}</span>
+                                </div>
+                                <FormField
+                                    label="新文件名"
+                                    required
+                                    error={transferError ?? undefined}
+                                    hint={
+                                        transferPreview?.ok
+                                            ? `重命名后路径：${transferPreview.value.fullPath}`
+                                            : transferPreview && !transferPreview.ok
+                                                ? transferPreview.error
+                                                : undefined
+                                    }
+                                >
+                                    <TextInput
+                                        className="ag-mono"
+                                        value={transferRenameInput}
+                                        ariaLabel="新文件名"
+                                        placeholder="输入新的文件名（不含 /）"
+                                        onInput={(val) => {
+                                            setTransferRenameInput(val);
+                                            setTransferError(null);
+                                        }}
+                                    />
+                                </FormField>
+                            </>
+                        ) : (
+                            <>
+                                <FormField label="目标保存位置">
+                                    <SelectInput<FileDestinationScope>
+                                        value={transferScope}
+                                        options={FILE_DESTINATION_SCOPE_OPTIONS}
+                                        ariaLabel="目标保存位置"
+                                        onChange={(val) => {
+                                            setTransferScope(val);
+                                            setTransferBranchWide(val !== 'workspace_shared');
+                                            if (transferModalMode === 'copy' && !transferPathTouched) {
+                                                setTransferRelPath(
+                                                    val === transferSourceScope
+                                                        ? suggestCopyRelPath(transferSourceRelPath)
+                                                        : transferSourceRelPath,
+                                                );
+                                            }
+                                            setTransferError(null);
+                                        }}
+                                    />
+                                </FormField>
+
+                                <FormField
+                                    label="目标相对路径"
+                                    required
+                                    error={transferError ?? undefined}
+                                    hint={
+                                        transferPreview?.ok
+                                            ? `最终文件路径：${transferPreview.value.fullPath}`
+                                            : transferPreview && !transferPreview.ok
+                                                ? transferPreview.error
+                                                : undefined
+                                    }
+                                >
+                                    <TextInput
+                                        className="ag-mono"
+                                        value={transferRelPath}
+                                        ariaLabel="目标相对路径"
+                                        placeholder="例如：notes/style.md"
+                                        onInput={(val) => {
+                                            setTransferRelPath(val);
+                                            setTransferPathTouched(true);
+                                            setTransferError(null);
+                                        }}
+                                    />
+                                </FormField>
+
+                                {transferExistingDirs.length > 0 ? (
+                                    <div class="ag-row-wrap" style={{ gap: '6px', alignItems: 'center' }}>
+                                        <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
+                                            快捷目录：
+                                        </span>
+                                        <Button
+                                            size="sm"
+                                            variant="secondary"
+                                            onClick={() => {
+                                                setTransferRelPath((prev) => replaceDirectoryKeepingBasename(prev, ''));
+                                                setTransferPathTouched(true);
+                                                setTransferError(null);
+                                            }}
+                                        >
+                                            根目录
+                                        </Button>
+                                        {transferExistingDirs.map((dir) => (
+                                            <Button
+                                                key={dir}
+                                                size="sm"
+                                                variant="secondary"
+                                                onClick={() => {
+                                                    setTransferRelPath((prev) => replaceDirectoryKeepingBasename(prev, dir));
+                                                    setTransferPathTouched(true);
+                                                    setTransferError(null);
+                                                }}
+                                            >
+                                                {dir}
+                                            </Button>
+                                        ))}
+                                    </div>
+                                ) : null}
+
+                                {transferScope === 'workspace_shared'
+                                || (transferScope === 'workspace_custom'
+                                    && !(transferPreview?.ok && isChatBaseWorkspacePath(transferPreview.value.fullPath))) ? (
+                                    <ToggleSwitch
+                                        checked={transferBranchWide}
+                                        label="整局聊天保留（切换回复版本 / 重生成时保留）"
+                                        description="关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。"
+                                        onChange={setTransferBranchWide}
+                                    />
+                                ) : null}
+                            </>
+                        )}
+
+                        {transferIsSameTarget ? (
+                            <div class="ag-banner ag-banner-warning" style={{ fontSize: '12px' }}>
+                                目标路径与当前文件位置完全相同，请修改目标位置或路径后再确认。
+                            </div>
+                        ) : transferWillOverwrite ? (
+                            <div class="ag-banner ag-banner-warning" style={{ fontSize: '12px' }}>
+                                目标位置已存在同名文件，继续操作将覆盖该文件内容。
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
             </ShadowModal>
         </>
     );

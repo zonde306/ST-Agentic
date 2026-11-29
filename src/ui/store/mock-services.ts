@@ -1462,13 +1462,35 @@ export function createMockUIServices(options: MockUIServicesOptions = {}): Agent
                         || (f.target.messageId === target.messageId && f.target.swipeId === target.swipeId)),
             );
             if (existingIdx >= 0) {
+                const existingItem = files[existingIdx];
+                const isNonMessageFile =
+                    existingItem.namespace === 'files' && normalizedPath !== '/output.md';
+                const nextLayerLabel = isNonMessageFile
+                    ? scope === 'preset'
+                        ? '预设参考 (/preset/*)'
+                        : scope === 'global'
+                            ? '全局规范 (/global/*)'
+                            : scope === 'chat_base'
+                                ? existingItem.category === 'instructions'
+                                    ? '聊天规范层 (全分支)'
+                                    : '聊天基底层 (全分支)'
+                                : `L${target.messageId}#${target.swipeId}`
+                    : existingItem.layerLabel;
                 const updated: FileOverrideItem = {
-                    ...files[existingIdx],
+                    ...existingItem,
                     storageScope: scope,
                     content: input.content,
                     target,
-                    source: 'user-edit',
-                    overridden: scope === 'chat_branch' || files[existingIdx].overridden,
+                    layerLabel: nextLayerLabel,
+                    source:
+                        scope === 'preset'
+                            ? 'preset'
+                            : scope === 'global'
+                                ? 'global'
+                                : 'user-edit',
+                    overridden: isNonMessageFile
+                        ? scope === 'chat_branch'
+                        : scope === 'chat_branch' || existingItem.overridden,
                 };
                 files[existingIdx] = updated;
                 return { ...updated };
