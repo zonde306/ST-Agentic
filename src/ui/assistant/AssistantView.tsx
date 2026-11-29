@@ -44,6 +44,7 @@ import {
     resolveConnectionDisplay,
     useAssistantStoreSlice,
 } from './assistant-helpers';
+import { downloadTextFile } from '@/ui/studio/studio-helpers';
 
 type ActivePopover = ComposerPopoverKind | 'sessions';
 
@@ -1117,6 +1118,114 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         void refreshTokenStatus(activeSession.id);
     }, [activeSession, isCompacting, refreshTokenStatus, tokenStatus?.isCompacting]);
 
+    const handleChangeSessionModeById = useCallback(
+        async (sessionId: string, mode: AssistantMode) => {
+            if (activeSession?.id === sessionId) {
+                handleSelectMode(mode);
+                return;
+            }
+            const patch: Partial<Pick<AssistantSession, 'mode' | 'stAdminEnabled'>> =
+                mode !== 'full' ? { mode, stAdminEnabled: false } : { mode };
+            const runtime = store.assistantRuntime;
+            try {
+                if (runtime?.updateSessionConfig) {
+                    const updated = await runtime.updateSessionConfig(sessionId, patch);
+                    if (updated) {
+                        upsertSessionInStore(updated);
+                    } else {
+                        await store.refreshAssistantState();
+                    }
+                } else {
+                    const existing = store
+                        .getSnapshot()
+                        .assistantSessions.find((s) => s.id === sessionId);
+                    if (existing) {
+                        upsertSessionInStore({ ...existing, ...patch });
+                    }
+                }
+                store.pushToast(
+                    `已将对话模式切换为：${ASSISTANT_MODE_META[mode].fullLabel}`,
+                    mode === 'full' ? 'warning' : 'primary',
+                );
+            } catch (err) {
+                store.pushToast(`切换模式失败：${formatErrorMessage(err)}`, 'error');
+            }
+        },
+        [activeSession?.id, handleSelectMode, store, upsertSessionInStore],
+    );
+
+    const handleCompactSessionById = useCallback(
+        (sessionId: string) => {
+            if (store.isAssistantSessionStreaming(sessionId) || isCompacting) {
+                return;
+            }
+            if (activeSession?.id !== sessionId) {
+                store.openAssistantSession(sessionId);
+            }
+            setTopbarRenameRevealed(false);
+            setOpenPopover(null);
+            setCompactError(null);
+            setCompactSummaryPreviewOpen(false);
+            setCompactModalOpen(true);
+            void refreshTokenStatus(sessionId);
+        },
+        [activeSession?.id, isCompacting, refreshTokenStatus, store],
+    );
+
+    const handleExportSessionMarkdown = useCallback(
+        (session: AssistantSession) => {
+            const safeTitle = (session.title || session.id).replace(/[^\w\u4e00-\u9fa5.-]+/g, '_');
+            const lines: string[] = [
+                `# ${session.title || 'Assistant 会话'}`,
+                '',
+                `- 会话 ID: \`${session.id}\``,
+                `- 模式: ${ASSISTANT_MODE_META[session.mode].fullLabel}`,
+                `- 消息数: ${session.messages.length}`,
+                '',
+            ];
+            for (const msg of session.messages) {
+                const heading = msg.role === 'user' ? '## 用户' : '## 助手';
+                lines.push(heading, '', msg.content || '', '');
+            }
+            downloadTextFile(`${safeTitle}.md`, lines.join('\n'), 'text/markdown;charset=utf-8');
+            store.pushToast(`已导出对话 Markdown：${safeTitle}.md`, 'success');
+        },
+        [store],
+    );
+
+    const handleSaveMessageToWorkspaceFile = useCallback(
+        async (_message: AssistantMessage, content: string) => {
+            const trimmed = content.trim();
+            if (!trimmed) {
+                return;
+            }
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const key = `workspace/docs/assistant-${stamp}.md`;
+            const path = `/${key}`;
+            try {
+                await store.services.saveFileOrOverride({
+                    path,
+                    namespace: 'files',
+                    key,
+                    content: trimmed,
+                    target: store.getSnapshot().activeTarget,
+                    storageScope: 'chat_base',
+                });
+                store.pushToast(`已保存到 ${path}`, 'success', 4500, {
+                    label: '打开文件',
+                    onClick: () =>
+                        store.openConsole('files', {
+                            filePath: path,
+                            viewMode: 'edit',
+                        }),
+                });
+            } catch (err) {
+                store.pushToast(`保存到工作区失败：${formatErrorMessage(err)}`, 'error');
+            }
+        },
+        [store],
+    );
+
     const handleRunCompaction = useCallback(
         async (mode: 'fold_only' | 'full') => {
             if (!activeSession || isCompacting || tokenStatus?.isCompacting) {
@@ -1619,6 +1728,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 <SessionListPanel
                     sessions={assistantSessions}
                     selectedSessionId={activeSession?.id ?? null}
+                    streamingSessionId={streamingSessionId}
                     approvalsById={approvalsById}
                     activeUndoCount={activeUndoCount}
                     isMobile
@@ -1626,6 +1736,9 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     onCreateSession={() => void handleCreateSession()}
                     onRenameSession={handleRenameSession}
                     onDeleteSession={(id) => void handleDeleteSession(id)}
+                    onChangeSessionMode={(id, mode) => void handleChangeSessionModeById(id, mode)}
+                    onCompactSession={handleCompactSessionById}
+                    onExportSessionMarkdown={handleExportSessionMarkdown}
                     onOpenUndoModal={() => setUndoModalOpen(true)}
                 />
 
@@ -1988,6 +2101,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                     onContinue={handleContinueLastMessage}
                                     onCompactAndRetryOverflow={handleCompactAndRetryOverflow}
                                     onCopy={handleCopyMessage}
+                                    onSaveToWorkspaceFile={handleSaveMessageToWorkspaceFile}
                                 />
                             );
                         })}
@@ -2242,6 +2356,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         <SessionListPanel
                             sessions={assistantSessions}
                             selectedSessionId={activeSession?.id ?? null}
+                            streamingSessionId={streamingSessionId}
                             approvalsById={approvalsById}
                             activeUndoCount={activeUndoCount}
                             isMobile={false}
@@ -2249,6 +2364,11 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             onCreateSession={() => void handleCreateSession()}
                             onRenameSession={handleRenameSession}
                             onDeleteSession={(id) => void handleDeleteSession(id)}
+                            onChangeSessionMode={(id, mode) =>
+                                void handleChangeSessionModeById(id, mode)
+                            }
+                            onCompactSession={handleCompactSessionById}
+                            onExportSessionMarkdown={handleExportSessionMarkdown}
                             onOpenUndoModal={() => {
                                 setOpenPopover(null);
                                 setUndoModalOpen(true);

@@ -1,4 +1,4 @@
-import type { TargetedEvent } from 'preact';
+import type { ComponentChildren, TargetedEvent } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
     isPlainRecord,
@@ -21,6 +21,7 @@ import {
     Button,
     Card,
     CodeEditor,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
@@ -30,12 +31,17 @@ import {
     TextAreaInput,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
     useIsMobileViewport,
 } from '@/ui/components';
 import {
     IconArrowDown,
     IconArrowUp,
+    IconCheck,
+    IconChevronsDown,
+    IconChevronsUp,
     IconCopy,
+    IconEdit,
     IconExport,
     IconFilter,
     IconImport,
@@ -323,6 +329,44 @@ function RegexLiveComparison({
                 </div>
             </div>
         </div>
+    );
+}
+
+interface RegexRuleListItemProps {
+    ruleId: string;
+    enabled: boolean;
+    selected: boolean;
+    isMobile: boolean;
+    onSelect: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function RegexRuleListItem({
+    ruleId,
+    enabled,
+    selected,
+    isMobile,
+    onSelect,
+    getContextMenu,
+    children,
+}: RegexRuleListItemProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            data-regex-rule-id={ruleId}
+            class={
+                selected && !isMobile
+                    ? 'ag-list-item ag-list-item-active'
+                    : 'ag-list-item'
+            }
+            style={{ opacity: enabled ? 1 : 0.55 }}
+            onClick={onSelect}
+            {...ctxProps}
+        >
+            {children}
+        </button>
     );
 }
 
@@ -627,22 +671,187 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         const stages = getRuleStages(rule);
                         const shownStages = stages.slice(0, 2);
                         const extraStageCount = stages.length - shownStages.length;
+                        const totalCount = activePreset.regexRules.length;
+                        const selectRule = () => {
+                            setSelectedRuleId(rule.id);
+                            if (isMobile) {
+                                setDetailOpen(true);
+                            }
+                        };
                         return (
-                            <button
+                            <RegexRuleListItem
                                 key={rule.id}
-                                type="button"
-                                class={
-                                    selected && !isMobile
-                                        ? 'ag-list-item ag-list-item-active'
-                                        : 'ag-list-item'
-                                }
-                                style={{ opacity: rule.enabled ? 1 : 0.55 }}
-                                onClick={() => {
-                                    setSelectedRuleId(rule.id);
-                                    if (isMobile) {
-                                        setDetailOpen(true);
-                                    }
-                                }}
+                                ruleId={rule.id}
+                                enabled={rule.enabled}
+                                selected={selected}
+                                isMobile={isMobile}
+                                onSelect={selectRule}
+                                getContextMenu={() => ({
+                                    ariaLabel: `正则规则 ${rule.name} 操作菜单`,
+                                    headerLabel: rule.name,
+                                    items: [
+                                        {
+                                            id: 'edit',
+                                            label: '编辑规则',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: selectRule,
+                                        },
+                                        {
+                                            id: 'toggle-enabled',
+                                            label: rule.enabled ? '停用规则' : '启用规则',
+                                            icon: <IconCheck size={15} />,
+                                            checked: rule.enabled,
+                                            onSelect: () => {
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    regexRules: preset.regexRules.map((r) =>
+                                                        r.id === rule.id
+                                                            ? { ...r, enabled: !r.enabled }
+                                                            : r,
+                                                    ),
+                                                }));
+                                                store.pushToast(
+                                                    `${rule.enabled ? '已停用' : '已启用'}正则规则：${rule.name}`,
+                                                    'primary',
+                                                );
+                                            },
+                                        },
+                                        {
+                                            id: 'duplicate',
+                                            label: '复制规则',
+                                            icon: <IconCopy size={15} />,
+                                            onSelect: () => {
+                                                const copyId = allocateUniqueId(
+                                                    `${rule.id}_copy`,
+                                                    activePreset.regexRules.map((r) => r.id),
+                                                    'regex_copy',
+                                                );
+                                                const clone: RegexRule = {
+                                                    ...rule,
+                                                    id: copyId,
+                                                    name: `${rule.name} (副本)`,
+                                                    ...(rule.stages
+                                                        ? { stages: [...rule.stages] }
+                                                        : {}),
+                                                };
+                                                mutatePreset((preset) => {
+                                                    const next = [...preset.regexRules];
+                                                    next.splice(index + 1, 0, clone);
+                                                    return { ...preset, regexRules: next };
+                                                });
+                                                setSelectedRuleId(clone.id);
+                                                store.pushToast(
+                                                    `已复制正则规则：${clone.name}`,
+                                                    'success',
+                                                );
+                                            },
+                                        },
+                                        {
+                                            id: 'move-top',
+                                            label: '置顶',
+                                            sectionLabel: '排序',
+                                            separatorBefore: true,
+                                            icon: <IconChevronsUp size={15} />,
+                                            disabled: index <= 0,
+                                            onSelect: () =>
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    regexRules: moveArrayItem(
+                                                        preset.regexRules,
+                                                        index,
+                                                        0,
+                                                    ),
+                                                })),
+                                        },
+                                        {
+                                            id: 'move-up',
+                                            label: '上移一位',
+                                            icon: <IconArrowUp size={15} />,
+                                            disabled: index <= 0,
+                                            onSelect: () =>
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    regexRules: moveArrayItem(
+                                                        preset.regexRules,
+                                                        index,
+                                                        index - 1,
+                                                    ),
+                                                })),
+                                        },
+                                        {
+                                            id: 'move-down',
+                                            label: '下移一位',
+                                            icon: <IconArrowDown size={15} />,
+                                            disabled: index >= totalCount - 1,
+                                            onSelect: () =>
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    regexRules: moveArrayItem(
+                                                        preset.regexRules,
+                                                        index,
+                                                        index + 1,
+                                                    ),
+                                                })),
+                                        },
+                                        {
+                                            id: 'move-bottom',
+                                            label: '置底',
+                                            icon: <IconChevronsDown size={15} />,
+                                            disabled: index >= totalCount - 1,
+                                            onSelect: () =>
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    regexRules: moveArrayItem(
+                                                        preset.regexRules,
+                                                        index,
+                                                        preset.regexRules.length - 1,
+                                                    ),
+                                                })),
+                                        },
+                                        {
+                                            id: 'copy-pattern',
+                                            label: '复制正则表达式',
+                                            separatorBefore: true,
+                                            icon: <IconCopy size={15} />,
+                                            disabled: !rule.pattern,
+                                            onSelect: () => {
+                                                void copyTextToClipboard(rule.pattern).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? '已复制正则表达式' : '剪贴板不可用',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'export-single',
+                                            label: '导出单条规则 JSON',
+                                            icon: <IconExport size={15} />,
+                                            onSelect: () => {
+                                                const safeName = (rule.name || rule.id).replace(
+                                                    /[^\w.-]+/g,
+                                                    '_',
+                                                );
+                                                downloadTextFile(
+                                                    `${safeName}.regex.json`,
+                                                    JSON.stringify(rule, null, 2),
+                                                );
+                                                store.pushToast(
+                                                    `已导出 ${rule.name}`,
+                                                    'success',
+                                                );
+                                            },
+                                        },
+                                        {
+                                            id: 'delete',
+                                            label: '删除规则',
+                                            separatorBefore: true,
+                                            danger: true,
+                                            icon: <IconTrash size={15} />,
+                                            onSelect: () => handleDeleteRule(rule),
+                                        },
+                                    ],
+                                })}
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title">
@@ -668,7 +877,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         {rule.pattern || '(空模式)'}
                                     </span>
                                 </div>
-                            </button>
+                            </RegexRuleListItem>
                         );
                     })
                 )}

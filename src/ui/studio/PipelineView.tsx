@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { resolveActivePreset } from '@/core/config';
 import { buildWorldInfoTriggerRuleId, DecoratorCompiler } from '@/core/triggers';
 import type {
@@ -15,6 +15,7 @@ import {
     Button,
     Card,
     CodeEditor,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
@@ -22,11 +23,15 @@ import {
     SelectInput,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
     useIsMobileViewport,
 } from '@/ui/components';
 import {
     IconCheck,
+    IconCopy,
+    IconEdit,
     IconGitBranch,
+    IconLayers,
     IconPlay,
     IconPlus,
     IconRefresh,
@@ -34,12 +39,14 @@ import {
 } from '@/ui/components/Icons';
 import {
     type ConsoleViewProps,
+    type DeepLinkState,
     useAppStore,
     useAppStoreInstance,
 } from '@/ui/store';
 import { PresetManagerPanel } from './PresetManagerPanel';
 import {
     allocateUniqueId,
+    copyTextToClipboard,
     useDraftNumber,
     useDraftString,
     useDraftTagList,
@@ -296,6 +303,93 @@ type PipelineSelection =
     | { kind: 'preset_rule'; ruleId: string }
     | { kind: 'scanned_wi'; vfsPath: string };
 
+type PipelineMasterEntry =
+    | { kind: 'preset_rule'; key: string; order: number; rule: TriggerRule }
+    | { kind: 'scanned_wi'; key: string; order: number; lore: ClassifiedLoreEntry; rule: TriggerRule };
+
+interface PipelineMasterRuleButtonProps {
+    entry: PipelineMasterEntry;
+    isSelected: boolean;
+    isMobile: boolean;
+    onSelect: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+}
+
+function PipelineMasterRuleButton({
+    entry,
+    isSelected,
+    isMobile,
+    onSelect,
+    getContextMenu,
+}: PipelineMasterRuleButtonProps) {
+    const r = entry.rule;
+    const events = r.events ?? [];
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            class={
+                isSelected && !isMobile
+                    ? 'ag-list-item ag-list-item-active'
+                    : 'ag-list-item'
+            }
+            data-pipeline-rule-id={r.id}
+            data-pipeline-rule-events={events.length > 0 ? events.join(',') : undefined}
+            style={{
+                opacity: r.enabled ? 1 : 0.55,
+                minHeight: '48px',
+            }}
+            onClick={onSelect}
+            {...ctxProps}
+        >
+            <div
+                class="ag-row-wrap"
+                style={{ justifyContent: 'space-between', width: '100%' }}
+            >
+                <span class="ag-list-item-title">
+                    #{r.order} · {r.label}
+                </span>
+                <Badge tone={barrierTone(r.barrier)} title={`barrier: ${r.barrier}`}>
+                    {barrierShortLabel(r.barrier)}
+                </Badge>
+            </div>
+            {events.length > 0 ? (
+                <div class="ag-row-wrap" style={{ gap: '4px', marginTop: '2px' }}>
+                    {events.slice(0, 2).map((ev) => (
+                        <Badge
+                            key={ev}
+                            tone={getTriggerEventTone(ev)}
+                            className="ag-mono"
+                            title={TRIGGER_EVENT_META_MAP.get(ev)?.desc ?? ev}
+                        >
+                            on:{ev}
+                        </Badge>
+                    ))}
+                    {events.length > 2 ? (
+                        <Badge
+                            tone="neutral"
+                            title={events.map((ev) => `on:${ev}`).join('、')}
+                        >
+                            +{events.length - 2}
+                        </Badge>
+                    ) : null}
+                </div>
+            ) : null}
+            <div class="ag-list-item-meta">
+                <span>
+                    {entry.kind === 'scanned_wi'
+                        ? '来自世界书（自动识别）'
+                        : r.source === 'worldinfo'
+                            ? '来自世界书（已导入）'
+                            : '预设自带任务'}
+                    {r.groupName ? ` · 合并组 ${r.groupName}` : ''}
+                </span>
+                <span>{conditionSummary(r.condition)}</span>
+            </div>
+        </button>
+    );
+}
+
 /**
  * View ⑤: 4-Phase Trigger Pipeline (`tabId: 'pipeline'`).
  * Merges preset `TriggerRule`s and scanned WI `@@` decorator entries across
@@ -309,6 +403,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
 
     const settings = useAppStore((s) => s.settings);
     const activeTarget = useAppStore((s) => s.activeTarget);
+    const deepLink = useAppStore((s) => s.deepLink);
     const activePreset = resolveActivePreset(settings);
 
     const [loreEntries, setLoreEntries] = useState<ClassifiedLoreEntry[]>([]);
@@ -317,6 +412,23 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
     const [detailOpen, setDetailOpen] = useState(false);
     const [runningRuleId, setRunningRuleId] = useState<string | null>(null);
     const [listViewMode, setListViewMode] = useState<PipelineListViewMode>('all');
+    const lastDeepLinkRef = useRef<DeepLinkState | null>(null);
+
+    useEffect(() => {
+        if (!deepLink || deepLink === lastDeepLinkRef.current) {
+            return;
+        }
+        if (
+            deepLink.triggerId
+            && activePreset.triggers.some((t) => t.id === deepLink.triggerId)
+        ) {
+            lastDeepLinkRef.current = deepLink;
+            setSelection({ kind: 'preset_rule', ruleId: deepLink.triggerId });
+            if (isMobile) {
+                setDetailOpen(true);
+            }
+        }
+    }, [deepLink, activePreset.triggers, isMobile]);
 
     const hasValidTarget =
         Number.isInteger(activeTarget.messageId)
@@ -711,7 +823,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
     );
 
     const renderMasterRuleButton = (
-        entry: (typeof allMasterEntries)[number],
+        entry: PipelineMasterEntry,
         keyPrefix = '',
     ) => {
         const isSelected =
@@ -722,84 +834,188 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 && selection?.kind === 'scanned_wi'
                 && selection.vfsPath === entry.key);
         const r = entry.rule;
-        const events = r.events ?? [];
+        const selectEntry = () => {
+            if (entry.kind === 'preset_rule') {
+                setSelection({ kind: 'preset_rule', ruleId: r.id });
+            } else {
+                setSelection({ kind: 'scanned_wi', vfsPath: entry.key });
+            }
+            if (isMobile) {
+                setDetailOpen(true);
+            }
+        };
+
+        const getContextMenu = (): ContextMenuDescriptor => {
+            if (entry.kind === 'scanned_wi') {
+                return {
+                    ariaLabel: `世界书任务 ${r.label} 操作菜单`,
+                    headerLabel: r.label,
+                    items: [
+                        {
+                            id: 'view-details',
+                            label: '查看识别详情',
+                            icon: <IconEdit size={15} />,
+                            onSelect: selectEntry,
+                        },
+                        {
+                            id: 'import-preset',
+                            label: '导入到预设中编辑',
+                            icon: <IconPlus size={15} />,
+                            onSelect: () => handleImportScannedRule(r),
+                        },
+                        {
+                            id: 'copy-wi-path',
+                            label: '复制世界书路径',
+                            separatorBefore: true,
+                            icon: <IconCopy size={15} />,
+                            onSelect: () => {
+                                void copyTextToClipboard(entry.key).then((ok) => {
+                                    store.pushToast(
+                                        ok ? '已复制世界书虚拟路径' : '复制失败，请手动复制',
+                                        ok ? 'success' : 'warning',
+                                    );
+                                });
+                            },
+                        },
+                        {
+                            id: 'open-wi-router',
+                            label: '打开世界书分类页',
+                            icon: <IconLayers size={15} />,
+                            onSelect: () => store.openConsole('wi'),
+                        },
+                    ],
+                };
+            }
+
+            const copyText =
+                r.kind === 'script'
+                    ? (r.scriptCode ?? '')
+                    : (r.instructionTemplate ?? '');
+
+            return {
+                ariaLabel: `自动任务 ${r.label} 操作菜单`,
+                headerLabel: r.label,
+                items: [
+                    {
+                        id: 'edit',
+                        label: '编辑任务',
+                        icon: <IconEdit size={15} />,
+                        onSelect: selectEntry,
+                    },
+                    ...(r.phase === 'after_turn'
+                        ? [
+                              {
+                                  id: 'run-now',
+                                  label: `立即对 ${targetLabel} 运行`,
+                                  icon: <IconPlay size={15} />,
+                                  disabled: !hasValidTarget || runningRuleId !== null,
+                                  onSelect: () => {
+                                      void handleRunRule(r);
+                                  },
+                              },
+                          ]
+                        : []),
+                    {
+                        id: 'toggle-enabled',
+                        label: r.enabled ? '停用任务' : '启用任务',
+                        icon: <IconCheck size={15} />,
+                        checked: r.enabled,
+                        onSelect: () => {
+                            mutatePreset((preset) => ({
+                                ...preset,
+                                triggers: withUpdatedTrigger(preset.triggers, r.id, (t) => ({
+                                    ...t,
+                                    enabled: !t.enabled,
+                                })),
+                            }));
+                            store.pushToast(
+                                `${r.enabled ? '已停用' : '已启用'}自动任务：${r.label}`,
+                                'primary',
+                            );
+                        },
+                    },
+                    {
+                        id: 'duplicate',
+                        label: '复制任务',
+                        icon: <IconCopy size={15} />,
+                        onSelect: () => {
+                            const nextId = allocateUniqueId(
+                                `${r.id}_copy`,
+                                activePreset.triggers.map((t) => t.id),
+                                'trigger_copy',
+                            );
+                            const clone: TriggerRule = {
+                                ...r,
+                                id: nextId,
+                                label: `${r.label} (副本)`,
+                                source: 'preset',
+                                ...(r.events ? { events: [...r.events] } : {}),
+                            };
+                            mutatePreset((preset) => ({
+                                ...preset,
+                                triggers: [...preset.triggers, clone],
+                            }));
+                            setSelection({ kind: 'preset_rule', ruleId: clone.id });
+                            store.pushToast(`已复制自动任务：${clone.label}`, 'success');
+                        },
+                    },
+                    ...PIPELINE_PHASES.map((phaseMeta, phaseIdx) => ({
+                        id: `move-phase-${phaseMeta.id}`,
+                        label: phaseMeta.title,
+                        sectionLabel: phaseIdx === 0 ? '移动到阶段' : undefined,
+                        separatorBefore: phaseIdx === 0,
+                        icon: <IconGitBranch size={15} />,
+                        checked: r.phase === phaseMeta.id,
+                        onSelect: () => {
+                            mutatePreset((preset) => ({
+                                ...preset,
+                                triggers: withUpdatedTrigger(preset.triggers, r.id, (t) => ({
+                                    ...t,
+                                    phase: phaseMeta.id,
+                                })),
+                            }));
+                            store.pushToast(
+                                `已将「${r.label}」移动至 ${phaseMeta.title}`,
+                                'primary',
+                            );
+                        },
+                    })),
+                    {
+                        id: 'copy-script-or-instruction',
+                        label: r.kind === 'script' ? '复制脚本代码' : '复制任务指令',
+                        separatorBefore: true,
+                        icon: <IconCopy size={15} />,
+                        disabled: !copyText,
+                        onSelect: () => {
+                            void copyTextToClipboard(copyText).then((ok) => {
+                                store.pushToast(
+                                    ok ? '已复制任务内容' : '复制失败，请手动复制',
+                                    ok ? 'success' : 'warning',
+                                );
+                            });
+                        },
+                    },
+                    {
+                        id: 'delete',
+                        label: '删除自动任务',
+                        separatorBefore: true,
+                        danger: true,
+                        icon: <IconTrash size={15} />,
+                        onSelect: () => handleDeleteRule(r),
+                    },
+                ],
+            };
+        };
+
         return (
-            <button
+            <PipelineMasterRuleButton
                 key={`${keyPrefix}${entry.key}`}
-                type="button"
-                class={
-                    isSelected && !isMobile
-                        ? 'ag-list-item ag-list-item-active'
-                        : 'ag-list-item'
-                }
-                data-pipeline-rule-id={r.id}
-                data-pipeline-rule-events={events.length > 0 ? events.join(',') : undefined}
-                style={{
-                    opacity: r.enabled ? 1 : 0.55,
-                    minHeight: '48px',
-                }}
-                onClick={() => {
-                    if (entry.kind === 'preset_rule') {
-                        setSelection({
-                            kind: 'preset_rule',
-                            ruleId: r.id,
-                        });
-                    } else {
-                        setSelection({
-                            kind: 'scanned_wi',
-                            vfsPath: entry.key,
-                        });
-                    }
-                    if (isMobile) {
-                        setDetailOpen(true);
-                    }
-                }}
-            >
-                <div
-                    class="ag-row-wrap"
-                    style={{ justifyContent: 'space-between', width: '100%' }}
-                >
-                    <span class="ag-list-item-title">
-                        #{r.order} · {r.label}
-                    </span>
-                    <Badge tone={barrierTone(r.barrier)} title={`barrier: ${r.barrier}`}>
-                        {barrierShortLabel(r.barrier)}
-                    </Badge>
-                </div>
-                {events.length > 0 ? (
-                    <div class="ag-row-wrap" style={{ gap: '4px', marginTop: '2px' }}>
-                        {events.slice(0, 2).map((ev) => (
-                            <Badge
-                                key={ev}
-                                tone={getTriggerEventTone(ev)}
-                                className="ag-mono"
-                                title={TRIGGER_EVENT_META_MAP.get(ev)?.desc ?? ev}
-                            >
-                                on:{ev}
-                            </Badge>
-                        ))}
-                        {events.length > 2 ? (
-                            <Badge
-                                tone="neutral"
-                                title={events.map((ev) => `on:${ev}`).join('、')}
-                            >
-                                +{events.length - 2}
-                            </Badge>
-                        ) : null}
-                    </div>
-                ) : null}
-                <div class="ag-list-item-meta">
-                    <span>
-                        {entry.kind === 'scanned_wi'
-                            ? '来自世界书（自动识别）'
-                            : r.source === 'worldinfo'
-                                ? '来自世界书（已导入）'
-                                : '预设自带任务'}
-                        {r.groupName ? ` · 合并组 ${r.groupName}` : ''}
-                    </span>
-                    <span>{conditionSummary(r.condition)}</span>
-                </div>
-            </button>
+                entry={entry}
+                isSelected={isSelected}
+                isMobile={isMobile}
+                onSelect={selectEntry}
+                getContextMenu={getContextMenu}
+            />
         );
     };
 

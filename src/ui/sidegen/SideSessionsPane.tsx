@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { resolveActivePreset } from '@/core/config';
 import { applyRegexRules } from '@/core/regex';
@@ -10,6 +11,7 @@ import type {
 import {
     Badge,
     Button,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MediaAttachmentGallery,
@@ -19,10 +21,14 @@ import {
     TextAreaInput,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
 } from '@/ui/components';
 import {
     IconCopy,
     IconDatabase,
+    IconEye,
+    IconFileText,
+    IconPlay,
     IconPlus,
     IconRefresh,
     IconTrash,
@@ -43,6 +49,29 @@ import {
 export interface SideSessionsPaneProps {
     store: AppStore;
     isMobile: boolean;
+}
+
+interface SideSessionCardProps {
+    sessionId: string;
+    getContextMenu: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function SideSessionCard({
+    sessionId,
+    getContextMenu,
+    children,
+}: SideSessionCardProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <article
+            class="ag-side-session-card"
+            data-side-session-id={sessionId}
+            {...ctxProps}
+        >
+            {children}
+        </article>
+    );
 }
 
 type ScopeFilter = 'all' | SideSessionScope;
@@ -374,10 +403,85 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                         ?? session.connectionId);
 
                             return (
-                                <article
+                                <SideSessionCard
                                     key={session.id}
-                                    class="ag-side-session-card"
-                                    data-side-session-id={session.id}
+                                    sessionId={session.id}
+                                    getContextMenu={() => ({
+                                        ariaLabel: `支线对话 ${session.title} 操作菜单`,
+                                        headerLabel: `${session.title} (${session.id})`,
+                                        items: [
+                                            {
+                                                id: 'view-transcript',
+                                                label: `查看对话记录 (${session.turns} 轮)`,
+                                                icon: <IconEye size={15} />,
+                                                onSelect: () => void handleViewTranscript(session),
+                                            },
+                                            {
+                                                id: 'open-sdk',
+                                                label: '在「接口调试」中发消息',
+                                                icon: <IconPlay size={15} />,
+                                                onSelect: () =>
+                                                    store.openConsole('sidegen', {
+                                                        sideGenSubTab: 'sdk',
+                                                        sideSessionId: session.id,
+                                                    }),
+                                            },
+                                            {
+                                                id: 'compact',
+                                                label: '立即压缩历史',
+                                                icon: <IconRefresh size={15} />,
+                                                disabled: Boolean(compactingId),
+                                                onSelect: () => void handleCompact(session),
+                                            },
+                                            ...(session.autoBridge?.path
+                                                ? [
+                                                      {
+                                                          id: 'open-clue',
+                                                          label: '打开关联暗线笔记',
+                                                          icon: <IconFileText size={15} />,
+                                                          onSelect: () =>
+                                                              store.openSideClue(
+                                                                  session.autoBridge!.path,
+                                                              ),
+                                                      },
+                                                  ]
+                                                : []),
+                                            {
+                                                id: 'copy-id',
+                                                label: '复制对话 ID',
+                                                separatorBefore: true,
+                                                icon: <IconCopy size={15} />,
+                                                onSelect: () => {
+                                                    void copyTextSafe(session.id).then((ok) => {
+                                                        store.pushToast(
+                                                            ok
+                                                                ? `已复制对话 ID：${session.id}`
+                                                                : '复制失败',
+                                                            ok ? 'success' : 'warning',
+                                                        );
+                                                    });
+                                                },
+                                            },
+                                            {
+                                                id: 'delete',
+                                                label: '删除支线对话',
+                                                separatorBefore: true,
+                                                danger: true,
+                                                disabled: Boolean(deletingId),
+                                                icon: <IconTrash size={15} />,
+                                                onSelect: () => {
+                                                    store.openModal({
+                                                        kind: 'confirm',
+                                                        title: '删除支线对话确认',
+                                                        message: `确定删除支线对话「${session.title}」(${session.id}) 吗？`,
+                                                        confirmLabel: '确认删除',
+                                                        tone: 'danger',
+                                                        onConfirm: () => handleDelete(session),
+                                                    });
+                                                },
+                                            },
+                                        ],
+                                    })}
                                 >
                                     <div class="ag-side-session-header">
                                         <div class="ag-min-w-0" style={{ flex: '1 1 240px' }}>
@@ -541,7 +645,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                             缓存命中 {session.lastCacheHitRate ?? '—'}
                                         </span>
                                     </div>
-                                </article>
+                                </SideSessionCard>
                             );
                         })}
                     </div>

@@ -1960,6 +1960,187 @@ textarea:focus-visible {
     background: color-mix(in srgb, var(--error) 10%, transparent);
 }
 
+/* In-Place Context Menu (Right-click / Touch Long-Press) */
+[data-ag-ctx-trigger="true"] {
+    -webkit-touch-callout: none;
+}
+
+[data-context-open="true"] {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 55%, transparent) !important;
+    background: color-mix(in srgb, var(--primary) 8%, transparent) !important;
+}
+
+.ag-ctx-menu {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 75;
+    min-width: 212px;
+    max-width: min(304px, calc(100vw - 16px));
+    max-height: min(380px, calc(100dvh - 16px));
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: 4px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+    box-shadow: var(--shadow-md);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    animation: ag-menu-in var(--dur-fast) var(--ease);
+    -webkit-touch-callout: none;
+    user-select: none;
+}
+
+.ag-ctx-menu-header {
+    padding: 6px 10px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    border-bottom: 1px solid var(--card-border);
+    margin-bottom: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ag-ctx-menu-section {
+    padding: 4px 10px 2px;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: var(--subtle-foreground);
+    user-select: none;
+}
+
+.ag-ctx-menu-separator {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--card-border);
+    flex-shrink: 0;
+}
+
+.ag-ctx-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 6px 10px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.ag-ctx-menu-item-with-desc {
+    align-items: flex-start;
+    padding: 8px 10px;
+}
+
+.ag-ctx-menu-item:hover:not(:disabled),
+.ag-ctx-menu-item:focus-visible {
+    background: var(--hover);
+    outline: none;
+}
+
+.ag-ctx-menu-item:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+}
+
+.ag-ctx-menu-item:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.ag-ctx-menu-item-checked {
+    color: var(--primary);
+}
+
+.ag-ctx-menu-item-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+}
+
+.ag-ctx-menu-item-checked .ag-ctx-menu-item-icon {
+    color: var(--primary);
+}
+
+.ag-ctx-menu-item-with-desc .ag-ctx-menu-item-icon {
+    margin-top: 2px;
+}
+
+.ag-ctx-menu-item-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.ag-ctx-menu-item-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: inherit;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ag-ctx-menu-item-desc {
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+    overflow-wrap: anywhere;
+}
+
+.ag-ctx-menu-item-badge {
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border-radius: var(--radius-xs);
+    background: var(--secondary);
+    color: var(--muted-foreground);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.ag-ctx-menu-item-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--primary);
+    flex-shrink: 0;
+}
+
+.ag-ctx-menu-item-danger,
+.ag-ctx-menu-item-danger .ag-ctx-menu-item-icon {
+    color: var(--error);
+}
+
+.ag-ctx-menu-item-danger:hover:not(:disabled),
+.ag-ctx-menu-item-danger:focus-visible {
+    background: color-mix(in srgb, var(--error) 10%, transparent);
+}
+
 /* Modal Inside Shadow DOM */
 .ag-modal-backdrop {
     position: absolute;
@@ -6769,6 +6950,17 @@ textarea:focus-visible {
     }
 
     .ag-split-menu-item {
+        min-height: 40px;
+    }
+
+    .ag-ctx-menu {
+        min-width: min(212px, calc(100vw - 16px));
+        max-width: calc(100vw - 16px);
+        max-height: calc(100dvh - 16px);
+        box-shadow: var(--shadow-sm);
+    }
+
+    .ag-ctx-menu-item {
         min-height: 40px;
     }
 

@@ -276,6 +276,13 @@ Dark 主题阴影以**内描边高光 + 深阴影**组合呈现（`inset 0 1px 0
 - 菜单项：40px 高、圆角 `--radius-sm`、13px；悬停 `--hover`；危险项 `--error` 文字，前置分隔线。
 - 交互：点击外部 / `Esc` / 选择后关闭；`role="menu"` + `role="menuitem"`。
 
+### 3.9b 原位右键 / 长按菜单 `ContextMenu`（新增）
+
+- 触发器：`useContextMenuTrigger` 绑定桌面端 `contextmenu`（及键盘 `ContextMenu` / `Shift+F10`）与触屏/触控笔 `460ms` 长按（滑动 `> 8px` 取消，触发后拦截合成 `click`；输入框与非空划词选区放行原生菜单）。
+- 面板：桌面端与移动端 `< 768px` 统一采用原位浮层 `.ag-ctx-menu`（`position: fixed` + 包含块原点探测，钳制在 `visualViewport` 安全边距 `8px` 内，最大高 `min(380px, calc(100dvh - 16px))` 内部滚动），`--card` 底、1px `--border`、圆角 `--radius-lg`、`--shadow-md`。
+- 菜单项：`.ag-ctx-menu-item` 热区 `>= 40×40px`；支持可选顶部条目摘要头 `.ag-ctx-menu-header`、分组标题 `.ag-ctx-menu-section`、分隔线 `.ag-ctx-menu-separator`、勾选态 `checked` 与危险项 `.ag-ctx-menu-item-danger`；触发源附带 `[data-context-open="true"]` 临时主色描边高亮。
+- 交互：支持 `ArrowUp / ArrowDown / Home / End` 键盘导航、外部点击 / 外部滚动 / `Esc` 关闭（阻止 `Esc` 冒泡关闭外层模态框）。
+
 ### 3.10 模态框 `ShadowModal`
 
 - 背板：`color-mix(--background 70%, transparent)` + 桌面端 `blur(6px)`（移动端关闭模糊）。

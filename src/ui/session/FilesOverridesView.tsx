@@ -6,6 +6,7 @@ import {
     Badge,
     Button,
     CodeEditor,
+    type ContextMenuDescriptor,
     DiffViewer,
     type DiffViewerLine,
     EmptyState,
@@ -16,6 +17,7 @@ import {
     ShadowModal,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
 } from '@/ui/components';
 import {
     IconCheck,
@@ -23,6 +25,7 @@ import {
     IconCopy,
     IconEdit,
     IconExport,
+    IconEye,
     IconFiles,
     IconFolder,
     IconImport,
@@ -168,6 +171,117 @@ function matchDeepLinkItem(item: FileOverrideItem, filePath: string): boolean {
     return item.path === filePath || item.id === filePath || item.key === filePath;
 }
 
+function canDeleteFileItem(item: FileOverrideItem | null | undefined): boolean {
+    return Boolean(
+        item
+        && item.writable
+        && (item.overridden
+            || item.storageScope === 'chat_base'
+            || item.storageScope === 'preset'
+            || item.storageScope === 'global'
+            || item.category === 'workspace'
+            || item.category === 'instructions'),
+    );
+}
+
+interface FileOverrideRowProps {
+    item: FileOverrideItem;
+    isActive: boolean;
+    isMobile: boolean;
+    isTargetMatch: boolean;
+    onSelect: (item: FileOverrideItem) => void;
+    getContextMenu: (item: FileOverrideItem) => ContextMenuDescriptor;
+}
+
+function FileOverrideRow({
+    item,
+    isActive,
+    isMobile,
+    isTargetMatch,
+    onSelect,
+    getContextMenu,
+}: FileOverrideRowProps) {
+    const ctxProps = useContextMenuTrigger(() => getContextMenu(item));
+
+    return (
+        <button
+            type="button"
+            class={
+                isActive && !isMobile
+                    ? 'ag-list-item ag-list-item-active'
+                    : 'ag-list-item'
+            }
+            data-file-item-id={item.id}
+            data-file-path={item.path}
+            onClick={() => onSelect(item)}
+            {...ctxProps}
+        >
+            <div class="ag-row" style={{ justifyContent: 'space-between', minWidth: 0, width: '100%' }}>
+                <span
+                    class="ag-list-item-title ag-mono"
+                    style={{
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                    }}
+                    title={item.path}
+                >
+                    {item.path}
+                </span>
+                <span style={{ flexShrink: 0 }}>
+                    <Badge tone={getCategoryTone(item.category)}>
+                        {getCategoryLabel(item.category)}
+                    </Badge>
+                </span>
+            </div>
+            <div class="ag-list-item-meta">
+                <span
+                    style={{
+                        minWidth: 0,
+                        flexShrink: 0,
+                        maxWidth: '42%',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                    }}
+                    title={item.source}
+                >
+                    {item.source}
+                </span>
+                <span
+                    class="ag-row"
+                    style={{
+                        gap: '4px',
+                        minWidth: 0,
+                        flex: '0 1 auto',
+                        overflow: 'hidden',
+                    }}
+                >
+                    {isInstructionIndexPath(item.path) ? (
+                        <span style={{ flexShrink: 0 }}>
+                            <Badge tone="primary">索引</Badge>
+                        </span>
+                    ) : null}
+                    {isTargetMatch ? (
+                        <span style={{ flexShrink: 0 }}>
+                            <Badge tone="primary">定位</Badge>
+                        </span>
+                    ) : null}
+                    {item.renderedOnlyOverride ? (
+                        <span style={{ flexShrink: 0 }}>
+                            <Badge tone="warning">仅模板展开</Badge>
+                        </span>
+                    ) : null}
+                    <Badge tone={item.overridden ? 'success' : 'neutral'} title={item.layerLabel}>
+                        {item.layerLabel}
+                    </Badge>
+                </span>
+            </div>
+        </button>
+    );
+}
+
 export function isUnmodifiedWorldInfoItem(item: FileOverrideItem): boolean {
     if (item.category !== 'worldinfo') {
         return false;
@@ -253,6 +367,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
     const [uploadDropActive, setUploadDropActive] = useState(false);
 
     const [transferModalMode, setTransferModalMode] = useState<FileTransferMode | null>(null);
+    const [transferTargetItem, setTransferTargetItem] = useState<FileOverrideItem | null>(null);
     const [transferSourceScope, setTransferSourceScope] = useState<FileDestinationScope>('workspace_docs');
     const [transferSourceRelPath, setTransferSourceRelPath] = useState('');
     const [transferScope, setTransferScope] = useState<FileDestinationScope>('workspace_docs');
@@ -462,23 +577,33 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         }
     };
 
-    const handleCopy = async () => {
-        if (!selectedItem) {
+    const handleCopy = async (targetItem: FileOverrideItem | null = selectedItem) => {
+        if (!targetItem) {
             return;
         }
-        const ok = await copyTextToClipboard(draftContent);
+        const text = targetItem.id === selectedItem?.id ? draftContent : targetItem.content;
+        const ok = await copyTextToClipboard(text);
         store.pushToast(
-            ok ? `已复制 ${selectedItem.path} 内容到剪贴板` : '剪贴板不可用，复制失败',
+            ok ? `已复制 ${targetItem.path} 内容到剪贴板` : '剪贴板不可用，复制失败',
             ok ? 'success' : 'warning',
         );
     };
 
-    const handleDownloadSelected = () => {
-        if (!selectedItem) {
+    const handleCopyPath = async (targetItem: FileOverrideItem) => {
+        const ok = await copyTextToClipboard(targetItem.path);
+        store.pushToast(
+            ok ? `已复制路径：${targetItem.path}` : '剪贴板不可用，复制失败',
+            ok ? 'success' : 'warning',
+        );
+    };
+
+    const handleDownloadSelected = (targetItem: FileOverrideItem | null = selectedItem) => {
+        if (!targetItem) {
             return;
         }
-        const filename = resolveBasename(selectedItem.path);
-        const ok = downloadTextFile(filename, draftContent, resolveMimeType(selectedItem.path));
+        const text = targetItem.id === selectedItem?.id ? draftContent : targetItem.content;
+        const filename = resolveBasename(targetItem.path);
+        const ok = downloadTextFile(filename, text, resolveMimeType(targetItem.path));
         store.pushToast(
             ok ? `已导出 ${filename}` : '当前环境不支持文件导出',
             ok ? 'success' : 'warning',
@@ -811,17 +936,22 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
     };
 
     const canManageSelected = canManageFileItem(selectedItem);
+    const activeTransferItem = transferTargetItem ?? selectedItem;
 
-    const handleOpenTransferModal = (mode: FileTransferMode) => {
-        if (!selectedItem || !canManageFileItem(selectedItem)) {
+    const handleOpenTransferModal = (
+        mode: FileTransferMode,
+        targetItem: FileOverrideItem | null = selectedItem,
+    ) => {
+        if (!targetItem || !canManageFileItem(targetItem)) {
             return;
         }
-        const inferred = inferScopeAndRelPath(selectedItem);
+        const inferred = inferScopeAndRelPath(targetItem);
+        setTransferTargetItem(targetItem);
         setTransferSourceScope(inferred.scope);
         setTransferSourceRelPath(inferred.relPath);
         setTransferScope(inferred.scope);
         setTransferBranchWide(inferred.branchWide);
-        setTransferRenameInput(resolveBasename(selectedItem.path));
+        setTransferRenameInput(resolveBasename(targetItem.path));
         setTransferRelPath(mode === 'copy' ? suggestCopyRelPath(inferred.relPath) : inferred.relPath);
         setTransferPathTouched(false);
         setTransferError(null);
@@ -829,30 +959,30 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
     };
 
     const transferPreview: ResolveTargetResult | null = useMemo(() => {
-        if (!selectedItem || !transferModalMode) {
+        if (!activeTransferItem || !transferModalMode) {
             return null;
         }
         if (transferModalMode === 'rename') {
-            return buildRenamedPath(selectedItem, transferRenameInput);
+            return buildRenamedPath(activeTransferItem, transferRenameInput);
         }
         return resolveTargetPathAndScope(transferScope, transferRelPath, transferBranchWide);
-    }, [selectedItem, transferBranchWide, transferModalMode, transferRelPath, transferRenameInput, transferScope]);
+    }, [activeTransferItem, transferBranchWide, transferModalMode, transferRelPath, transferRenameInput, transferScope]);
 
     const transferIsSameTarget = Boolean(
-        selectedItem
+        activeTransferItem
         && transferPreview?.ok
-        && transferPreview.value.fullPath === selectedItem.path
-        && transferPreview.value.storageScope === selectedItem.storageScope,
+        && transferPreview.value.fullPath === activeTransferItem.path
+        && transferPreview.value.storageScope === activeTransferItem.storageScope,
     );
 
     const transferWillOverwrite = Boolean(
-        selectedItem
+        activeTransferItem
         && transferPreview?.ok
         && !transferIsSameTarget
         && items.some(
             (item) =>
                 item.path.toLowerCase() === transferPreview.value.fullPath.toLowerCase()
-                && item.id !== selectedItem.id,
+                && item.id !== activeTransferItem.id,
         ),
     );
 
@@ -862,7 +992,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
     );
 
     const handleConfirmTransfer = async () => {
-        if (!selectedItem || !transferModalMode || !transferPreview || saving) {
+        if (!activeTransferItem || !transferModalMode || !transferPreview || saving) {
             return;
         }
         if (!transferPreview.ok) {
@@ -874,26 +1004,36 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             return;
         }
 
+        const isOperatingOnSelected = activeTransferItem.id === selectedItem?.id;
+        const contentToTransfer = isOperatingOnSelected
+            ? draftContent
+            : activeTransferItem.content;
+
         setSaving(true);
         setTransferError(null);
         try {
-            const sourcePath = selectedItem.path;
+            const sourcePath = activeTransferItem.path;
             const saved = await executeFileTransfer(store.services, {
                 mode: transferModalMode,
-                source: selectedItem,
+                source: activeTransferItem,
                 destination: transferPreview.value,
-                content: draftContent,
+                content: contentToTransfer,
                 target: effectiveTarget,
             });
             await loadFiles(scopeByTarget ? effectiveTarget : undefined);
-            if (categoryFilter !== 'all' && saved.category !== categoryFilter) {
-                setCategoryFilter('all');
+            if (isOperatingOnSelected || !hasUnsavedChanges) {
+                if (categoryFilter !== 'all' && saved.category !== categoryFilter) {
+                    setCategoryFilter('all');
+                }
+                setSelectedId(saved.id);
+                if (isOperatingOnSelected) {
+                    setDetailOpen(true);
+                    setViewMode('edit');
+                    setDraftContent(saved.content);
+                }
             }
-            setSelectedId(saved.id);
-            setDetailOpen(true);
-            setViewMode('edit');
-            setDraftContent(saved.content);
             setTransferModalMode(null);
+            setTransferTargetItem(null);
             const actionLabel =
                 transferModalMode === 'rename'
                     ? '已重命名'
@@ -912,23 +1052,15 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         }
     };
 
-    const canDeleteSelected = Boolean(
-        selectedItem
-        && selectedItem.writable
-        && (selectedItem.overridden
-            || selectedItem.storageScope === 'chat_base'
-            || selectedItem.storageScope === 'preset'
-            || selectedItem.storageScope === 'global'
-            || selectedItem.category === 'workspace'
-            || selectedItem.category === 'instructions'),
-    );
+    const canDeleteSelected = canDeleteFileItem(selectedItem);
 
-    const handleRequestRestoreOrDelete = () => {
-        if (!selectedItem || !canDeleteSelected) {
+    const handleRequestRestoreOrDelete = (targetItem: FileOverrideItem | null = selectedItem) => {
+        if (!targetItem || !canDeleteFileItem(targetItem)) {
             return;
         }
-        const isWorldInfo = selectedItem.category === 'worldinfo';
-        const isVariables = selectedItem.category === 'variables';
+        const isWorldInfo = targetItem.category === 'worldinfo';
+        const isVariables = targetItem.category === 'variables';
+        const isOperatingOnSelected = targetItem.id === selectedItem?.id;
         store.openModal({
             kind: 'confirm',
             title: isWorldInfo
@@ -937,27 +1069,29 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     ? '确认清除当前分支的变量改动'
                     : '确认删除文件',
             message: isWorldInfo
-                ? `确定清除 ${selectedItem.path} 在 ${selectedItem.layerLabel} 的临时改动并恢复世界书原文吗？`
+                ? `确定清除 ${targetItem.path} 在 ${targetItem.layerLabel} 的临时改动并恢复世界书原文吗？`
                 : isVariables
-                    ? `确定清除 ${selectedItem.path} 在 ${selectedItem.layerLabel} 的变量改动吗？`
-                    : `确定永久删除 ${selectedItem.path}（${selectedItem.layerLabel}）吗？`,
+                    ? `确定清除 ${targetItem.path} 在 ${targetItem.layerLabel} 的变量改动吗？`
+                    : `确定永久删除 ${targetItem.path}（${targetItem.layerLabel}）吗？`,
             confirmLabel: isWorldInfo ? '恢复原文' : '确认删除',
             cancelLabel: '取消',
             tone: 'danger',
             onConfirm: async () => {
                 await store.services.deleteFileOrOverride({
-                    path: selectedItem.path,
-                    namespace: selectedItem.namespace,
-                    key: selectedItem.key,
-                    target: selectedItem.target,
-                    storageScope: selectedItem.storageScope,
+                    path: targetItem.path,
+                    namespace: targetItem.namespace,
+                    key: targetItem.key,
+                    target: targetItem.target,
+                    storageScope: targetItem.storageScope,
                 });
                 await loadFiles(scopeByTarget ? effectiveTarget : undefined);
-                setDetailOpen(false);
+                if (isOperatingOnSelected) {
+                    setDetailOpen(false);
+                }
                 store.pushToast(
                     isWorldInfo
-                        ? `已清除临时改动并恢复世界书原文：${selectedItem.path}`
-                        : `已移除：${selectedItem.path}`,
+                        ? `已清除临时改动并恢复世界书原文：${targetItem.path}`
+                        : `已移除：${targetItem.path}`,
                     'warning',
                 );
             },
@@ -1170,79 +1304,108 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             deepLink.messageId !== undefined
                             && item.target.messageId === deepLink.messageId;
                         return (
-                            <button
+                            <FileOverrideRow
                                 key={item.id}
-                                type="button"
-                                class={
-                                    isActive && !isMobile
-                                        ? 'ag-list-item ag-list-item-active'
-                                        : 'ag-list-item'
-                                }
-                                onClick={() => handleSelectItem(item)}
-                            >
-                                <div class="ag-row" style={{ justifyContent: 'space-between', minWidth: 0, width: '100%' }}>
-                                    <span
-                                        class="ag-list-item-title ag-mono"
-                                        style={{
-                                            minWidth: 0,
-                                            overflow: 'hidden',
-                                            textOverflow: 'ellipsis',
-                                            whiteSpace: 'nowrap',
-                                        }}
-                                        title={item.path}
-                                    >
-                                        {item.path}
-                                    </span>
-                                    <span style={{ flexShrink: 0 }}>
-                                        <Badge tone={getCategoryTone(item.category)}>
-                                            {getCategoryLabel(item.category)}
-                                        </Badge>
-                                    </span>
-                                </div>
-                                <div class="ag-list-item-meta">
-                                    <span
-                                        style={{
-                                            minWidth: 0,
-                                            flexShrink: 0,
-                                            maxWidth: '42%',
-                                            overflow: 'hidden',
-                                            textOverflow: 'ellipsis',
-                                            whiteSpace: 'nowrap',
-                                        }}
-                                        title={item.source}
-                                    >
-                                        {item.source}
-                                    </span>
-                                    <span
-                                        class="ag-row"
-                                        style={{
-                                            gap: '4px',
-                                            minWidth: 0,
-                                            flex: '0 1 auto',
-                                            overflow: 'hidden',
-                                        }}
-                                    >
-                                        {isInstructionIndexPath(item.path) ? (
-                                            <span style={{ flexShrink: 0 }}>
-                                                <Badge tone="primary">索引</Badge>
-                                            </span>
-                                        ) : null}
-                                        {isTargetMatch ? (
-                                            <span style={{ flexShrink: 0 }}>
-                                                <Badge tone="primary">定位</Badge>
-                                            </span>
-                                        ) : null}
-                                        {item.renderedOnlyOverride ? (
-                                            <span style={{ flexShrink: 0 }}>
-                                                <Badge tone="warning">仅模板展开</Badge>
-                                            </span>
-                                        ) : null}
-                                        <Badge tone={item.overridden ? 'success' : 'neutral'} title={item.layerLabel}>
-                                            {item.layerLabel}
-                                        </Badge>
-                                    </span>
-                                </div>
-                            </button>
+                                item={item}
+                                isActive={isActive}
+                                isMobile={isMobile}
+                                isTargetMatch={isTargetMatch}
+                                onSelect={handleSelectItem}
+                                getContextMenu={(targetItem) => {
+                                    const manageable = canManageFileItem(targetItem);
+                                    const deletable = canDeleteFileItem(targetItem);
+                                    const deleteLabel =
+                                        targetItem.category === 'worldinfo'
+                                            ? '恢复世界书原文'
+                                            : targetItem.category === 'variables'
+                                                ? '清除变量改动'
+                                                : '删除文件';
+                                    return {
+                                        ariaLabel: `文件 ${targetItem.path} 操作菜单`,
+                                        headerLabel: targetItem.path,
+                                        items: [
+                                            {
+                                                id: 'open_edit',
+                                                label: '打开编辑',
+                                                icon: <IconEdit size={14} />,
+                                                onSelect: () => {
+                                                    setSelectedId(targetItem.id);
+                                                    setViewMode('edit');
+                                                    setDetailOpen(true);
+                                                },
+                                            },
+                                            {
+                                                id: 'open_diff',
+                                                label: '查看改动对比 (Diff)',
+                                                icon: <IconEye size={14} />,
+                                                onSelect: () => {
+                                                    setSelectedId(targetItem.id);
+                                                    setViewMode('diff');
+                                                    setDetailOpen(true);
+                                                },
+                                            },
+                                            ...(manageable
+                                                ? [
+                                                      {
+                                                          id: 'rename',
+                                                          label: '重命名',
+                                                          icon: <IconEdit size={14} />,
+                                                          disabled: saving,
+                                                          separatorBefore: true,
+                                                          onSelect: () =>
+                                                              handleOpenTransferModal('rename', targetItem),
+                                                      },
+                                                      {
+                                                          id: 'move',
+                                                          label: '移动位置',
+                                                          icon: <IconFolder size={14} />,
+                                                          disabled: saving,
+                                                          onSelect: () =>
+                                                              handleOpenTransferModal('move', targetItem),
+                                                      },
+                                                      {
+                                                          id: 'copy_file',
+                                                          label: '复制文件（创建副本）',
+                                                          icon: <IconFiles size={14} />,
+                                                          disabled: saving,
+                                                          onSelect: () =>
+                                                              handleOpenTransferModal('copy', targetItem),
+                                                      },
+                                                  ]
+                                                : []),
+                                            {
+                                                id: 'copy_path',
+                                                label: '复制文件路径',
+                                                icon: <IconCopy size={14} />,
+                                                separatorBefore: true,
+                                                onSelect: () => void handleCopyPath(targetItem),
+                                            },
+                                            {
+                                                id: 'copy_content',
+                                                label: '复制文件内容',
+                                                icon: <IconCopy size={14} />,
+                                                onSelect: () => void handleCopy(targetItem),
+                                            },
+                                            {
+                                                id: 'export_file',
+                                                label: '导出单文件',
+                                                icon: <IconExport size={14} />,
+                                                onSelect: () => handleDownloadSelected(targetItem),
+                                            },
+                                            {
+                                                id: 'delete_restore',
+                                                label: deleteLabel,
+                                                icon: <IconTrash size={14} />,
+                                                danger: true,
+                                                separatorBefore: true,
+                                                disabled: !deletable || saving,
+                                                onSelect: () =>
+                                                    handleRequestRestoreOrDelete(targetItem),
+                                            },
+                                        ],
+                                    };
+                                }}
+                            />
                         );
                     })}
                 </div>
@@ -1364,7 +1527,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             variant="secondary"
                             size="sm"
                             icon={<IconExport size={14} />}
-                            onClick={handleDownloadSelected}
+                            onClick={() => handleDownloadSelected()}
                         >
                             导出
                         </Button>
@@ -1373,7 +1536,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             size="sm"
                             icon={<IconTrash size={14} />}
                             disabled={!canDeleteSelected}
-                            onClick={handleRequestRestoreOrDelete}
+                            onClick={() => handleRequestRestoreOrDelete()}
                         >
                             {selectedItem.category === 'worldinfo'
                                 ? '恢复原文'
@@ -1833,7 +1996,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             </ShadowModal>
 
             <ShadowModal
-                open={transferModalMode !== null && Boolean(selectedItem)}
+                open={transferModalMode !== null && Boolean(activeTransferItem)}
                 title={
                     transferModalMode === 'rename'
                         ? '重命名文件'
@@ -1845,6 +2008,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 onClose={() => {
                     if (!saving) {
                         setTransferModalMode(null);
+                        setTransferTargetItem(null);
                     }
                 }}
                 footer={
@@ -1852,7 +2016,10 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         <Button
                             variant="secondary"
                             disabled={saving}
-                            onClick={() => setTransferModalMode(null)}
+                            onClick={() => {
+                                setTransferModalMode(null);
+                                setTransferTargetItem(null);
+                            }}
                         >
                             取消
                         </Button>
@@ -1875,21 +2042,21 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     </>
                 }
             >
-                {selectedItem && transferModalMode ? (
+                {activeTransferItem && transferModalMode ? (
                     <div class="ag-stack-v">
                         <div class="ag-banner ag-banner-neutral">
                             <div class="ag-row-wrap" style={{ gap: '6px', alignItems: 'center' }}>
                                 <span style={{ fontSize: '12px' }}>当前文件：</span>
                                 <span class="ag-mono" style={{ fontSize: '12px', wordBreak: 'break-all' }}>
-                                    {selectedItem.path}
+                                    {activeTransferItem.path}
                                 </span>
-                                <Badge tone={selectedItem.overridden ? 'success' : 'neutral'}>
-                                    {selectedItem.layerLabel}
+                                <Badge tone={activeTransferItem.overridden ? 'success' : 'neutral'}>
+                                    {activeTransferItem.layerLabel}
                                 </Badge>
                             </div>
                         </div>
 
-                        {hasUnsavedChanges ? (
+                        {hasUnsavedChanges && activeTransferItem.id === selectedItem?.id ? (
                             <div class="ag-banner ag-banner-warning" style={{ fontSize: '12px' }}>
                                 检测到编辑器中有未保存改动，本次操作将一并使用当前编辑内容写入目标文件。
                             </div>
@@ -1898,7 +2065,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         {transferModalMode === 'rename' ? (
                             <>
                                 <div style={{ fontSize: '12px', color: 'var(--muted-foreground)', wordBreak: 'break-all' }}>
-                                    所在目录：<span class="ag-mono">{resolveParentDir(selectedItem.path)}</span>
+                                    所在目录：<span class="ag-mono">{resolveParentDir(activeTransferItem.path)}</span>
                                 </div>
                                 <FormField
                                     label="新文件名"

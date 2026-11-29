@@ -1,4 +1,4 @@
-import type { TargetedEvent } from 'preact';
+import type { ComponentChildren, TargetedEvent } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
     DEFAULT_FILE_MAP_SIZE_LIMIT,
@@ -12,6 +12,7 @@ import {
     Button,
     Card,
     CodeEditor,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
@@ -19,11 +20,16 @@ import {
     SelectInput,
     ShadowModal,
     TextInput,
+    useContextMenuTrigger,
     useIsMobileViewport,
 } from '@/ui/components';
 import {
     IconBookOpen,
+    IconCheck,
+    IconCopy,
+    IconEdit,
     IconExport,
+    IconFiles,
     IconFolder,
     IconImport,
     IconPlus,
@@ -35,11 +41,79 @@ import {
     useAppStore,
     useAppStoreInstance,
 } from '@/ui/store';
-import { downloadTextFile, useDraftString } from './studio-helpers';
+import { copyTextToClipboard, downloadTextFile, useDraftString } from './studio-helpers';
 
 type WIRouterSubTab = 'router' | 'preset_files';
 type OverrideChoice = 'auto' | WICategory;
 type CategoryFilter = 'all' | WICategory;
+type PresetFileModalMode = 'create' | 'rename' | 'copy';
+
+interface WIRouterEntryCardProps {
+    vfsPath: string;
+    getContextMenu: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function WIRouterEntryCard({
+    vfsPath,
+    getContextMenu,
+    children,
+}: WIRouterEntryCardProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <div
+            data-wi-vfs-path={vfsPath}
+            style={{
+                border: '1px solid var(--border)',
+                borderRadius: '10px',
+                background: 'var(--card)',
+                padding: '12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+                minWidth: 0,
+            }}
+            {...ctxProps}
+        >
+            {children}
+        </div>
+    );
+}
+
+interface PresetFileListItemProps {
+    name: string;
+    selected: boolean;
+    isMobile: boolean;
+    onSelect: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function PresetFileListItem({
+    name,
+    selected,
+    isMobile,
+    onSelect,
+    getContextMenu,
+    children,
+}: PresetFileListItemProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            data-preset-file-name={name}
+            class={
+                selected && !isMobile
+                    ? 'ag-list-item ag-list-item-active'
+                    : 'ag-list-item'
+            }
+            onClick={onSelect}
+            {...ctxProps}
+        >
+            {children}
+        </button>
+    );
+}
 
 const WI_CATEGORY_META: Record<
     WICategory,
@@ -145,6 +219,8 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
     const [selectedFile, setSelectedFile] = useState<string>(fileNames[0] ?? '');
     const [fileDetailOpen, setFileDetailOpen] = useState(false);
     const [newFileModalOpen, setNewFileModalOpen] = useState(false);
+    const [fileModalMode, setFileModalMode] = useState<PresetFileModalMode>('create');
+    const [fileModalSourceName, setFileModalSourceName] = useState<string | null>(null);
     const [newFileName, setNewFileName] = useState('');
     const [newFileError, setNewFileError] = useState<string | null>(null);
     const fileUploadRef = useRef<HTMLInputElement | null>(null);
@@ -272,6 +348,25 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
         { allowEmpty: true },
     );
 
+    const openPresetFileModal = (mode: PresetFileModalMode, sourceName: string | null = null) => {
+        setFileModalMode(mode);
+        setFileModalSourceName(sourceName);
+        if (mode === 'rename' && sourceName) {
+            setNewFileName(sourceName);
+        } else if (mode === 'copy' && sourceName) {
+            const dotIdx = sourceName.lastIndexOf('.');
+            const candidate =
+                dotIdx > 0
+                    ? `${sourceName.slice(0, dotIdx)}_copy${sourceName.slice(dotIdx)}`
+                    : `${sourceName}_copy`;
+            setNewFileName(candidate);
+        } else {
+            setNewFileName('');
+        }
+        setNewFileError(null);
+        setNewFileModalOpen(true);
+    };
+
     const handleCreateFile = () => {
         const trimmed = newFileName.trim();
         const validationErr = validatePresetFileName(trimmed);
@@ -279,15 +374,63 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
             setNewFileError(validationErr);
             return;
         }
+        if (fileModalMode === 'rename' && fileModalSourceName) {
+            if (trimmed === fileModalSourceName) {
+                setNewFileModalOpen(false);
+                return;
+            }
+            if (Object.hasOwn(activePreset.files, trimmed)) {
+                setNewFileError(`文件 "${trimmed}" 已存在`);
+                return;
+            }
+            const sourceContent = activePreset.files[fileModalSourceName] ?? '';
+            const projected =
+                totalFileBytes - fileModalSourceName.length + trimmed.length;
+            if (projected > DEFAULT_FILE_MAP_SIZE_LIMIT) {
+                setNewFileError(
+                    `总大小将超出 ${Math.floor(DEFAULT_FILE_MAP_SIZE_LIMIT / 1024)} KB 上限`,
+                );
+                return;
+            }
+            mutatePreset((preset) => {
+                const nextFiles = { ...preset.files };
+                delete nextFiles[fileModalSourceName];
+                nextFiles[trimmed] = sourceContent;
+                return { ...preset, files: nextFiles };
+            });
+            if (selectedFile === fileModalSourceName) {
+                setSelectedFile(trimmed);
+            }
+            setNewFileModalOpen(false);
+            setNewFileName('');
+            setNewFileError(null);
+            store.pushToast(
+                `已重命名为 /preset/${trimmed}`,
+                'success',
+            );
+            return;
+        }
+
         if (Object.hasOwn(activePreset.files, trimmed)) {
             setNewFileError(`文件 "${trimmed}" 已存在`);
+            return;
+        }
+        const initialContent =
+            fileModalMode === 'copy' && fileModalSourceName
+                ? (activePreset.files[fileModalSourceName] ?? '')
+                : '';
+        const projected = totalFileBytes + trimmed.length + initialContent.length;
+        if (projected > DEFAULT_FILE_MAP_SIZE_LIMIT) {
+            setNewFileError(
+                `总大小将超出 ${Math.floor(DEFAULT_FILE_MAP_SIZE_LIMIT / 1024)} KB 上限`,
+            );
             return;
         }
         mutatePreset((preset) => ({
             ...preset,
             files: {
                 ...preset.files,
-                [trimmed]: '',
+                [trimmed]: initialContent,
             },
         }));
         setSelectedFile(trimmed);
@@ -297,7 +440,12 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
         if (isMobile) {
             setFileDetailOpen(true);
         }
-        store.pushToast(`已创建预设参考文件 /preset/${trimmed}`, 'success');
+        store.pushToast(
+            fileModalMode === 'copy'
+                ? `已复制为 /preset/${trimmed}`
+                : `已创建预设参考文件 /preset/${trimmed}`,
+            'success',
+        );
     };
 
     const handleUploadFile = (event: TargetedEvent<HTMLInputElement, Event>) => {
@@ -496,18 +644,79 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                                     );
                                     const isManual = overrideVal !== 'auto' || Boolean(item.overridden);
                                     return (
-                                        <div
+                                        <WIRouterEntryCard
                                             key={`${item.entry.world}_${item.entry.uid}_${item.vfsPath}`}
-                                            style={{
-                                                border: '1px solid var(--border)',
-                                                borderRadius: '10px',
-                                                background: 'var(--card)',
-                                                padding: '12px',
-                                                display: 'flex',
-                                                flexDirection: 'column',
-                                                gap: '8px',
-                                                minWidth: 0,
-                                            }}
+                                            vfsPath={item.vfsPath}
+                                            getContextMenu={() => ({
+                                                ariaLabel: `世界书条目 ${item.entry.comment || item.slug} 操作菜单`,
+                                                headerLabel: item.entry.comment || item.slug,
+                                                items: [
+                                                    {
+                                                        id: 'cat-auto',
+                                                        label: '自动判断（清除手动指定）',
+                                                        icon: <IconCheck size={15} />,
+                                                        checked: overrideVal === 'auto',
+                                                        onSelect: () => handleOverrideChange(item, 'auto'),
+                                                    },
+                                                    ...(Object.keys(WI_CATEGORY_META) as WICategory[]).map(
+                                                        (cat, catIdx) => ({
+                                                            id: `cat-${cat}`,
+                                                            label: WI_CATEGORY_META[cat].label,
+                                                            sectionLabel:
+                                                                catIdx === 0 ? '手动指定路由类别' : undefined,
+                                                            separatorBefore: catIdx === 0,
+                                                            icon: <IconBookOpen size={15} />,
+                                                            checked: overrideVal === cat,
+                                                            onSelect: () =>
+                                                                handleOverrideChange(item, cat),
+                                                        }),
+                                                    ),
+                                                    {
+                                                        id: 'copy-path',
+                                                        label: '复制虚拟路径',
+                                                        separatorBefore: true,
+                                                        icon: <IconCopy size={15} />,
+                                                        onSelect: () => {
+                                                            void copyTextToClipboard(
+                                                                item.vfsPath,
+                                                            ).then((ok) => {
+                                                                store.pushToast(
+                                                                    ok
+                                                                        ? `已复制 ${item.vfsPath}`
+                                                                        : '复制失败',
+                                                                    ok ? 'success' : 'warning',
+                                                                );
+                                                            });
+                                                        },
+                                                    },
+                                                    {
+                                                        id: 'copy-content',
+                                                        label: '复制条目原文',
+                                                        icon: <IconCopy size={15} />,
+                                                        disabled: !item.entry.content,
+                                                        onSelect: () => {
+                                                            void copyTextToClipboard(
+                                                                item.entry.content,
+                                                            ).then((ok) => {
+                                                                store.pushToast(
+                                                                    ok ? '已复制条目原文' : '复制失败',
+                                                                    ok ? 'success' : 'warning',
+                                                                );
+                                                            });
+                                                        },
+                                                    },
+                                                    {
+                                                        id: 'open-in-files',
+                                                        label: '在「文件与变量」中打开',
+                                                        icon: <IconFiles size={15} />,
+                                                        onSelect: () =>
+                                                            store.openConsole('files', {
+                                                                filePath: item.vfsPath,
+                                                                viewMode: 'edit',
+                                                            }),
+                                                    },
+                                                ],
+                                            })}
                                         >
                                             <div
                                                 class="ag-row-wrap"
@@ -575,7 +784,7 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                                                     />
                                                 </div>
                                             </div>
-                                        </div>
+                                        </WIRouterEntryCard>
                                     );
                                 })}
                             </div>
@@ -611,11 +820,7 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                     size="sm"
                     variant="primary"
                     icon={<IconPlus size={14} />}
-                    onClick={() => {
-                        setNewFileName('');
-                        setNewFileError(null);
-                        setNewFileModalOpen(true);
-                    }}
+                    onClick={() => openPresetFileModal('create')}
                 >
                     新建文件
                 </Button>
@@ -640,28 +845,102 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                     {fileNames.map((name) => {
                         const content = activePreset.files[name] ?? '';
                         const selected = selectedFile === name;
+                        const presetPath = `/preset/${name}`;
+                        const selectPresetFile = () => {
+                            setSelectedFile(name);
+                            if (isMobile) {
+                                setFileDetailOpen(true);
+                            }
+                        };
                         return (
-                            <button
+                            <PresetFileListItem
                                 key={name}
-                                type="button"
-                                class={
-                                    selected && !isMobile
-                                        ? 'ag-list-item ag-list-item-active'
-                                        : 'ag-list-item'
-                                }
-                                onClick={() => {
-                                    setSelectedFile(name);
-                                    if (isMobile) {
-                                        setFileDetailOpen(true);
-                                    }
-                                }}
+                                name={name}
+                                selected={selected}
+                                isMobile={isMobile}
+                                onSelect={selectPresetFile}
+                                getContextMenu={() => ({
+                                    ariaLabel: `预设文件 ${presetPath} 操作菜单`,
+                                    headerLabel: presetPath,
+                                    items: [
+                                        {
+                                            id: 'edit',
+                                            label: '打开编辑',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: selectPresetFile,
+                                        },
+                                        {
+                                            id: 'rename',
+                                            label: '重命名文件',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: () => openPresetFileModal('rename', name),
+                                        },
+                                        {
+                                            id: 'copy-file',
+                                            label: '复制副本',
+                                            icon: <IconCopy size={15} />,
+                                            onSelect: () => openPresetFileModal('copy', name),
+                                        },
+                                        {
+                                            id: 'copy-path',
+                                            label: '复制引用路径',
+                                            separatorBefore: true,
+                                            icon: <IconCopy size={15} />,
+                                            onSelect: () => {
+                                                void copyTextToClipboard(presetPath).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? `已复制 ${presetPath}` : '复制失败',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'copy-content',
+                                            label: '复制文件内容',
+                                            icon: <IconCopy size={15} />,
+                                            disabled: !content,
+                                            onSelect: () => {
+                                                void copyTextToClipboard(content).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? '已复制文件内容' : '复制失败',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'export',
+                                            label: '导出文件',
+                                            icon: <IconExport size={15} />,
+                                            onSelect: () => {
+                                                const basename = name.split('/').pop() || name;
+                                                const mime = name.toLowerCase().endsWith('.json')
+                                                    ? 'application/json;charset=utf-8'
+                                                    : name.toLowerCase().endsWith('.md')
+                                                        ? 'text/markdown;charset=utf-8'
+                                                        : 'text/plain;charset=utf-8';
+                                                downloadTextFile(basename, content, mime);
+                                                store.pushToast(`已导出 ${basename}`, 'success');
+                                            },
+                                        },
+                                        {
+                                            id: 'delete',
+                                            label: '删除文件',
+                                            separatorBefore: true,
+                                            danger: true,
+                                            icon: <IconTrash size={15} />,
+                                            onSelect: () => handleDeleteFile(name),
+                                        },
+                                    ],
+                                })}
                             >
                                 <div class="ag-list-item-title ag-mono">/preset/{name}</div>
                                 <div class="ag-list-item-meta">
                                     <span>{content.length} 字符</span>
                                     <span>{formatByteSize(content.length)}</span>
                                 </div>
-                            </button>
+                            </PresetFileListItem>
                         );
                     })}
                 </div>
@@ -778,7 +1057,13 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
 
             <ShadowModal
                 open={newFileModalOpen}
-                title="新建预设参考文件 (/preset/*)"
+                title={
+                    fileModalMode === 'rename'
+                        ? `重命名预设文件 (${fileModalSourceName ?? ''})`
+                        : fileModalMode === 'copy'
+                            ? `复制预设文件 (${fileModalSourceName ?? ''})`
+                            : '新建预设参考文件 (/preset/*)'
+                }
                 maxWidth="440px"
                 onClose={() => setNewFileModalOpen(false)}
                 footer={
@@ -787,7 +1072,11 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                             取消
                         </Button>
                         <Button variant="primary" onClick={handleCreateFile}>
-                            创建文件
+                            {fileModalMode === 'rename'
+                                ? '确认重命名'
+                                : fileModalMode === 'copy'
+                                    ? '确认复制'
+                                    : '创建文件'}
                         </Button>
                     </>
                 }

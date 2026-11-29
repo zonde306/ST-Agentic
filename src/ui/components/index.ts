@@ -5,6 +5,7 @@ export {
     type SplitActionButtonProps,
     type SplitActionMenuItem,
 } from './CommonControls';
+export * from './ContextMenu';
 export * from './MasterDetailLayout';
 export * from './CodeEditor';
 export * from './markdown-parser';

@@ -1,4 +1,4 @@
-import type { TargetedEvent } from 'preact';
+import type { ComponentChildren, TargetedDragEvent, TargetedEvent } from 'preact';
 import { useMemo, useRef, useState } from 'preact/hooks';
 import {
     EXPORT_FORMAT_PRESET,
@@ -26,20 +26,25 @@ import {
     Button,
     Card,
     CodeEditor,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     SelectInput,
     ShadowModal,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
 } from '@/ui/components';
 import {
     IconArrowDown,
     IconArrowUp,
     IconCheck,
     IconChevronRight,
+    IconChevronsDown,
+    IconChevronsUp,
     IconCode,
     IconCopy,
+    IconEdit,
     IconExport,
     IconImport,
     IconPlus,
@@ -61,6 +66,69 @@ import {
     PROMPT_PLACEMENT_OPTIONS,
     withUpdatedAgent,
 } from './studio-helpers';
+
+interface PromptBlockListRowProps {
+    block: PromptBlock;
+    isDragOver: boolean;
+    onDragStart: (e: TargetedDragEvent<HTMLDivElement>) => void;
+    onDragOver: (e: TargetedDragEvent<HTMLDivElement>) => void;
+    onDragLeave: () => void;
+    onDrop: (e: TargetedDragEvent<HTMLDivElement>) => void;
+    onDragEnd: () => void;
+    getContextMenuDescriptor: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function PromptBlockListRow({
+    block,
+    isDragOver,
+    onDragStart,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    onDragEnd,
+    getContextMenuDescriptor,
+    children,
+}: PromptBlockListRowProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenuDescriptor);
+
+    return (
+        <div
+            role="listitem"
+            draggable
+            data-prompt-block-id={block.id}
+            onDragStart={onDragStart}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+            onDragEnd={onDragEnd}
+            style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '6px 8px',
+                padding: '6px 10px',
+                borderRadius: '10px',
+                border: isDragOver
+                    ? '1px solid var(--primary)'
+                    : '1px solid var(--border)',
+                borderLeft: block.enabled
+                    ? '3px solid var(--success)'
+                    : '3px solid var(--border)',
+                background: isDragOver
+                    ? 'color-mix(in srgb, var(--primary) 10%, var(--card))'
+                    : 'var(--card)',
+                opacity: block.enabled ? 1 : 0.72,
+                minWidth: 0,
+                transition: 'border-color 0.15s, background-color 0.15s',
+            }}
+            {...ctxProps}
+        >
+            {children}
+        </div>
+    );
+}
 
 function IconGrip({ size = 14 }: { size?: number }) {
     return (
@@ -684,6 +752,32 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
         });
     };
 
+    const handleDuplicateBlock = (block: PromptBlock) => {
+        const baseName = block.name.trim() || '提示词';
+        const copyName = `${baseName} (副本)`;
+        mutateActiveAgentBlocks((blocks) => {
+            const idx = blocks.findIndex((b) => b.id === block.id);
+            const nextId = allocateUniqueId(
+                `${block.id}_copy`,
+                blocks.map((b) => b.id),
+                'prompt_copy',
+            );
+            const copyBlock: PromptBlock = {
+                ...block,
+                id: nextId,
+                name: copyName,
+                ...(block.triggers ? { triggers: [...block.triggers] } : {}),
+            };
+            if (idx < 0) {
+                return [...blocks, copyBlock];
+            }
+            const next = [...blocks];
+            next.splice(idx + 1, 0, copyBlock);
+            return next;
+        });
+        store.pushToast(`已复制提示词：${copyName}`, 'success');
+    };
+
     const handleDropOnRow = (targetIndex: number) => {
         if (dragIndex !== null && dragIndex !== targetIndex) {
             mutateActiveAgentBlocks((blocks) =>
@@ -692,6 +786,141 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
         }
         setDragIndex(null);
         setDragOverIndex(null);
+    };
+
+    const buildPromptBlockContextMenu = (
+        block: PromptBlock,
+        index: number,
+        totalCount: number,
+    ): ContextMenuDescriptor => {
+        const nextPlacement = block.placement === 'tail' ? 'prefix' : 'tail';
+        const placementLabel = nextPlacement === 'tail'
+            ? '移至末尾提醒 (Tail)'
+            : '移至固定开头 (Prefix)';
+
+        return {
+            ariaLabel: `提示词 ${block.name} 操作菜单`,
+            headerLabel: block.name,
+            items: [
+                {
+                    id: 'edit',
+                    label: '编辑提示词',
+                    icon: <IconEdit size={15} />,
+                    onSelect: () => openEditModal(block),
+                },
+                {
+                    id: 'toggle-enabled',
+                    label: block.enabled ? '停用此提示词' : '启用此提示词',
+                    icon: <IconCheck size={15} />,
+                    checked: block.enabled,
+                    onSelect: () => {
+                        mutateActiveAgentBlocks((blocks) =>
+                            blocks.map((b) =>
+                                b.id === block.id ? { ...b, enabled: !b.enabled } : b,
+                            ),
+                        );
+                        store.pushToast(
+                            `${block.enabled ? '已停用' : '已启用'}提示词：${block.name}`,
+                            'primary',
+                        );
+                    },
+                },
+                {
+                    id: 'toggle-placement',
+                    label: placementLabel,
+                    icon: <IconCode size={15} />,
+                    onSelect: () => {
+                        mutateActiveAgentBlocks((blocks) =>
+                            blocks.map((b) =>
+                                b.id === block.id ? { ...b, placement: nextPlacement } : b,
+                            ),
+                        );
+                        store.pushToast(
+                            `已将「${block.name}」设为 ${nextPlacement === 'tail' ? 'Tail' : 'Prefix'}`,
+                            'primary',
+                        );
+                    },
+                },
+                {
+                    id: 'duplicate',
+                    label: '复制条目',
+                    icon: <IconCopy size={15} />,
+                    onSelect: () => handleDuplicateBlock(block),
+                },
+                {
+                    id: 'move-top',
+                    label: '置顶',
+                    sectionLabel: '排序',
+                    separatorBefore: true,
+                    icon: <IconChevronsUp size={15} />,
+                    disabled: index <= 0,
+                    onSelect: () =>
+                        mutateActiveAgentBlocks((blocks) => moveArrayItem(blocks, index, 0)),
+                },
+                {
+                    id: 'move-up',
+                    label: '上移一位',
+                    icon: <IconArrowUp size={15} />,
+                    disabled: index <= 0,
+                    onSelect: () =>
+                        mutateActiveAgentBlocks((blocks) =>
+                            moveArrayItem(blocks, index, index - 1),
+                        ),
+                },
+                {
+                    id: 'move-down',
+                    label: '下移一位',
+                    icon: <IconArrowDown size={15} />,
+                    disabled: index >= totalCount - 1,
+                    onSelect: () =>
+                        mutateActiveAgentBlocks((blocks) =>
+                            moveArrayItem(blocks, index, index + 1),
+                        ),
+                },
+                {
+                    id: 'move-bottom',
+                    label: '置底',
+                    icon: <IconChevronsDown size={15} />,
+                    disabled: index >= totalCount - 1,
+                    onSelect: () =>
+                        mutateActiveAgentBlocks((blocks) =>
+                            moveArrayItem(blocks, index, blocks.length - 1),
+                        ),
+                },
+                {
+                    id: 'copy-content',
+                    label: '复制指令正文',
+                    separatorBefore: true,
+                    icon: <IconCopy size={15} />,
+                    disabled: !block.content,
+                    onSelect: () => {
+                        void copyTextToClipboard(block.content).then((ok) => {
+                            store.pushToast(
+                                ok ? '已复制提示词正文' : '复制失败，请手动复制',
+                                ok ? 'success' : 'warning',
+                            );
+                        });
+                    },
+                },
+                {
+                    id: 'export-single',
+                    label: '导出单条 JSON',
+                    icon: <IconExport size={15} />,
+                    onSelect: () => {
+                        setExportBlock(block);
+                        setExportOpen(true);
+                    },
+                },
+                {
+                    id: 'delete',
+                    label: '删除提示词',
+                    separatorBefore: true,
+                    danger: true,
+                    icon: <IconTrash size={15} />,
+                    onSelect: () => handleDeleteBlock(block),
+                },
+            ],
+        };
     };
 
     const handleRunImport = (rawText: string) => {
@@ -940,10 +1169,10 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                                         && dragIndex !== index;
 
                                     return (
-                                        <div
+                                        <PromptBlockListRow
                                             key={block.id}
-                                            role="listitem"
-                                            draggable
+                                            block={block}
+                                            isDragOver={isDragOver}
                                             onDragStart={(e) => {
                                                 setDragIndex(index);
                                                 setDragOverIndex(index);
@@ -974,27 +1203,13 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                                                 setDragIndex(null);
                                                 setDragOverIndex(null);
                                             }}
-                                            style={{
-                                                display: 'flex',
-                                                flexWrap: 'wrap',
-                                                alignItems: 'center',
-                                                justifyContent: 'space-between',
-                                                gap: '6px 8px',
-                                                padding: '6px 10px',
-                                                borderRadius: '10px',
-                                                border: isDragOver
-                                                    ? '1px solid var(--primary)'
-                                                    : '1px solid var(--border)',
-                                                borderLeft: block.enabled
-                                                    ? '3px solid var(--success)'
-                                                    : '3px solid var(--border)',
-                                                background: isDragOver
-                                                    ? 'color-mix(in srgb, var(--primary) 10%, var(--card))'
-                                                    : 'var(--card)',
-                                                opacity: block.enabled ? 1 : 0.72,
-                                                minWidth: 0,
-                                                transition: 'border-color 0.15s, background-color 0.15s',
-                                            }}
+                                            getContextMenuDescriptor={() =>
+                                                buildPromptBlockContextMenu(
+                                                    block,
+                                                    index,
+                                                    promptBlocks.length,
+                                                )
+                                            }
                                         >
                                             <div
                                                 style={{
@@ -1181,7 +1396,7 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                                                     onClick={() => handleDeleteBlock(block)}
                                                 />
                                             </div>
-                                        </div>
+                                        </PromptBlockListRow>
                                     );
                                 })}
                             </div>

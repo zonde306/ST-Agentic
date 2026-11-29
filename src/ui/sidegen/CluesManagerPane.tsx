@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type {
     SideClueDelivery,
@@ -7,6 +8,7 @@ import type {
 import {
     Badge,
     Button,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
@@ -14,10 +16,14 @@ import {
     ShadowModal,
     TextAreaInput,
     TextInput,
+    useContextMenuTrigger,
 } from '@/ui/components';
 import {
     IconCheck,
+    IconCopy,
+    IconEdit,
     IconExport,
+    IconFiles,
     IconFolder,
     IconPlus,
     IconTrash,
@@ -25,9 +31,12 @@ import {
 import type { AppStore } from '@/ui/store';
 import { ExportWorldInfoModal } from './ExportWorldInfoModal';
 import {
+    DELIVERY_META_LIST,
     DELIVERY_SELECT_OPTIONS,
+    STATUS_META_LIST,
     STATUS_SELECT_OPTIONS,
     buildNewCluePath,
+    copyTextSafe,
     formatAnchor,
     formatErrorMessage,
     formatShortTime,
@@ -40,6 +49,35 @@ import {
 export interface CluesManagerPaneProps {
     store: AppStore;
     isMobile: boolean;
+}
+
+interface ClueListItemProps {
+    path: string;
+    isSelected: boolean;
+    onSelect: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function ClueListItem({
+    path,
+    isSelected,
+    onSelect,
+    getContextMenu,
+    children,
+}: ClueListItemProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            data-clue-path={path}
+            class={isSelected ? 'ag-list-item ag-list-item-active' : 'ag-list-item'}
+            onClick={onSelect}
+            {...ctxProps}
+        >
+            {children}
+        </button>
+    );
 }
 
 export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
@@ -64,6 +102,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
     const [confirmingDelete, setConfirmingDelete] = useState<boolean>(false);
     const [deleting, setDeleting] = useState<boolean>(false);
     const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
+    const [exportTargetClue, setExportTargetClue] = useState<SideClueDoc | null>(null);
 
     // Create new note modal state.
     const [createModalOpen, setCreateModalOpen] = useState<boolean>(false);
@@ -155,8 +194,11 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         }
     };
 
-    const handleDeliveryChange = async (nextDelivery: SideClueDelivery) => {
-        if (!selectedClue || updatingMeta || nextDelivery === selectedClue.meta.delivery) {
+    const updateClueDelivery = async (
+        targetClue: SideClueDoc,
+        nextDelivery: SideClueDelivery,
+    ) => {
+        if (updatingMeta || nextDelivery === targetClue.meta.delivery) {
             return;
         }
         const metaInfo = getDeliveryMeta(nextDelivery);
@@ -165,19 +207,19 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         setUpdatingMeta(true);
         try {
             if (runtime) {
-                await runtime.clues.updateDelivery(selectedClue.path, nextDelivery, activeTarget);
+                await runtime.clues.updateDelivery(targetClue.path, nextDelivery, activeTarget);
                 await store.refreshSideGenState(activeTarget);
             } else {
                 const updated: SideClueDoc = {
-                    ...selectedClue,
+                    ...targetClue,
                     meta: {
-                        ...selectedClue.meta,
+                        ...targetClue.meta,
                         delivery: nextDelivery,
                         updatedAt: Date.now(),
                     },
                 };
                 store.setSideClues(
-                    sideClues.map((c) => (c.path === selectedClue.path ? updated : c)),
+                    sideClues.map((c) => (c.path === targetClue.path ? updated : c)),
                 );
             }
             store.pushToast(`已更新可见方式：${metaInfo.shortLabel}`, 'success');
@@ -188,8 +230,18 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         }
     };
 
-    const handleStatusChange = async (nextStatus: SideClueStatus) => {
-        if (!selectedClue || updatingMeta || nextStatus === selectedClue.meta.status) {
+    const handleDeliveryChange = async (nextDelivery: SideClueDelivery) => {
+        if (!selectedClue) {
+            return;
+        }
+        await updateClueDelivery(selectedClue, nextDelivery);
+    };
+
+    const updateClueStatus = async (
+        targetClue: SideClueDoc,
+        nextStatus: SideClueStatus,
+    ) => {
+        if (updatingMeta || nextStatus === targetClue.meta.status) {
             return;
         }
         const statusInfo = getStatusMeta(nextStatus);
@@ -198,19 +250,19 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         setUpdatingMeta(true);
         try {
             if (runtime) {
-                await runtime.clues.updateStatus(selectedClue.path, nextStatus, activeTarget);
+                await runtime.clues.updateStatus(targetClue.path, nextStatus, activeTarget);
                 await store.refreshSideGenState(activeTarget);
             } else {
                 const updated: SideClueDoc = {
-                    ...selectedClue,
+                    ...targetClue,
                     meta: {
-                        ...selectedClue.meta,
+                        ...targetClue.meta,
                         status: nextStatus,
                         updatedAt: Date.now(),
                     },
                 };
                 store.setSideClues(
-                    sideClues.map((c) => (c.path === selectedClue.path ? updated : c)),
+                    sideClues.map((c) => (c.path === targetClue.path ? updated : c)),
                 );
             }
             store.pushToast(`笔记状态已更新：${statusInfo.shortLabel}`, 'primary');
@@ -219,6 +271,13 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         } finally {
             setUpdatingMeta(false);
         }
+    };
+
+    const handleStatusChange = async (nextStatus: SideClueStatus) => {
+        if (!selectedClue) {
+            return;
+        }
+        await updateClueStatus(selectedClue, nextStatus);
     };
 
     const handleSaveDetail = async () => {
@@ -282,11 +341,11 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         setDraftBody(selectedClue.body);
     };
 
-    const handleDeleteClue = async () => {
-        if (!selectedClue || deleting) {
+    const deleteClueDoc = async (targetClue: SideClueDoc) => {
+        if (deleting) {
             return;
         }
-        const targetPath = selectedClue.path;
+        const targetPath = targetClue.path;
         const runtime = store.getSideGenRuntime();
 
         setDeleting(true);
@@ -295,11 +354,15 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 await runtime.clues.delete(targetPath, activeTarget);
                 await store.refreshSideGenState(activeTarget);
             } else {
-                store.setSideClues(sideClues.filter((c) => c.path !== targetPath));
+                store.setSideClues(
+                    store.getSnapshot().sideClues.filter((c) => c.path !== targetPath),
+                );
             }
-            setConfirmingDelete(false);
-            if (isMobile) {
-                store.backToSideClueList();
+            if (selectedClue?.path === targetPath) {
+                setConfirmingDelete(false);
+                if (isMobile) {
+                    store.backToSideClueList();
+                }
             }
             store.pushToast(`已删除笔记：${targetPath}`, 'warning');
         } catch (err) {
@@ -307,6 +370,13 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         } finally {
             setDeleting(false);
         }
+    };
+
+    const handleDeleteClue = async () => {
+        if (!selectedClue) {
+            return;
+        }
+        await deleteClueDoc(selectedClue);
     };
 
     const openCreateModal = () => {
@@ -459,16 +529,109 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                         const extraKeywords = Math.max(0, clue.meta.keywords.length - previewKeywords.length);
 
                         return (
-                            <button
+                            <ClueListItem
                                 key={clue.path}
-                                type="button"
-                                data-clue-path={clue.path}
-                                class={
-                                    isSelected
-                                        ? 'ag-list-item ag-list-item-active'
-                                        : 'ag-list-item'
-                                }
-                                onClick={() => handleSelectClue(clue)}
+                                path={clue.path}
+                                isSelected={isSelected}
+                                onSelect={() => handleSelectClue(clue)}
+                                getContextMenu={() => ({
+                                    ariaLabel: `暗线笔记 ${clue.meta.title || clue.path} 操作菜单`,
+                                    headerLabel: clue.meta.title || clue.path,
+                                    items: [
+                                        {
+                                            id: 'edit',
+                                            label: '打开编辑',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: () => handleSelectClue(clue),
+                                        },
+                                        ...STATUS_META_LIST.map((sm, idx) => ({
+                                            id: `status-${sm.value}`,
+                                            label: sm.shortLabel,
+                                            sectionLabel: idx === 0 ? '切换线索状态' : undefined,
+                                            separatorBefore: idx === 0,
+                                            icon: <IconCheck size={15} />,
+                                            checked: clue.meta.status === sm.value,
+                                            disabled: updatingMeta,
+                                            onSelect: () =>
+                                                void updateClueStatus(clue, sm.value),
+                                        })),
+                                        ...DELIVERY_META_LIST.map((dm, idx) => ({
+                                            id: `delivery-${dm.value}`,
+                                            label: dm.shortLabel,
+                                            sectionLabel: idx === 0 ? '投递方式' : undefined,
+                                            separatorBefore: idx === 0,
+                                            icon: <IconCheck size={15} />,
+                                            checked: clue.meta.delivery === dm.value,
+                                            disabled: updatingMeta,
+                                            onSelect: () =>
+                                                void updateClueDelivery(clue, dm.value),
+                                        })),
+                                        {
+                                            id: 'copy-body',
+                                            label: '复制线索正文',
+                                            separatorBefore: true,
+                                            icon: <IconCopy size={15} />,
+                                            disabled: !clue.body,
+                                            onSelect: () => {
+                                                void copyTextSafe(clue.body).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? '已复制线索正文' : '复制失败',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'copy-path',
+                                            label: '复制文件路径',
+                                            icon: <IconCopy size={15} />,
+                                            onSelect: () => {
+                                                void copyTextSafe(clue.path).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? `已复制 ${clue.path}` : '复制失败',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'export-wi',
+                                            label: '导出到世界书...',
+                                            icon: <IconExport size={15} />,
+                                            onSelect: () => {
+                                                setExportTargetClue(clue);
+                                                setExportModalOpen(true);
+                                            },
+                                        },
+                                        {
+                                            id: 'open-files',
+                                            label: '在「文件与变量」中查看',
+                                            icon: <IconFiles size={15} />,
+                                            onSelect: () =>
+                                                store.openConsole('files', {
+                                                    filePath: clue.path,
+                                                }),
+                                        },
+                                        {
+                                            id: 'delete',
+                                            label: '删除暗线笔记',
+                                            separatorBefore: true,
+                                            danger: true,
+                                            disabled: deleting,
+                                            icon: <IconTrash size={15} />,
+                                            onSelect: () => {
+                                                store.openModal({
+                                                    kind: 'confirm',
+                                                    title: '删除暗线笔记确认',
+                                                    message: `确定永久删除「${clue.meta.title || clue.path}」(${clue.path}) 吗？`,
+                                                    confirmLabel: '确认删除',
+                                                    tone: 'danger',
+                                                    onConfirm: () => deleteClueDoc(clue),
+                                                });
+                                            },
+                                        },
+                                    ],
+                                })}
                             >
                                 <div
                                     class="ag-row"
@@ -519,7 +682,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                                             : ''}
                                     </span>
                                 </div>
-                            </button>
+                            </ClueListItem>
                         );
                     })}
                 </div>
@@ -763,10 +926,17 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
 
             <ExportWorldInfoModal
                 open={exportModalOpen}
-                clue={selectedClue}
+                clue={exportTargetClue ?? selectedClue}
                 store={store}
-                hasUnsavedChanges={hasUnsavedChanges}
-                onClose={() => setExportModalOpen(false)}
+                hasUnsavedChanges={
+                    exportTargetClue && exportTargetClue.path !== selectedClue?.path
+                        ? false
+                        : hasUnsavedChanges
+                }
+                onClose={() => {
+                    setExportModalOpen(false);
+                    setExportTargetClue(null);
+                }}
             />
 
             <ShadowModal

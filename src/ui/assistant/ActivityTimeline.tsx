@@ -1,7 +1,11 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import type { AssistantMessage, UndoRecord } from '@/core/types';
-import { MarkdownContent } from '@/ui/components';
+import {
+    type ContextMenuDescriptor,
+    MarkdownContent,
+    useContextMenuTrigger,
+} from '@/ui/components';
 import {
     IconAlertTriangle,
     IconBolt,
@@ -10,9 +14,11 @@ import {
     IconCheck,
     IconChevronRight,
     IconCode,
+    IconCopy,
     IconDatabase,
     IconEdit,
     IconFileText,
+    IconFiles,
     IconFilter,
     IconFolder,
     IconImport,
@@ -24,6 +30,8 @@ import {
     IconUndo,
     IconWrench,
 } from '@/ui/components/Icons';
+import { useAppStoreInstance } from '@/ui/store';
+import { copyTextToClipboard } from '@/ui/studio/studio-helpers';
 import {
     extractPrimaryArg,
     formatDurationShort,
@@ -103,6 +111,7 @@ interface ToolRowProps {
 }
 
 function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApplyUndo }: ToolRowProps) {
+    const store = useAppStoreInstance();
     const record = call.record;
     const display = record ? getToolDisplay(record.name) : null;
     const arg = record ? extractPrimaryArg(record.argsSummary) || record.scopeLabel : '';
@@ -115,12 +124,112 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
         meta = formatDurationShort(record?.durationMs ?? 0);
     }
     const verb = display ? display.verb : call.state === 'running' ? '正在执行工具' : '工具调用';
+    const pathArg = arg.startsWith('/') ? arg : null;
+    const ctxProps = useContextMenuTrigger((): ContextMenuDescriptor => ({
+        ariaLabel: `工具调用 ${record?.name ?? call.id} 操作菜单`,
+        headerLabel: record?.name ?? verb,
+        items: [
+            {
+                id: 'toggle-detail',
+                label: open ? '收起详情' : '展开详情',
+                icon: <IconChevronRight size={15} />,
+                disabled: !record,
+                onSelect: onToggle,
+            },
+            {
+                id: 'copy-args',
+                label: '复制调用参数',
+                icon: <IconCopy size={15} />,
+                disabled: !record?.argsSummary,
+                onSelect: () => {
+                    if (!record?.argsSummary) {
+                        return;
+                    }
+                    void copyTextToClipboard(record.argsSummary).then((ok) => {
+                        store.pushToast(
+                            ok ? '已复制工具调用参数' : '复制失败',
+                            ok ? 'success' : 'warning',
+                        );
+                    });
+                },
+            },
+            ...(record?.resultSummary
+                ? [
+                      {
+                          id: 'copy-result',
+                          label: '复制执行结果',
+                          icon: <IconCopy size={15} />,
+                          onSelect: () => {
+                              void copyTextToClipboard(record.resultSummary).then((ok) => {
+                                  store.pushToast(
+                                      ok ? '已复制工具执行结果' : '复制失败',
+                                      ok ? 'success' : 'warning',
+                                  );
+                              });
+                          },
+                      },
+                  ]
+                : []),
+            ...(record?.name
+                ? [
+                      {
+                          id: 'copy-name',
+                          label: '复制工具名称',
+                          icon: <IconWrench size={15} />,
+                          onSelect: () => {
+                              void copyTextToClipboard(record.name).then((ok) => {
+                                  store.pushToast(
+                                      ok ? `已复制 ${record.name}` : '复制失败',
+                                      ok ? 'success' : 'warning',
+                                  );
+                              });
+                          },
+                      },
+                  ]
+                : []),
+            ...(pathArg
+                ? [
+                      {
+                          id: 'open-path',
+                          label: pathArg.startsWith('/side/')
+                              ? '在「暗线与支线」中打开'
+                              : '在「文件与变量」中打开',
+                          separatorBefore: true,
+                          icon: <IconFiles size={15} />,
+                          onSelect: () => {
+                              if (pathArg.startsWith('/side/')) {
+                                  store.openSideClue(pathArg);
+                              } else {
+                                  store.openConsole('files', { filePath: pathArg });
+                              }
+                          },
+                      },
+                  ]
+                : []),
+            ...(undoRecord && !undoRecord.reverted
+                ? [
+                      {
+                          id: 'undo-step',
+                          label: '撤销此步修改',
+                          separatorBefore: true,
+                          danger: true,
+                          icon: <IconUndo size={15} />,
+                          disabled: busyUndoId === undoRecord.id,
+                          onSelect: () => {
+                              void onApplyUndo(undoRecord.id);
+                          },
+                      },
+                  ]
+                : []),
+        ],
+    }), { disabled: !record });
 
     return (
         <div
             class={nested ? 'ag-ast-tl-tool ag-ast-tl-tool-nested' : 'ag-ast-tl-tool'}
             data-assistant-tool-call={call.id}
             data-state={call.state}
+            {...ctxProps}
         >
             <div class="ag-ast-tl-tool-line">
                 <button

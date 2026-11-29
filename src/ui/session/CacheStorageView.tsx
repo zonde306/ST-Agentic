@@ -4,16 +4,21 @@ import {
     Badge,
     Button,
     Card,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
 } from '@/ui/components';
 import {
+    IconBot,
     IconCheck,
+    IconCopy,
     IconDatabase,
     IconPlay,
     IconRefresh,
+    IconTerminal,
     IconTrash,
 } from '@/ui/components/Icons';
 import type {
@@ -22,6 +27,7 @@ import type {
     StorageOverview,
 } from '@/ui/store';
 import {
+    copyTextToClipboard,
     formatBytes,
     formatCompactTokens,
     formatTokenCount,
@@ -36,6 +42,127 @@ function getSummaryModeLabel(mode: string): string {
         return '截断归档';
     }
     return mode;
+}
+
+function WatermarkStatusCard({
+    item,
+    compactingAgentId,
+    onCompact,
+    getContextMenu,
+}: {
+    item: AgentWatermarkStatus;
+    compactingAgentId: string | null;
+    onCompact: (item: AgentWatermarkStatus) => void;
+    getContextMenu: (item: AgentWatermarkStatus) => ContextMenuDescriptor;
+}) {
+    const ctxProps = useContextMenuTrigger(() => getContextMenu(item));
+    const high = Math.max(1, item.highWatermark);
+    const pct = Math.max(
+        0,
+        Math.min(100, Math.round((item.currentTokens / high) * 100)),
+    );
+    const lowPct = Math.max(
+        0,
+        Math.min(100, Math.round((item.lowWatermark / high) * 100)),
+    );
+    const isOverHigh = item.currentTokens >= item.highWatermark;
+    const isNearHigh = !isOverHigh && pct >= 80;
+    const fillColor = isOverHigh
+        ? 'var(--error)'
+        : isNearHigh
+            ? 'var(--warning)'
+            : 'var(--primary)';
+
+    return (
+        <div class="ag-card" data-watermark-agent-id={item.agentId} {...ctxProps}>
+            <div class="ag-card-body ag-stack-v" style={{ gap: '10px' }}>
+                <div
+                    class="ag-row"
+                    style={{ justifyContent: 'space-between' }}
+                >
+                    <span style={{ fontWeight: 700, fontSize: '13px' }}>
+                        {item.agentName}
+                    </span>
+                    <Badge
+                        tone={
+                            isOverHigh
+                                ? 'error'
+                                : isNearHigh
+                                    ? 'warning'
+                                    : 'primary'
+                        }
+                    >
+                        {pct}%
+                    </Badge>
+                </div>
+
+                <div
+                    class="ag-row ag-mono"
+                    style={{
+                        justifyContent: 'space-between',
+                        fontSize: '12px',
+                    }}
+                >
+                    <span>{formatTokenCount(item.currentTokens)} tokens</span>
+                    <span
+                        style={{ color: 'var(--muted-foreground)' }}
+                        title={`自动归档上限 (highWatermark = ${item.highWatermark})`}
+                    >
+                        上限 {formatCompactTokens(item.highWatermark)}
+                    </span>
+                </div>
+
+                <div
+                    class="ag-progress-track"
+                    role="progressbar"
+                    aria-label={`${item.agentName} 对话长度进度`}
+                    aria-valuenow={item.currentTokens}
+                    aria-valuemin={0}
+                    aria-valuemax={item.highWatermark}
+                >
+                    <div
+                        class="ag-progress-fill"
+                        style={{
+                            width: `${pct}%`,
+                            background: fillColor,
+                        }}
+                    />
+                    <div
+                        class="ag-progress-marker"
+                        title={`归档后保留目标：${item.lowWatermark} tokens (lowWatermark)`}
+                        style={{ left: `${lowPct}%` }}
+                    />
+                </div>
+
+                <div
+                    class="ag-row-wrap"
+                    style={{
+                        justifyContent: 'space-between',
+                        fontSize: '11px',
+                        color: 'var(--muted-foreground)',
+                    }}
+                >
+                    <span>
+                        保留 {formatCompactTokens(item.lowWatermark)} · 已归档{' '}
+                        {item.archivedChunks} 块
+                    </span>
+                    <span title={item.summaryMode}>
+                        {getSummaryModeLabel(item.summaryMode)}
+                    </span>
+                </div>
+
+                <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={compactingAgentId === item.agentId}
+                    disabled={Boolean(compactingAgentId)}
+                    onClick={() => onCompact(item)}
+                >
+                    立即归档旧历史
+                </Button>
+            </div>
+        </div>
+    );
 }
 
 export function CacheStorageView({ store }: ConsoleViewProps) {
@@ -259,115 +386,63 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                         />
                     ) : (
                         <div class="ag-grid-3">
-                            {watermarks.map((w) => {
-                                const high = Math.max(1, w.highWatermark);
-                                const pct = Math.max(
-                                    0,
-                                    Math.min(100, Math.round((w.currentTokens / high) * 100)),
-                                );
-                                const lowPct = Math.max(
-                                    0,
-                                    Math.min(100, Math.round((w.lowWatermark / high) * 100)),
-                                );
-                                const isOverHigh = w.currentTokens >= w.highWatermark;
-                                const isNearHigh = !isOverHigh && pct >= 80;
-                                const fillColor = isOverHigh
-                                    ? 'var(--error)'
-                                    : isNearHigh
-                                        ? 'var(--warning)'
-                                        : 'var(--primary)';
-
-                                return (
-                                    <div key={w.agentId} class="ag-card">
-                                        <div class="ag-card-body ag-stack-v" style={{ gap: '10px' }}>
-                                            <div
-                                                class="ag-row"
-                                                style={{ justifyContent: 'space-between' }}
-                                            >
-                                                <span style={{ fontWeight: 700, fontSize: '13px' }}>
-                                                    {w.agentName}
-                                                </span>
-                                                <Badge
-                                                    tone={
-                                                        isOverHigh
-                                                            ? 'error'
-                                                            : isNearHigh
-                                                                ? 'warning'
-                                                                : 'primary'
-                                                    }
-                                                >
-                                                    {pct}%
-                                                </Badge>
-                                            </div>
-
-                                            <div
-                                                class="ag-row ag-mono"
-                                                style={{
-                                                    justifyContent: 'space-between',
-                                                    fontSize: '12px',
-                                                }}
-                                            >
-                                                <span>{formatTokenCount(w.currentTokens)} tokens</span>
-                                                <span
-                                                    style={{ color: 'var(--muted-foreground)' }}
-                                                    title={`自动归档上限 (highWatermark = ${w.highWatermark})`}
-                                                >
-                                                    上限 {formatCompactTokens(w.highWatermark)}
-                                                </span>
-                                            </div>
-
-                                            <div
-                                                class="ag-progress-track"
-                                                role="progressbar"
-                                                aria-label={`${w.agentName} 对话长度进度`}
-                                                aria-valuenow={w.currentTokens}
-                                                aria-valuemin={0}
-                                                aria-valuemax={w.highWatermark}
-                                            >
-                                                <div
-                                                    class="ag-progress-fill"
-                                                    style={{
-                                                        width: `${pct}%`,
-                                                        background: fillColor,
-                                                    }}
-                                                />
-                                                <div
-                                                    class="ag-progress-marker"
-                                                    title={`归档后保留目标：${w.lowWatermark} tokens (lowWatermark)`}
-                                                    style={{ left: `${lowPct}%` }}
-                                                />
-                                            </div>
-
-                                            <div
-                                                class="ag-row-wrap"
-                                                style={{
-                                                    justifyContent: 'space-between',
-                                                    fontSize: '11px',
-                                                    color: 'var(--muted-foreground)',
-                                                }}
-                                            >
-                                                <span>
-                                                    保留 {formatCompactTokens(w.lowWatermark)} · 已归档{' '}
-                                                    {w.archivedChunks} 块
-                                                </span>
-                                                <span title={w.summaryMode}>
-                                                    {getSummaryModeLabel(w.summaryMode)}
-                                                </span>
-                                            </div>
-
-                                            <Button
-                                                size="sm"
-                                                variant="secondary"
-                                                loading={compactingAgentId === w.agentId}
-                                                disabled={Boolean(compactingAgentId)}
-                                                onClick={() => void handleCompactAgent(w)}
-                                            >
-                                                立即归档旧历史
-                                            </Button>
-                                        </div>
-                                    </div>
-                                );
-                            })}
+                            {watermarks.map((w) => (
+                                <WatermarkStatusCard
+                                    key={w.agentId}
+                                    item={w}
+                                    compactingAgentId={compactingAgentId}
+                                    onCompact={(targetItem) => void handleCompactAgent(targetItem)}
+                                    getContextMenu={(targetItem) => ({
+                                        ariaLabel: `${targetItem.agentName} 历史归档菜单`,
+                                        headerLabel: targetItem.agentName,
+                                        items: [
+                                            {
+                                                id: 'compact_now',
+                                                label: '立即归档旧历史',
+                                                icon: <IconDatabase size={14} />,
+                                                disabled: Boolean(compactingAgentId),
+                                                onSelect: () => void handleCompactAgent(targetItem),
+                                            },
+                                            {
+                                                id: 'goto_agent',
+                                                label: '跳转到该智能体水位配置',
+                                                icon: <IconBot size={14} />,
+                                                onSelect: () =>
+                                                    store.openConsole('agents', {
+                                                        agentId: targetItem.agentId,
+                                                    }),
+                                            },
+                                            {
+                                                id: 'search_logs',
+                                                label: '在运行日志中搜索该智能体',
+                                                icon: <IconTerminal size={14} />,
+                                                onSelect: () =>
+                                                    store.openConsole('logs', {
+                                                        searchQuery: targetItem.agentName,
+                                                    }),
+                                            },
+                                            {
+                                                id: 'copy_agent_id',
+                                                label: '复制智能体 ID',
+                                                icon: <IconCopy size={14} />,
+                                                separatorBefore: true,
+                                                onSelect: () => {
+                                                    void copyTextToClipboard(targetItem.agentId).then(
+                                                        (ok) => {
+                                                            store.pushToast(
+                                                                ok
+                                                                    ? `已复制智能体 ID：${targetItem.agentId}`
+                                                                    : '剪贴板不可用',
+                                                                ok ? 'success' : 'warning',
+                                                            );
+                                                        },
+                                                    );
+                                                },
+                                            },
+                                        ],
+                                    })}
+                                />
+                            ))}
                         </div>
                     )}
                 </Card>

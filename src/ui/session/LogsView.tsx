@@ -11,6 +11,7 @@ import type {
 import {
     Badge,
     Button,
+    type ContextMenuDescriptor,
     EmptyState,
     MasterDetailLayout,
     SegmentedControl,
@@ -18,13 +19,20 @@ import {
     SplitActionButton,
     type SplitActionMenuItem,
     TextInput,
+    useContextMenuTrigger,
 } from '@/ui/components';
 import {
     IconAlertTriangle,
     IconBookOpen,
+    IconBot,
     IconCheck,
     IconChevronRight,
+    IconCode,
     IconCopy,
+    IconEye,
+    IconFilter,
+    IconFolder,
+    IconGitBranch,
     IconPlay,
     IconRefresh,
     IconStop,
@@ -324,6 +332,304 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
     return trace.toolSteps.some((step) => stepMatchesSearch(step, q));
 }
 
+function buildTraceSnapshotPayload(trace: AgentRunTrace): Record<string, unknown> {
+    return {
+        runId: trace.runId,
+        target: trace.target,
+        phase: trace.phase,
+        agentProfileId: trace.agentProfileId,
+        agentName: trace.agentName,
+        ...(trace.triggerId ? { triggerId: trace.triggerId } : {}),
+        ...(trace.triggerLabel ? { triggerLabel: trace.triggerLabel } : {}),
+        ...(trace.triggerSource ? { triggerSource: trace.triggerSource } : {}),
+        ...(trace.lorebookNames?.length ? { lorebookNames: trace.lorebookNames } : {}),
+        model: trace.model,
+        status: trace.status,
+        durationMs: trace.durationMs,
+        usage: trace.usage,
+        toolSteps: trace.toolSteps,
+        ...(trace.assistantRounds?.length ? { assistantRounds: trace.assistantRounds } : {}),
+        ...(trace.assistantSummary !== undefined ? { assistantSummary: trace.assistantSummary } : {}),
+        ...(trace.taskId ? { taskId: trace.taskId } : {}),
+        ...(trace.hasRollbackableRound !== undefined
+            ? { hasRollbackableRound: trace.hasRollbackableRound }
+            : {}),
+        ...(trace.retryCount !== undefined ? { retryCount: trace.retryCount } : {}),
+        ...(trace.roundMaxRetries !== undefined ? { roundMaxRetries: trace.roundMaxRetries } : {}),
+        ...(trace.retryEvents?.length ? { retryEvents: trace.retryEvents } : {}),
+        outputPreview: trace.outputPreview,
+        error: trace.error,
+        requestSnapshot: trace.requestSnapshot,
+    };
+}
+
+function extractPathFromStepArgs(args: ToolStepLog['args']): string | null {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        return null;
+    }
+    const val = (args as Record<string, unknown>).path;
+    if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (trimmed.startsWith('/')) {
+            return trimmed;
+        }
+    }
+    return null;
+}
+
+interface LogRunItemButtonProps {
+    trace: AgentRunTrace;
+    isSelected: boolean;
+    isMobile: boolean;
+    isSuperseded: boolean;
+    isStepsExpanded: boolean;
+    hasSteps: boolean;
+    isScriptTrace: boolean;
+    lorebookLabel: string | null;
+    hitRate: number;
+    statusMeta: ReturnType<typeof getRunStatusMeta>;
+    onClick: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+}
+
+function LogRunItemButton({
+    trace,
+    isSelected,
+    isMobile,
+    isSuperseded,
+    isStepsExpanded,
+    hasSteps,
+    isScriptTrace,
+    lorebookLabel,
+    hitRate,
+    statusMeta,
+    onClick,
+    getContextMenu,
+}: LogRunItemButtonProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            class={[
+                isSelected && !isMobile
+                    ? 'ag-list-item ag-list-item-active'
+                    : 'ag-list-item',
+                isSuperseded ? 'ag-log-run-superseded' : '',
+            ]
+                .filter(Boolean)
+                .join(' ')}
+            aria-expanded={hasSteps ? isStepsExpanded : undefined}
+            data-log-run-item={trace.runId}
+            data-log-superseded={isSuperseded ? 'true' : undefined}
+            onClick={onClick}
+            {...ctxProps}
+        >
+            <div
+                class="ag-row"
+                style={{ justifyContent: 'space-between', gap: '6px' }}
+            >
+                <span
+                    class="ag-list-item-title"
+                    style={{
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                    }}
+                >
+                    #{trace.target.messageId}#{trace.target.swipeId} ·{' '}
+                    {trace.agentName}
+                </span>
+                <span style={{ flexShrink: 0 }}>
+                    {isScriptTrace ? (
+                        <Badge tone="neutral">脚本</Badge>
+                    ) : (
+                        <Badge tone={hitRate >= 70 ? 'success' : 'neutral'}>
+                            {hitRate.toFixed(1)}% 命中
+                        </Badge>
+                    )}
+                </span>
+            </div>
+            <div class="ag-list-item-meta">
+                <span class="ag-row" style={{ gap: '4px', flexWrap: 'wrap' }}>
+                    <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
+                    {isSuperseded ? (
+                        <Badge tone="neutral">已重跑</Badge>
+                    ) : null}
+                    {(trace.retryCount ?? 0) > 0 ? (
+                        <Badge tone="warning">重试 {trace.retryCount} 次</Badge>
+                    ) : null}
+                    <span class="ag-log-run-steps-hint">
+                        <span title={trace.phase}>
+                            {isScriptTrace
+                                ? getPlainPhaseLabel(trace.phase)
+                                : `${getPlainPhaseLabel(trace.phase)} · ${trace.toolSteps.length} 步`}
+                        </span>
+                        {hasSteps ? (
+                            <span
+                                class="ag-log-steps-chevron"
+                                data-open={isStepsExpanded ? 'true' : 'false'}
+                                aria-hidden="true"
+                            >
+                                <IconChevronRight size={12} />
+                            </span>
+                        ) : null}
+                    </span>
+                </span>
+                <span class="ag-mono">
+                    {formatDurationMs(trace.durationMs)}
+                </span>
+            </div>
+            {lorebookLabel ? (
+                <div
+                    class="ag-row"
+                    title={`世界书：${lorebookLabel}`}
+                    style={{
+                        gap: '4px',
+                        fontSize: '11px',
+                        color: 'var(--muted-foreground)',
+                        minWidth: 0,
+                        marginTop: '2px',
+                    }}
+                >
+                    <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+                        <IconBookOpen size={12} />
+                    </span>
+                    <span
+                        style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            minWidth: 0,
+                        }}
+                    >
+                        {lorebookLabel}
+                    </span>
+                </div>
+            ) : trace.triggerSource === 'preset' ? (
+                <div
+                    style={{
+                        fontSize: '11px',
+                        color: 'var(--muted-foreground)',
+                        marginTop: '2px',
+                    }}
+                >
+                    来源：预设触发器
+                </div>
+            ) : null}
+        </button>
+    );
+}
+
+interface LogStepBranchButtonProps {
+    step: ToolStepLog;
+    stepKey: string;
+    stepSelected: boolean;
+    isMobile: boolean;
+    onClick: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+}
+
+function LogStepBranchButton({
+    step,
+    stepKey,
+    stepSelected,
+    isMobile,
+    onClick,
+    getContextMenu,
+}: LogStepBranchButtonProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            class={
+                stepSelected && !isMobile
+                    ? 'ag-log-step-item ag-log-step-item-active'
+                    : 'ag-log-step-item'
+            }
+            data-log-step-btn={stepKey}
+            data-log-step-index={step.stepIndex}
+            title={buildStepTooltip(step)}
+            onClick={onClick}
+            {...ctxProps}
+        >
+            <span class="ag-mono ag-log-step-name">
+                #{step.stepIndex + 1} {step.toolName}
+            </span>
+            <span class="ag-log-step-meta">
+                {isStepRunning(step) ? (
+                    <>
+                        <Badge tone="primary">运行中</Badge>
+                        <span class="ag-log-step-duration">执行中</span>
+                    </>
+                ) : (
+                    <>
+                        <Badge tone={step.ok ? 'success' : 'error'}>
+                            {step.ok ? 'OK' : 'ERR'}
+                        </Badge>
+                        <span class="ag-log-step-duration">
+                            {formatDurationMs(step.durationMs)}
+                        </span>
+                    </>
+                )}
+            </span>
+        </button>
+    );
+}
+
+interface LogStepCardHeaderProps {
+    step: ToolStepLog;
+    stepRunning: boolean;
+    getContextMenu: () => ContextMenuDescriptor;
+}
+
+function LogStepCardHeader({ step, stepRunning, getContextMenu }: LogStepCardHeaderProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <div class="ag-card-header" {...ctxProps}>
+            <div class="ag-row-wrap">
+                <Badge tone={stepRunning ? 'primary' : step.ok ? 'success' : 'error'}>
+                    步骤 #{step.stepIndex + 1}
+                </Badge>
+                <span class="ag-mono" style={{ fontWeight: 700 }}>
+                    {step.toolName}
+                </span>
+                <span
+                    class="ag-mono"
+                    style={{
+                        fontSize: '11px',
+                        color: 'var(--muted-foreground)',
+                    }}
+                >
+                    {step.toolCallId}
+                </span>
+            </div>
+            <div class="ag-row">
+                {stepRunning ? (
+                    <Badge tone="primary">
+                        <IconRefresh size={12} />
+                        <span>执行中</span>
+                    </Badge>
+                ) : (
+                    <Badge tone={step.ok ? 'success' : 'error'}>
+                        {step.ok ? <IconCheck size={12} /> : <IconAlertTriangle size={12} />}
+                        <span>{step.ok ? '成功' : '失败'}</span>
+                    </Badge>
+                )}
+                <span
+                    class="ag-mono"
+                    style={{
+                        fontSize: '11px',
+                        color: 'var(--muted-foreground)',
+                    }}
+                >
+                    {stepRunning ? '进行中...' : formatDurationMs(step.durationMs)}
+                </span>
+            </div>
+        </div>
+    );
+}
+
 export function LogsView({ store, isMobile }: ConsoleViewProps) {
     const traces = useStoreSlice(store, (s) => s.traces);
     const deepLink = useStoreSlice(store, (s) => s.deepLink);
@@ -332,7 +638,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
         deepLink.messageId !== undefined ? String(deepLink.messageId) : 'all',
     );
     const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>('all');
-    const [searchQuery, setSearchQuery] = useState('');
+    const [searchQuery, setSearchQuery] = useState(() => deepLink.searchQuery ?? '');
     const [selectedRunId, setSelectedRunId] = useState<string | null>(
         () => deepLink.logId ?? traces[0]?.runId ?? null,
     );
@@ -385,12 +691,16 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             messageId: deepLink.messageId,
             swipeId: deepLink.swipeId,
             logId: deepLink.logId,
+            searchQuery: deepLink.searchQuery,
         });
         if (sig === lastDeepLinkSigRef.current) {
             return;
         }
         lastDeepLinkSigRef.current = sig;
 
+        if (deepLink.searchQuery !== undefined) {
+            setSearchQuery(deepLink.searchQuery);
+        }
         if (deepLink.messageId !== undefined) {
             setMessageFilter(String(deepLink.messageId));
         }
@@ -744,6 +1054,231 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
         }
     };
 
+    const buildRunContextMenu = (trace: AgentRunTrace): ContextMenuDescriptor => {
+        const isRunning =
+            trace.status === 'running'
+            || continuingRunId === trace.runId
+            || rerunningRunId === trace.runId;
+        const isRecoverable =
+            trace.status === 'error'
+            || trace.status === 'interrupted'
+            || trace.status === 'aborted';
+        const isCompletedAfter =
+            trace.phase === 'after_turn' && trace.status === 'completed';
+        const canRollback = Boolean(
+            trace.hasRollbackableRound || trace.toolSteps.length > 0,
+        );
+        const floorStr = String(trace.target.messageId);
+        const isFilteredToFloor = messageFilter === floorStr;
+        const firstTriggerId = trace.triggerId
+            ?.split(',')
+            .map((id) => id.trim())
+            .filter(Boolean)[0];
+
+        return {
+            ariaLabel: `日志 #${trace.target.messageId} ${trace.agentName} 操作菜单`,
+            headerLabel: `#${trace.target.messageId}#${trace.target.swipeId} · ${trace.agentName}`,
+            items: [
+                ...(isRunning
+                    ? [
+                          {
+                              id: 'stop_trace',
+                              label: '取消 / 停止运行',
+                              icon: <IconStop size={14} />,
+                              danger: true,
+                              disabled: stoppingRunId === trace.runId,
+                              onSelect: () => void handleStopTrace(trace),
+                          },
+                      ]
+                    : isRecoverable
+                      ? [
+                            {
+                                id: 'continue_trace',
+                                label: '从断点继续',
+                                icon: <IconPlay size={14} />,
+                                disabled: continuingRunId !== null || rerunningRunId !== null,
+                                onSelect: () => void handleContinueTrace(trace),
+                            },
+                            {
+                                id: 'rollback_retry',
+                                label: '回退并重试',
+                                description: '回退最近 1 轮工具调用后继续',
+                                icon: <IconUndo size={14} />,
+                                disabled:
+                                    !canRollback
+                                    || continuingRunId !== null
+                                    || rerunningRunId !== null,
+                                onSelect: () =>
+                                    void handleContinueTrace(trace, {
+                                        rollbackLastToolRound: true,
+                                    }),
+                            },
+                            {
+                                id: 'retry_trace',
+                                label: '从头重试',
+                                icon: <IconRefresh size={14} />,
+                                danger: true,
+                                disabled: continuingRunId !== null || rerunningRunId !== null,
+                                onSelect: () => void handleRetryTrace(trace),
+                            },
+                        ]
+                      : isCompletedAfter
+                        ? [
+                              {
+                                  id: 'rerun_after',
+                                  label: trace.triggerId ? '重跑此触发器' : '重跑后置触发',
+                                  icon: <IconRefresh size={14} />,
+                                  disabled: rerunningRunId !== null || continuingRunId !== null,
+                                  onSelect: () => void handleRerunTrace(trace),
+                              },
+                          ]
+                        : []),
+                {
+                    id: 'view_steps',
+                    label: '查看步骤详情',
+                    icon: <IconEye size={14} />,
+                    separatorBefore: isRunning || isRecoverable || isCompletedAfter,
+                    onSelect: () => {
+                        setSelectedRunId(trace.runId);
+                        setHighlightedStepKey(null);
+                        setDetailTab('steps');
+                        setDetailOpen(true);
+                    },
+                },
+                {
+                    id: 'view_raw',
+                    label: '查看原始 JSON',
+                    icon: <IconCode size={14} />,
+                    onSelect: () => {
+                        setSelectedRunId(trace.runId);
+                        setDetailTab('raw');
+                        setDetailOpen(true);
+                    },
+                },
+                {
+                    id: 'filter_floor',
+                    label: isFilteredToFloor
+                        ? '显示全部楼层'
+                        : `只看楼层 #${trace.target.messageId}`,
+                    icon: <IconFilter size={14} />,
+                    onSelect: () => setMessageFilter(isFilteredToFloor ? 'all' : floorStr),
+                },
+                ...(trace.error
+                    ? [
+                          {
+                              id: 'copy_error',
+                              label: '复制报错信息',
+                              icon: <IconCopy size={14} />,
+                              separatorBefore: true,
+                              onSelect: () =>
+                                  void handleCopyPlainText('报错信息', trace.error ?? ''),
+                          },
+                      ]
+                    : []),
+                {
+                    id: 'copy_snapshot',
+                    label: '复制完整快照 JSON',
+                    icon: <IconCopy size={14} />,
+                    separatorBefore: !trace.error,
+                    onSelect: () =>
+                        void handleCopyPayload(
+                            '完整运行快照 JSON',
+                            buildTraceSnapshotPayload(trace),
+                        ),
+                },
+                {
+                    id: 'goto_agent',
+                    label: '跳转到智能体配置',
+                    icon: <IconBot size={14} />,
+                    separatorBefore: true,
+                    onSelect: () =>
+                        store.openConsole('agents', { agentId: trace.agentProfileId }),
+                },
+                ...(firstTriggerId
+                    ? [
+                          {
+                              id: 'goto_trigger',
+                              label: '跳转到自动任务配置',
+                              icon: <IconGitBranch size={14} />,
+                              onSelect: () =>
+                                  store.openConsole('pipeline', { triggerId: firstTriggerId }),
+                          },
+                      ]
+                    : []),
+            ],
+        };
+    };
+
+    const buildStepContextMenu = (
+        trace: AgentRunTrace,
+        step: ToolStepLog,
+        stepKey?: string,
+    ): ContextMenuDescriptor => {
+        const argPath = extractPathFromStepArgs(step.args);
+        return {
+            ariaLabel: `工具步骤 #${step.stepIndex + 1} ${step.toolName} 操作菜单`,
+            headerLabel: `#${step.stepIndex + 1} ${step.toolName}`,
+            items: [
+                ...(stepKey
+                    ? [
+                          {
+                              id: 'locate_step',
+                              label: '定位到此步骤',
+                              icon: <IconEye size={14} />,
+                              onSelect: () => handleSelectStep(trace.runId, stepKey),
+                          },
+                      ]
+                    : []),
+                {
+                    id: 'copy_args',
+                    label: '复制调用参数 (Args)',
+                    icon: <IconCopy size={14} />,
+                    separatorBefore: Boolean(stepKey),
+                    onSelect: () => void handleCopyPayload(`${step.toolName} 参数`, step.args),
+                },
+                {
+                    id: 'copy_result',
+                    label: '复制返回结果 (Result)',
+                    icon: <IconCopy size={14} />,
+                    onSelect: () =>
+                        void handleCopyPayload(`${step.toolName} 返回结果`, step.result),
+                },
+                {
+                    id: 'copy_tool_name',
+                    label: '复制工具名称',
+                    icon: <IconCopy size={14} />,
+                    onSelect: () => void handleCopyPlainText('工具名称', step.toolName),
+                },
+                ...(argPath
+                    ? [
+                          {
+                              id: 'open_path',
+                              label: argPath.startsWith('/side/')
+                                  ? '在「暗线笔记」中打开'
+                                  : '在「文件与变量」中打开',
+                              icon: <IconFolder size={14} />,
+                              separatorBefore: true,
+                              onSelect: () => {
+                                  if (argPath.startsWith('/side/')) {
+                                      store.openConsole('sidegen', {
+                                          sideGenSubTab: 'clues',
+                                          sideCluePath: argPath,
+                                      });
+                                  } else {
+                                      store.openConsole('files', {
+                                          messageId: trace.target.messageId,
+                                          swipeId: trace.target.swipeId,
+                                          filePath: argPath,
+                                      });
+                                  }
+                              },
+                          },
+                      ]
+                    : []),
+            ],
+        };
+    };
+
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px', gap: '10px' }}>
             <div class="ag-row-wrap" style={{ gap: '6px', justifyContent: 'space-between' }}>
@@ -842,115 +1377,20 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                 class="ag-log-run-group"
                                 data-log-run-id={trace.runId}
                             >
-                                <button
-                                    type="button"
-                                    class={[
-                                        isSelected && !isMobile
-                                            ? 'ag-list-item ag-list-item-active'
-                                            : 'ag-list-item',
-                                        isSuperseded ? 'ag-log-run-superseded' : '',
-                                    ]
-                                        .filter(Boolean)
-                                        .join(' ')}
-                                    aria-expanded={hasSteps ? isStepsExpanded : undefined}
-                                    data-log-run-item={trace.runId}
-                                    data-log-superseded={isSuperseded ? 'true' : undefined}
+                                <LogRunItemButton
+                                    trace={trace}
+                                    isSelected={isSelected}
+                                    isMobile={isMobile}
+                                    isSuperseded={isSuperseded}
+                                    isStepsExpanded={isStepsExpanded}
+                                    hasSteps={hasSteps}
+                                    isScriptTrace={isScriptTrace}
+                                    lorebookLabel={lorebookLabel}
+                                    hitRate={hitRate}
+                                    statusMeta={statusMeta}
                                     onClick={() => handleClickRunItem(trace)}
-                                >
-                                    <div
-                                        class="ag-row"
-                                        style={{ justifyContent: 'space-between', gap: '6px' }}
-                                    >
-                                        <span
-                                            class="ag-list-item-title"
-                                            style={{
-                                                minWidth: 0,
-                                                overflow: 'hidden',
-                                                textOverflow: 'ellipsis',
-                                                whiteSpace: 'nowrap',
-                                            }}
-                                        >
-                                            #{trace.target.messageId}#{trace.target.swipeId} ·{' '}
-                                            {trace.agentName}
-                                        </span>
-                                        <span style={{ flexShrink: 0 }}>
-                                            {isScriptTrace ? (
-                                                <Badge tone="neutral">脚本</Badge>
-                                            ) : (
-                                                <Badge tone={hitRate >= 70 ? 'success' : 'neutral'}>
-                                                    {hitRate.toFixed(1)}% 命中
-                                                </Badge>
-                                            )}
-                                        </span>
-                                    </div>
-                                    <div class="ag-list-item-meta">
-                                        <span class="ag-row" style={{ gap: '4px', flexWrap: 'wrap' }}>
-                                            <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
-                                            {isSuperseded ? (
-                                                <Badge tone="neutral">已重跑</Badge>
-                                            ) : null}
-                                            {(trace.retryCount ?? 0) > 0 ? (
-                                                <Badge tone="warning">重试 {trace.retryCount} 次</Badge>
-                                            ) : null}
-                                            <span class="ag-log-run-steps-hint">
-                                                <span title={trace.phase}>
-                                                    {isScriptTrace
-                                                        ? getPlainPhaseLabel(trace.phase)
-                                                        : `${getPlainPhaseLabel(trace.phase)} · ${trace.toolSteps.length} 步`}
-                                                </span>
-                                                {hasSteps ? (
-                                                    <span
-                                                        class="ag-log-steps-chevron"
-                                                        data-open={isStepsExpanded ? 'true' : 'false'}
-                                                        aria-hidden="true"
-                                                    >
-                                                        <IconChevronRight size={12} />
-                                                    </span>
-                                                ) : null}
-                                            </span>
-                                        </span>
-                                        <span class="ag-mono">
-                                            {formatDurationMs(trace.durationMs)}
-                                        </span>
-                                    </div>
-                                    {lorebookLabel ? (
-                                        <div
-                                            class="ag-row"
-                                            title={`世界书：${lorebookLabel}`}
-                                            style={{
-                                                gap: '4px',
-                                                fontSize: '11px',
-                                                color: 'var(--muted-foreground)',
-                                                minWidth: 0,
-                                                marginTop: '2px',
-                                            }}
-                                        >
-                                            <span style={{ display: 'inline-flex', flexShrink: 0 }}>
-                                                <IconBookOpen size={12} />
-                                            </span>
-                                            <span
-                                                style={{
-                                                    overflow: 'hidden',
-                                                    textOverflow: 'ellipsis',
-                                                    whiteSpace: 'nowrap',
-                                                    minWidth: 0,
-                                                }}
-                                            >
-                                                {lorebookLabel}
-                                            </span>
-                                        </div>
-                                    ) : trace.triggerSource === 'preset' ? (
-                                        <div
-                                            style={{
-                                                fontSize: '11px',
-                                                color: 'var(--muted-foreground)',
-                                                marginTop: '2px',
-                                            }}
-                                        >
-                                            来源：预设触发器
-                                        </div>
-                                    ) : null}
-                                </button>
+                                    getContextMenu={() => buildRunContextMenu(trace)}
+                                />
 
                                 {isStepsExpanded ? (
                                     <div
@@ -962,44 +1402,19 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             const stepSelected =
                                                 isSelected && highlightedStepKey === stepKey;
                                             return (
-                                                <button
+                                                <LogStepBranchButton
                                                     key={`${trace.runId}_${stepKey}`}
-                                                    type="button"
-                                                    class={
-                                                        stepSelected && !isMobile
-                                                            ? 'ag-log-step-item ag-log-step-item-active'
-                                                            : 'ag-log-step-item'
-                                                    }
-                                                    data-log-step-btn={stepKey}
-                                                    data-log-step-index={step.stepIndex}
-                                                    title={buildStepTooltip(step)}
+                                                    step={step}
+                                                    stepKey={stepKey}
+                                                    stepSelected={stepSelected}
+                                                    isMobile={isMobile}
                                                     onClick={() =>
                                                         handleSelectStep(trace.runId, stepKey)
                                                     }
-                                                >
-                                                    <span class="ag-mono ag-log-step-name">
-                                                        #{step.stepIndex + 1} {step.toolName}
-                                                    </span>
-                                                    <span class="ag-log-step-meta">
-                                                        {isStepRunning(step) ? (
-                                                            <>
-                                                                <Badge tone="primary">运行中</Badge>
-                                                                <span class="ag-log-step-duration">
-                                                                    执行中
-                                                                </span>
-                                                            </>
-                                                        ) : (
-                                                            <>
-                                                                <Badge tone={step.ok ? 'success' : 'error'}>
-                                                                    {step.ok ? 'OK' : 'ERR'}
-                                                                </Badge>
-                                                                <span class="ag-log-step-duration">
-                                                                    {formatDurationMs(step.durationMs)}
-                                                                </span>
-                                                            </>
-                                                        )}
-                                                    </span>
-                                                </button>
+                                                    getContextMenu={() =>
+                                                        buildStepContextMenu(trace, step, stepKey)
+                                                    }
+                                                />
                                             );
                                         })}
                                     </div>
@@ -1018,46 +1433,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
         const hitRate = computeCacheHitPercent(selectedTrace.usage);
         const statusMeta = getRunStatusMeta(selectedTrace.status);
         const extractedCalls = extractToolCallsFromTrace(selectedTrace);
-        const fullSnapshotPayload = {
-            runId: selectedTrace.runId,
-            target: selectedTrace.target,
-            phase: selectedTrace.phase,
-            agentProfileId: selectedTrace.agentProfileId,
-            agentName: selectedTrace.agentName,
-            ...(selectedTrace.triggerId ? { triggerId: selectedTrace.triggerId } : {}),
-            ...(selectedTrace.triggerLabel ? { triggerLabel: selectedTrace.triggerLabel } : {}),
-            ...(selectedTrace.triggerSource ? { triggerSource: selectedTrace.triggerSource } : {}),
-            ...(selectedTrace.lorebookNames?.length
-                ? { lorebookNames: selectedTrace.lorebookNames }
-                : {}),
-            model: selectedTrace.model,
-            status: selectedTrace.status,
-            durationMs: selectedTrace.durationMs,
-            usage: selectedTrace.usage,
-            toolSteps: selectedTrace.toolSteps,
-            ...(selectedTrace.assistantRounds?.length
-                ? { assistantRounds: selectedTrace.assistantRounds }
-                : {}),
-            ...(selectedTrace.assistantSummary !== undefined
-                ? { assistantSummary: selectedTrace.assistantSummary }
-                : {}),
-            ...(selectedTrace.taskId ? { taskId: selectedTrace.taskId } : {}),
-            ...(selectedTrace.hasRollbackableRound !== undefined
-                ? { hasRollbackableRound: selectedTrace.hasRollbackableRound }
-                : {}),
-            ...(selectedTrace.retryCount !== undefined
-                ? { retryCount: selectedTrace.retryCount }
-                : {}),
-            ...(selectedTrace.roundMaxRetries !== undefined
-                ? { roundMaxRetries: selectedTrace.roundMaxRetries }
-                : {}),
-            ...(selectedTrace.retryEvents?.length
-                ? { retryEvents: selectedTrace.retryEvents }
-                : {}),
-            outputPreview: selectedTrace.outputPreview,
-            error: selectedTrace.error,
-            requestSnapshot: selectedTrace.requestSnapshot,
-        };
+        const fullSnapshotPayload = buildTraceSnapshotPayload(selectedTrace);
 
         const isSelectedSuperseded = supersededRunIds.has(selectedTrace.runId);
         const isRunningOrBusy =
@@ -1490,51 +1866,13 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                     data-log-step-index={step.stepIndex}
                                                     data-focused={isFocused ? 'true' : 'false'}
                                                 >
-                                                    <div class="ag-card-header">
-                                                        <div class="ag-row-wrap">
-                                                            <Badge tone={stepRunning ? 'primary' : step.ok ? 'success' : 'error'}>
-                                                                步骤 #{step.stepIndex + 1}
-                                                            </Badge>
-                                                            <span class="ag-mono" style={{ fontWeight: 700 }}>
-                                                                {step.toolName}
-                                                            </span>
-                                                            <span
-                                                                class="ag-mono"
-                                                                style={{
-                                                                    fontSize: '11px',
-                                                                    color: 'var(--muted-foreground)',
-                                                                }}
-                                                            >
-                                                                {step.toolCallId}
-                                                            </span>
-                                                        </div>
-                                                        <div class="ag-row">
-                                                            {stepRunning ? (
-                                                                <Badge tone="primary">
-                                                                    <IconRefresh size={12} />
-                                                                    <span>执行中</span>
-                                                                </Badge>
-                                                            ) : (
-                                                                <Badge tone={step.ok ? 'success' : 'error'}>
-                                                                    {step.ok ? (
-                                                                        <IconCheck size={12} />
-                                                                    ) : (
-                                                                        <IconAlertTriangle size={12} />
-                                                                    )}
-                                                                    <span>{step.ok ? '成功' : '失败'}</span>
-                                                                </Badge>
-                                                            )}
-                                                            <span
-                                                                class="ag-mono"
-                                                                style={{
-                                                                    fontSize: '11px',
-                                                                    color: 'var(--muted-foreground)',
-                                                                }}
-                                                            >
-                                                                {stepRunning ? '进行中...' : formatDurationMs(step.durationMs)}
-                                                            </span>
-                                                        </div>
-                                                    </div>
+                                                    <LogStepCardHeader
+                                                        step={step}
+                                                        stepRunning={stepRunning}
+                                                        getContextMenu={() =>
+                                                            buildStepContextMenu(selectedTrace, step)
+                                                        }
+                                                    />
                                                     <div class="ag-card-body ag-stack-v" style={{ gap: '8px' }}>
                                                         <div>
                                                             <div

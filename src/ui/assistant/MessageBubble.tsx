@@ -12,17 +12,30 @@ import type {
     PendingApproval,
     UndoRecord,
 } from '@/core/types';
-import { MarkdownContent, MediaAttachmentGallery } from '@/ui/components';
+import {
+    type ContextMenuDescriptor,
+    MarkdownContent,
+    MediaAttachmentGallery,
+    useContextMenuTrigger,
+} from '@/ui/components';
 import {
     IconAlertTriangle,
     IconChevronDown,
     IconChevronRight,
+    IconCopy,
+    IconEdit,
+    IconExport,
     IconFileText,
     IconFiles,
+    IconFolder,
+    IconGitBranch,
     IconInfo,
     IconPlay,
     IconRefresh,
+    IconTrash,
 } from '@/ui/components/Icons';
+import { useAppStoreInstance } from '@/ui/store';
+import { copyTextToClipboard } from '@/ui/studio/studio-helpers';
 import { ActivityTimeline } from './ActivityTimeline';
 import { buildActivityTimeline } from './activity-timeline-model';
 import { AttachedApprovalCard } from './AttachedApprovalCard';
@@ -68,6 +81,10 @@ export interface MessageBubbleProps {
     onContinue?: () => void | Promise<void>;
     onCompactAndRetryOverflow?: () => void | Promise<void>;
     onCopy?: (content: string) => void | Promise<void>;
+    onSaveToWorkspaceFile?: (
+        message: AssistantMessage,
+        content: string,
+    ) => void | Promise<void>;
 }
 
 function getContinueHint(message: AssistantMessage): string {
@@ -145,7 +162,67 @@ function FileRefChip({
     showDir: boolean;
     onPreviewFile: (path: string) => void;
 }) {
+    const store = useAppStoreInstance();
     const { dir, name } = splitFilePath(filePath);
+    const isSideClue = filePath.startsWith('/side/');
+    const ctxProps = useContextMenuTrigger((): ContextMenuDescriptor => ({
+        ariaLabel: `文件 ${filePath} 操作菜单`,
+        headerLabel: filePath,
+        items: [
+            {
+                id: 'preview',
+                label: '快速预览',
+                icon: <IconFileText size={15} />,
+                onSelect: () => onPreviewFile(filePath),
+            },
+            isSideClue
+                ? {
+                      id: 'open-sidegen',
+                      label: '在「暗线与支线」中打开',
+                      icon: <IconFolder size={15} />,
+                      onSelect: () => store.openSideClue(filePath),
+                  }
+                : {
+                      id: 'open-files',
+                      label: '在「文件与变量」中打开',
+                      icon: <IconFiles size={15} />,
+                      onSelect: () =>
+                          store.openConsole('files', {
+                              filePath,
+                              viewMode: 'edit',
+                          }),
+                  },
+            ...(!isSideClue
+                ? [
+                      {
+                          id: 'open-diff',
+                          label: '查看修改对比 (Diff)',
+                          icon: <IconGitBranch size={15} />,
+                          onSelect: () =>
+                              store.openConsole('files', {
+                                  filePath,
+                                  viewMode: 'diff',
+                              }),
+                      },
+                  ]
+                : []),
+            {
+                id: 'copy-path',
+                label: '复制文件路径',
+                separatorBefore: true,
+                icon: <IconCopy size={15} />,
+                onSelect: () => {
+                    void copyTextToClipboard(filePath).then((ok) => {
+                        store.pushToast(
+                            ok ? `已复制路径：${filePath}` : '复制失败',
+                            ok ? 'success' : 'warning',
+                        );
+                    });
+                },
+            },
+        ],
+    }));
+
     return (
         <button
             type="button"
@@ -153,6 +230,7 @@ function FileRefChip({
             data-file-path={filePath}
             title={`预览只读文件：${filePath}`}
             onClick={() => onPreviewFile(filePath)}
+            {...ctxProps}
         >
             <span class="ag-ast-file-chip-icon" aria-hidden="true">
                 <IconFileText size={13} />
@@ -390,6 +468,7 @@ export function MessageBubble({
     onContinue,
     onCompactAndRetryOverflow,
     onCopy,
+    onSaveToWorkspaceFile,
 }: MessageBubbleProps) {
     const [editDraft, setEditDraft] = useState<string>(message.content);
     const [copied, setCopied] = useState<boolean>(false);
@@ -403,6 +482,170 @@ export function MessageBubble({
     const hasAttachments = attachments.length > 0;
     const media = Array.isArray(message.media) ? message.media : [];
     const hasMedia = media.length > 0;
+    const isAssistantRole = message.role !== 'user';
+    const timelineForMenu = isAssistantRole
+        ? buildActivityTimeline(message, { isStreaming })
+        : null;
+    const displayContentForMenu = timelineForMenu?.finalContent ?? message.content;
+    const approvalsForMenu: PendingApproval[] = isAssistantRole && Array.isArray(message.approvalIds)
+        ? message.approvalIds
+            .map((id) => approvalsById.get(id))
+            .filter((item): item is PendingApproval => Boolean(item))
+        : [];
+    const hasPendingApprovalsForMenu = approvalsForMenu.some((a) => a.status === 'pending');
+    const toolCallsForMenu = Array.isArray(message.toolCalls) ? message.toolCalls : [];
+    const showContinueForMenu = Boolean(
+        isAssistantRole
+        && !isEditing
+        && !isStreaming
+        && _isLastMessage
+        && !hasPendingApprovalsForMenu
+        && message.errorCode !== 'context_overflow'
+        && (canContinue
+            || message.canContinue
+            || message.interrupted
+            || (!displayContentForMenu.trim() && !hasMedia && toolCallsForMenu.length > 0 && approvalsForMenu.length === 0)),
+    );
+
+    const bubbleCtxProps = useContextMenuTrigger((): ContextMenuDescriptor => {
+        if (message.role === 'user') {
+            return {
+                ariaLabel: '用户消息操作菜单',
+                headerLabel: '用户消息',
+                items: [
+                    {
+                        id: 'copy',
+                        label: '复制消息文本',
+                        icon: <IconCopy size={15} />,
+                        onSelect: () => {
+                            onCloseActions?.();
+                            void handleCopyClick();
+                        },
+                    },
+                    ...(onStartEdit
+                        ? [
+                              {
+                                  id: 'edit',
+                                  label: '编辑消息',
+                                  icon: <IconEdit size={15} />,
+                                  disabled: isSessionStreaming,
+                                  onSelect: () => {
+                                      onCloseActions?.();
+                                      onStartEdit(message.id);
+                                  },
+                              },
+                          ]
+                        : []),
+                    ...(onRetract
+                        ? [
+                              {
+                                  id: 'retract',
+                                  label: '撤回此条及后续消息',
+                                  separatorBefore: true,
+                                  danger: true,
+                                  icon: <IconTrash size={15} />,
+                                  disabled: isSessionStreaming,
+                                  onSelect: () => {
+                                      onCloseActions?.();
+                                      void onRetract(message.id);
+                                  },
+                              },
+                          ]
+                        : []),
+                ],
+            };
+        }
+
+        return {
+            ariaLabel: '助手回复操作菜单',
+            headerLabel: 'Agentic 助手',
+            items: [
+                {
+                    id: 'copy',
+                    label: '复制回复 Markdown',
+                    icon: <IconCopy size={15} />,
+                    onSelect: () => {
+                        onCloseActions?.();
+                        void handleCopyClick();
+                    },
+                },
+                ...(showContinueForMenu && onContinue
+                    ? [
+                          {
+                              id: 'continue',
+                              label: message.errorCode === 'max_tool_rounds' ? '继续执行' : '继续生成',
+                              icon: <IconPlay size={15} />,
+                              disabled: isSessionStreaming || isCompacting,
+                              onSelect: () => {
+                                  onCloseActions?.();
+                                  void onContinue();
+                              },
+                          },
+                      ]
+                    : []),
+                ...(canRegenerate && onRegenerate
+                    ? [
+                          {
+                              id: 'regenerate',
+                              label: '重新生成末尾回复',
+                              icon: <IconRefresh size={15} />,
+                              disabled: isSessionStreaming || isCompacting,
+                              onSelect: () => {
+                                  onCloseActions?.();
+                                  void onRegenerate();
+                              },
+                          },
+                      ]
+                    : []),
+                ...(onStartEdit
+                    ? [
+                          {
+                              id: 'edit',
+                              label: '改写消息',
+                              icon: <IconEdit size={15} />,
+                              disabled: isSessionStreaming,
+                              onSelect: () => {
+                                  onCloseActions?.();
+                                  onStartEdit(message.id);
+                              },
+                          },
+                      ]
+                    : []),
+                ...(onSaveToWorkspaceFile && displayContentForMenu.trim().length > 0
+                    ? [
+                          {
+                              id: 'save-workspace',
+                              label: '保存回复到工作区文件',
+                              separatorBefore: true,
+                              icon: <IconExport size={15} />,
+                              onSelect: () => {
+                                  onCloseActions?.();
+                                  void onSaveToWorkspaceFile(message, displayContentForMenu);
+                              },
+                          },
+                      ]
+                    : []),
+                ...(onRetract
+                    ? [
+                          {
+                              id: 'retract',
+                              label: '撤回消息',
+                              separatorBefore: true,
+                              danger: true,
+                              icon: <IconTrash size={15} />,
+                              disabled: isSessionStreaming,
+                              onSelect: () => {
+                                  onCloseActions?.();
+                                  void onRetract(message.id);
+                              },
+                          },
+                      ]
+                    : []),
+            ],
+        };
+    }, {
+        disabled: isEditing || isStreaming || isSyntheticStreaming,
+    });
 
     useEffect(() => {
         return () => {
@@ -571,7 +814,11 @@ export function MessageBubble({
                     ) : (
                         <div
                             class="ag-ast-bubble-user"
-                            onPointerDown={handlePointerDown}
+                            {...bubbleCtxProps}
+                            onPointerDown={(e) => {
+                                handlePointerDown(e);
+                                bubbleCtxProps.onPointerDown(e);
+                            }}
                             onClick={handleBubbleTap}
                         >
                             {hasAttachments ? (
@@ -793,7 +1040,11 @@ export function MessageBubble({
             <div class="ag-ast-msg-col ag-ast-msg-col-assistant">
                 <div
                     class="ag-ast-bubble-assistant"
-                    onPointerDown={handlePointerDown}
+                    {...bubbleCtxProps}
+                    onPointerDown={(e) => {
+                        handlePointerDown(e);
+                        bubbleCtxProps.onPointerDown(e);
+                    }}
                     onClick={handleBubbleTap}
                 >
                     {hasActivity ? (

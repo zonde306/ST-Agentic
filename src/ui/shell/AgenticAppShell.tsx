@@ -1,13 +1,18 @@
 import { Fragment, type TargetedKeyboardEvent, render } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { exportPreset, normalizePreset, resolveActivePreset, resolveConnection } from '@/core/config';
 import type { ConsoleTabId, RunMode, ThemeMode } from '@/core/types';
 import {
     Badge,
     Button,
     Card,
+    ContextMenuLayer,
+    ContextMenuProvider,
     SegmentedControl,
     SelectInput,
     ToastContainer,
+    useContextMenuController,
+    useContextMenuTrigger,
     useIsMobileViewport,
 } from '../components';
 import {
@@ -15,7 +20,10 @@ import {
     IconBookOpen,
     IconBot,
     IconClose,
+    IconCopy,
+    IconCreditCard,
     IconDatabase,
+    IconExport,
     IconFilter,
     IconFolder,
     IconGitBranch,
@@ -27,9 +35,11 @@ import {
     IconMoon,
     IconPanelLeftClose,
     IconPanelLeftOpen,
+    IconPlay,
     IconPlug,
     IconSun,
     IconTerminal,
+    IconTrash,
     IconWrench,
 } from '../components/Icons';
 import {
@@ -304,9 +314,67 @@ function FallbackConsoleView({
     );
 }
 
-function AgenticShellContent() {
+function allocateShellUniqueId(base: string, existingIds: Iterable<string>): string {
+    const used = new Set(existingIds);
+    const cleaned = base.trim().replace(/[^\w-]+/g, '_') || 'preset_copy';
+    if (!used.has(cleaned)) {
+        return cleaned;
+    }
+    let idx = 2;
+    while (used.has(`${cleaned}_${idx}`)) {
+        idx += 1;
+    }
+    return `${cleaned}_${idx}`;
+}
+
+async function copyShellText(text: string): Promise<boolean> {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch {
+            // Fall through to execCommand fallback.
+        }
+    }
+    if (typeof document !== 'undefined') {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', 'true');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+            return document.execCommand('copy');
+        } catch {
+            return false;
+        } finally {
+            ta.remove();
+        }
+    }
+    return false;
+}
+
+function downloadShellJson(filename: string, content: string): void {
+    if (typeof document === 'undefined' || typeof URL === 'undefined') {
+        return;
+    }
+    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function AgenticShellInner() {
     const store = useAppStoreInstance();
+    const ctxMenu = useContextMenuController();
     const isMobile = useIsMobileViewport();
+    const isOpen = useAppStore((s) => s.isOpen);
     const activeTab = useAppStore((s) => s.activeTab);
     const mobileAssistantStack = useAppStore((s) => s.mobileAssistantStack);
     const assistantPendingApprovals = useAppStore((s) => s.assistantPendingApprovals);
@@ -316,6 +384,11 @@ function AgenticShellContent() {
     const settings = useAppStore((s) => s.settings);
     const toastQueue = useAppStore((s) => s.toastQueue);
     const [sidebarCollapsed, toggleSidebarCollapsed] = useSidebarCollapsed();
+
+    const closeContextMenu = ctxMenu?.closeMenu;
+    useEffect(() => {
+        closeContextMenu?.();
+    }, [activeTab, isOpen, closeContextMenu]);
 
     const RegisteredView = useConsoleView(activeTab);
     const activeTabMeta = getConsoleTabMeta(activeTab);
@@ -356,6 +429,151 @@ function AgenticShellContent() {
                 { value: 'takeover', label: '接管', title: '由 ST-Agentic 接管回复生成，开启工具调用与缓存优化' },
             ] as const,
         [],
+    );
+
+    const activeConnection = useMemo(() => resolveConnection(settings), [settings]);
+    const activePreset = useMemo(() => resolveActivePreset(settings), [settings]);
+
+    const connectionCtxMenuProps = useContextMenuTrigger(
+        () => ({
+            ariaLabel: '主 API 连接快捷菜单',
+            headerLabel: `连接：${activeConnection.name}`,
+            items: [
+                {
+                    id: 'test_conn',
+                    label: '测试当前连接',
+                    icon: <IconPlay size={14} />,
+                    onSelect: () => {
+                        void store.services
+                            .testConnection(activeConnection)
+                            .then((res) => {
+                                store.pushToast(res.message, res.ok ? 'success' : 'error');
+                            })
+                            .catch((err) => {
+                                store.pushToast(
+                                    `连通测试失败：${err instanceof Error ? err.message : String(err)}`,
+                                    'error',
+                                );
+                            });
+                    },
+                },
+                {
+                    id: 'copy_model',
+                    label: '复制当前模型名称',
+                    icon: <IconCopy size={14} />,
+                    disabled: !activeConnection.model?.trim(),
+                    onSelect: () => {
+                        void copyShellText(activeConnection.model).then((ok) => {
+                            store.pushToast(
+                                ok ? `已复制模型名：${activeConnection.model}` : '剪贴板不可用',
+                                ok ? 'success' : 'warning',
+                            );
+                        });
+                    },
+                },
+                {
+                    id: 'open_connections',
+                    label: '打开 API 连接管理',
+                    icon: <IconPlug size={14} />,
+                    separatorBefore: true,
+                    onSelect: () => {
+                        store.openConsole('connections', { connectionId: activeConnection.id });
+                    },
+                },
+            ],
+        }),
+        { allowOnSelect: true, allowNestedControls: true },
+    );
+
+    const presetCtxMenuProps = useContextMenuTrigger(
+        () => ({
+            ariaLabel: '当前预设快捷菜单',
+            headerLabel: `预设：${activePreset.name}`,
+            items: [
+                {
+                    id: 'open_prompts',
+                    label: '打开预设与提示词管理',
+                    icon: <IconLayers size={14} />,
+                    onSelect: () => {
+                        store.openConsole('prompts');
+                    },
+                },
+                {
+                    id: 'duplicate_preset',
+                    label: '复制当前预设（创建副本）',
+                    icon: <IconCopy size={14} />,
+                    onSelect: () => {
+                        const copyId = allocateShellUniqueId(
+                            `${activePreset.id}_copy`,
+                            Object.keys(store.getSnapshot().settings.presets),
+                        );
+                        const copyName = `${activePreset.name} (副本)`;
+                        const duplicated = normalizePreset(
+                            {
+                                ...activePreset,
+                                id: copyId,
+                                name: copyName,
+                            },
+                            copyId,
+                        );
+                        void store.updateSettings((prev) => ({
+                            ...prev,
+                            presets: { ...prev.presets, [duplicated.id]: duplicated },
+                            currentPresetId: duplicated.id,
+                        }));
+                        store.pushToast(`已复制预设：${duplicated.name}`, 'success');
+                    },
+                },
+                {
+                    id: 'export_preset',
+                    label: '导出脱敏预设 JSON',
+                    icon: <IconExport size={14} />,
+                    onSelect: () => {
+                        const json = JSON.stringify(exportPreset(activePreset), null, 2);
+                        const safeName = (activePreset.name || 'agentic-preset').replace(/[^\w.-]+/g, '_');
+                        downloadShellJson(`${safeName}.json`, json);
+                        store.pushToast('已导出脱敏预设 JSON（apiKey 已强制剥离）', 'success');
+                    },
+                },
+                {
+                    id: 'open_import_embed',
+                    label: '打开导入与角色卡嵌入中心',
+                    icon: <IconCreditCard size={14} />,
+                    onSelect: () => {
+                        store.openModal({ kind: 'import_manager' });
+                    },
+                },
+                ...(store.services.clearAllPromptCaches
+                    ? [
+                          {
+                              id: 'clear_caches',
+                              label: '清除所有提示词缓存',
+                              icon: <IconTrash size={14} />,
+                              separatorBefore: true,
+                              onSelect: () => {
+                                  void store.services
+                                      .clearAllPromptCaches?.()
+                                      .then((res) => {
+                                          if (res) {
+                                              store.pushToast(
+                                                  `已清除提示词缓存：前缀 ${res.clearedPrefixes} 条 · VFS ${res.clearedVfsCache} 条 · 世界书 ${res.clearedLorebooks} 条`,
+                                                  'success',
+                                              );
+                                          }
+                                      })
+                                      .catch((err) => {
+                                          store.pushToast(
+                                              `清除缓存失败：${err instanceof Error ? err.message : String(err)}`,
+                                              'error',
+                                          );
+                                      });
+                              },
+                          },
+                      ]
+                    : []),
+            ],
+        }),
+        { allowOnSelect: true, allowNestedControls: true },
     );
 
     const stopKeyPropagation = (event: TargetedKeyboardEvent<HTMLDivElement>) => {
@@ -401,7 +619,11 @@ function AgenticShellContent() {
                             />
 
                             <div class="ag-header-select-wrap">
-                                <label class="ag-ctx-select" title="主 API 连接">
+                                <label
+                                    class="ag-ctx-select"
+                                    title="主 API 连接（右键或长按快捷操作）"
+                                    {...connectionCtxMenuProps}
+                                >
                                     <span class="ag-ctx-select-icon" aria-hidden="true">
                                         <IconPlug size={15} />
                                     </span>
@@ -415,7 +637,11 @@ function AgenticShellContent() {
                                         }}
                                     />
                                 </label>
-                                <label class="ag-ctx-select" title="当前预设">
+                                <label
+                                    class="ag-ctx-select"
+                                    title="当前预设（右键或长按快捷操作）"
+                                    {...presetCtxMenuProps}
+                                >
                                     <span class="ag-ctx-select-icon" aria-hidden="true">
                                         <IconLayers size={15} />
                                     </span>
@@ -620,7 +846,16 @@ function AgenticShellContent() {
                 toasts={toastQueue}
                 onDismiss={(id) => store.dismissToast(id)}
             />
+            <ContextMenuLayer />
         </div>
+    );
+}
+
+function AgenticShellContent() {
+    return (
+        <ContextMenuProvider>
+            <AgenticShellInner />
+        </ContextMenuProvider>
     );
 }
 

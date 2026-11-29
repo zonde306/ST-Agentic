@@ -18,24 +18,36 @@ import {
     Button,
     Card,
     CodeEditor,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
     SelectInput,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
     useIsMobileViewport,
 } from '@/ui/components';
 import {
     IconArrowDown,
     IconArrowUp,
     IconBot,
+    IconCheck,
+    IconChevronsDown,
+    IconChevronsUp,
+    IconCode,
     IconCopy,
+    IconEdit,
+    IconLayers,
     IconPlus,
+    IconStar,
+    IconTerminal,
     IconTrash,
 } from '@/ui/components/Icons';
 import {
     type ConsoleViewProps,
+    type DeepLinkState,
+    type ToastTone,
     useAppStore,
     useAppStoreInstance,
 } from '@/ui/store';
@@ -43,6 +55,7 @@ import { PresetManagerPanel } from './PresetManagerPanel';
 import { PromptTriggerPicker } from './PromptTriggerPicker';
 import {
     allocateUniqueId,
+    copyTextToClipboard,
     getPromptPlacementMeta,
     moveArrayItem,
     PROMPT_PLACEMENT_OPTIONS,
@@ -151,7 +164,9 @@ interface PromptBlockCardProps {
     total: number;
     onUpdate: (patch: Partial<PromptBlock>) => void;
     onMove: (toIndex: number) => void;
+    onDuplicate: () => void;
     onDelete: () => void;
+    onNotify: (message: string, tone?: ToastTone) => void;
 }
 
 function PromptBlockCard({
@@ -163,7 +178,9 @@ function PromptBlockCard({
     total,
     onUpdate,
     onMove,
+    onDuplicate,
     onDelete,
+    onNotify,
 }: PromptBlockCardProps) {
     const resetKey = `${agentId}:${block.id}`;
     const nameDraft = useDraftString(
@@ -218,8 +235,88 @@ function PromptBlockCard({
         { min: 1, max: Math.max(1, total), integer: true },
     );
 
+    const ctxProps = useContextMenuTrigger((): ContextMenuDescriptor => {
+        const nextPlacement = block.placement === 'tail' ? 'prefix' : 'tail';
+        return {
+            ariaLabel: `提示词积木 ${block.name} 操作菜单`,
+            headerLabel: block.name,
+            items: [
+                {
+                    id: 'toggle-enabled',
+                    label: block.enabled ? '停用积木' : '启用积木',
+                    icon: <IconCheck size={15} />,
+                    checked: block.enabled,
+                    onSelect: () => onUpdate({ enabled: !block.enabled }),
+                },
+                {
+                    id: 'toggle-placement',
+                    label: nextPlacement === 'tail' ? '切换为末尾提醒 (Tail)' : '切换为固定开头 (Prefix)',
+                    icon: <IconCode size={15} />,
+                    onSelect: () => onUpdate({ placement: nextPlacement }),
+                },
+                {
+                    id: 'duplicate',
+                    label: '复制积木',
+                    icon: <IconCopy size={15} />,
+                    onSelect: onDuplicate,
+                },
+                {
+                    id: 'move-top',
+                    label: '置顶',
+                    sectionLabel: '顺序',
+                    separatorBefore: true,
+                    icon: <IconChevronsUp size={15} />,
+                    disabled: index <= 0,
+                    onSelect: () => onMove(0),
+                },
+                {
+                    id: 'move-up',
+                    label: '上移一位',
+                    icon: <IconArrowUp size={15} />,
+                    disabled: index <= 0,
+                    onSelect: () => onMove(index - 1),
+                },
+                {
+                    id: 'move-down',
+                    label: '下移一位',
+                    icon: <IconArrowDown size={15} />,
+                    disabled: index >= total - 1,
+                    onSelect: () => onMove(index + 1),
+                },
+                {
+                    id: 'move-bottom',
+                    label: '置底',
+                    icon: <IconChevronsDown size={15} />,
+                    disabled: index >= total - 1,
+                    onSelect: () => onMove(total - 1),
+                },
+                {
+                    id: 'copy-content',
+                    label: '复制指令正文',
+                    separatorBefore: true,
+                    icon: <IconCopy size={15} />,
+                    disabled: !contentText,
+                    onSelect: () => {
+                        void copyTextToClipboard(contentText).then((ok) => {
+                            onNotify(ok ? '已复制积木正文' : '复制失败，请手动复制', ok ? 'success' : 'warning');
+                        });
+                    },
+                },
+                {
+                    id: 'delete',
+                    label: '删除积木',
+                    separatorBefore: true,
+                    danger: true,
+                    icon: <IconTrash size={15} />,
+                    onSelect: onDelete,
+                },
+            ],
+        };
+    });
+
     return (
         <div
+            data-agent-prompt-block-id={block.id}
             style={{
                 border: '1px solid var(--border)',
                 borderRadius: '10px',
@@ -231,6 +328,7 @@ function PromptBlockCard({
                 opacity: block.enabled ? 1 : 0.68,
                 minWidth: 0,
             }}
+            {...ctxProps}
         >
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <div class="ag-row-wrap" style={{ flex: '1 1 200px', minWidth: 0 }}>
@@ -545,6 +643,62 @@ function GlobPatternListEditor({
     );
 }
 
+interface AgentListItemProps {
+    agent: AgentProfile;
+    isMain: boolean;
+    isSelected: boolean;
+    isMobile: boolean;
+    onSelect: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+}
+
+function AgentListItem({
+    agent,
+    isMain,
+    isSelected,
+    isMobile,
+    onSelect,
+    getContextMenu,
+}: AgentListItemProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            data-agent-id={agent.id}
+            class={
+                isSelected && !isMobile
+                    ? 'ag-list-item ag-list-item-active'
+                    : 'ag-list-item'
+            }
+            onClick={onSelect}
+            {...ctxProps}
+        >
+            <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
+                <span class="ag-list-item-title">{agent.name}</span>
+                <div class="ag-row-wrap">
+                    {isMain ? <Badge tone="success">主叙事</Badge> : null}
+                    <Badge
+                        tone={
+                            agent.sessionMode === 'persistent'
+                                ? 'primary'
+                                : 'warning'
+                        }
+                        title={`sessionMode: ${agent.sessionMode}`}
+                    >
+                        {agent.sessionMode === 'persistent' ? '连续记忆' : '单次调用'}
+                    </Badge>
+                </div>
+            </div>
+            <div class="ag-list-item-meta">
+                <span class="ag-mono">{agent.id}</span>
+                <span>
+                    {agent.promptBlocks.length} 积木 · {agent.enabledTools.length} 工具
+                </span>
+            </div>
+        </button>
+    );
+}
+
 /**
  * View ④: Agents Configuration (`tabId: 'agents'`).
  * Manages `preset.agents`, connection binding, session mode, modular `promptBlocks`,
@@ -557,6 +711,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
     const isMobile = props.isMobile ?? detectedMobile;
 
     const settings = useAppStore((s) => s.settings);
+    const deepLink = useAppStore((s) => s.deepLink);
     const activePreset = resolveActivePreset(settings);
     const agentList = useMemo(
         () => Object.values(activePreset.agents),
@@ -566,6 +721,20 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
     const [selectedAgentId, setSelectedAgentId] = useState<string>(activePreset.mainAgentId);
     const [detailOpen, setDetailOpen] = useState(false);
     const [extraToolName, setExtraToolName] = useState('');
+    const lastDeepLinkRef = useRef<DeepLinkState | null>(null);
+
+    useEffect(() => {
+        if (!deepLink || deepLink === lastDeepLinkRef.current) {
+            return;
+        }
+        if (deepLink.agentId && activePreset.agents[deepLink.agentId]) {
+            lastDeepLinkRef.current = deepLink;
+            setSelectedAgentId(deepLink.agentId);
+            if (isMobile) {
+                setDetailOpen(true);
+            }
+        }
+    }, [deepLink, activePreset.agents, isMobile]);
 
     useEffect(() => {
         if (!activePreset.agents[selectedAgentId]) {
@@ -729,29 +898,26 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         store.pushToast(`已创建智能体：${created.name}`, 'success');
     };
 
-    const handleDuplicateAgent = () => {
-        if (!activeAgent) {
-            return;
-        }
+    const duplicateAgent = (targetAgent: AgentProfile) => {
         const id = allocateUniqueId(
-            `${activeAgent.id}_copy`,
+            `${targetAgent.id}_copy`,
             Object.keys(activePreset.agents),
             'agent_copy',
         );
         const clone: AgentProfile = {
-            ...activeAgent,
+            ...targetAgent,
             id,
-            name: `${activeAgent.name} (副本)`,
-            promptBlocks: activeAgent.promptBlocks.map((b) => ({
+            name: `${targetAgent.name} (副本)`,
+            promptBlocks: targetAgent.promptBlocks.map((b) => ({
                 ...b,
                 ...(b.triggers ? { triggers: [...b.triggers] } : {}),
             })),
-            enabledTools: [...activeAgent.enabledTools],
+            enabledTools: [...targetAgent.enabledTools],
             permissions: {
-                read: [...activeAgent.permissions.read],
-                write: [...activeAgent.permissions.write],
+                read: [...targetAgent.permissions.read],
+                write: [...targetAgent.permissions.write],
             },
-            ...(activeAgent.watermark ? { watermark: { ...activeAgent.watermark } } : {}),
+            ...(targetAgent.watermark ? { watermark: { ...targetAgent.watermark } } : {}),
         };
         mutatePreset((preset) => ({
             ...preset,
@@ -764,34 +930,45 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         store.pushToast(`已复制智能体：${clone.name}`, 'success');
     };
 
-    const handleDeleteAgent = () => {
-        if (!activeAgent) {
-            return;
-        }
-        if (activeAgent.id === activePreset.mainAgentId) {
+    const deleteAgent = (targetAgent: AgentProfile) => {
+        if (targetAgent.id === activePreset.mainAgentId) {
             store.pushToast('主叙事智能体不可直接删除，请先将其他智能体设为主智能体', 'warning');
             return;
         }
         store.openModal({
             kind: 'confirm',
             title: '删除智能体确认',
-            message: `确定从预设「${activePreset.name}」中删除智能体「${activeAgent.name}」吗？`,
+            message: `确定从预设「${activePreset.name}」中删除智能体「${targetAgent.name}」吗？`,
             confirmLabel: '确认删除',
             tone: 'danger',
             onConfirm: () => {
                 mutatePreset((preset) => {
                     const nextAgents = { ...preset.agents };
-                    delete nextAgents[activeAgent.id];
+                    delete nextAgents[targetAgent.id];
                     return {
                         ...preset,
                         agents: nextAgents,
                     };
                 });
-                setSelectedAgentId(activePreset.mainAgentId);
-                setDetailOpen(false);
-                store.pushToast(`已删除智能体：${activeAgent.name}`, 'warning');
+                if (selectedAgentId === targetAgent.id) {
+                    setSelectedAgentId(activePreset.mainAgentId);
+                    setDetailOpen(false);
+                }
+                store.pushToast(`已删除智能体：${targetAgent.name}`, 'warning');
             },
         });
+    };
+
+    const handleDuplicateAgent = () => {
+        if (activeAgent) {
+            duplicateAgent(activeAgent);
+        }
+    };
+
+    const handleDeleteAgent = () => {
+        if (activeAgent) {
+            deleteAgent(activeAgent);
+        }
     };
 
     const handleToggleTool = (toolName: string) => {
@@ -848,45 +1025,136 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                 {agentList.map((agent) => {
                     const isMain = agent.id === activePreset.mainAgentId;
                     const isSelected = activeAgent?.id === agent.id;
+                    const nextMode: SessionMode =
+                        agent.sessionMode === 'persistent' ? 'ephemeral' : 'persistent';
                     return (
-                        <button
+                        <AgentListItem
                             key={agent.id}
-                            type="button"
-                            class={
-                                isSelected && !isMobile
-                                    ? 'ag-list-item ag-list-item-active'
-                                    : 'ag-list-item'
-                            }
-                            onClick={() => {
+                            agent={agent}
+                            isMain={isMain}
+                            isSelected={isSelected}
+                            isMobile={isMobile}
+                            onSelect={() => {
                                 setSelectedAgentId(agent.id);
                                 if (isMobile) {
                                     setDetailOpen(true);
                                 }
                             }}
-                        >
-                            <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
-                                <span class="ag-list-item-title">{agent.name}</span>
-                                <div class="ag-row-wrap">
-                                    {isMain ? <Badge tone="success">主叙事</Badge> : null}
-                                    <Badge
-                                        tone={
+                            getContextMenu={() => ({
+                                ariaLabel: `智能体 ${agent.name} 操作菜单`,
+                                headerLabel: agent.name,
+                                items: [
+                                    {
+                                        id: 'edit',
+                                        label: '编辑智能体',
+                                        icon: <IconEdit size={15} />,
+                                        onSelect: () => {
+                                            setSelectedAgentId(agent.id);
+                                            if (isMobile) {
+                                                setDetailOpen(true);
+                                            }
+                                        },
+                                    },
+                                    {
+                                        id: 'set-main',
+                                        label: '设为主叙事智能体',
+                                        icon: <IconStar size={15} />,
+                                        checked: isMain,
+                                        disabled: isMain,
+                                        onSelect: () => {
+                                            mutatePreset((preset) => ({
+                                                ...preset,
+                                                mainAgentId: agent.id,
+                                            }));
+                                            store.pushToast(
+                                                `已将「${agent.name}」设为主智能体`,
+                                                'success',
+                                            );
+                                        },
+                                    },
+                                    {
+                                        id: 'toggle-mode',
+                                        label:
                                             agent.sessionMode === 'persistent'
-                                                ? 'primary'
-                                                : 'warning'
-                                        }
-                                        title={`sessionMode: ${agent.sessionMode}`}
-                                    >
-                                        {agent.sessionMode === 'persistent' ? '连续记忆' : '单次调用'}
-                                    </Badge>
-                                </div>
-                            </div>
-                            <div class="ag-list-item-meta">
-                                <span class="ag-mono">{agent.id}</span>
-                                <span>
-                                    {agent.promptBlocks.length} 积木 · {agent.enabledTools.length} 工具
-                                </span>
-                            </div>
-                        </button>
+                                                ? '切换为单次调用 (Ephemeral)'
+                                                : '切换为连续记忆 (Persistent)',
+                                        icon: <IconBot size={15} />,
+                                        onSelect: () => {
+                                            mutatePreset((preset) => ({
+                                                ...preset,
+                                                agents: withUpdatedAgent(preset.agents, agent.id, (ag) => ({
+                                                    ...ag,
+                                                    sessionMode: nextMode,
+                                                    ...(nextMode === 'persistent' && !ag.watermark
+                                                        ? { watermark: { ...DEFAULT_WATERMARK } }
+                                                        : {}),
+                                                    ...(nextMode === 'ephemeral'
+                                                    && ag.ephemeralWindowSize === undefined
+                                                        ? { ephemeralWindowSize: 6 }
+                                                        : {}),
+                                                })),
+                                            }));
+                                            store.pushToast(
+                                                `已将「${agent.name}」设为 ${nextMode === 'persistent' ? '连续记忆' : '单次调用'}`,
+                                                'primary',
+                                            );
+                                        },
+                                    },
+                                    {
+                                        id: 'duplicate',
+                                        label: '复制智能体',
+                                        icon: <IconCopy size={15} />,
+                                        onSelect: () => duplicateAgent(agent),
+                                    },
+                                    ...(agent.sessionMode === 'persistent' &&
+                                    store.services.compactAgentContext
+                                        ? [
+                                              {
+                                                  id: 'compact',
+                                                  label: '立即归档旧历史',
+                                                  separatorBefore: true,
+                                                  icon: <IconLayers size={15} />,
+                                                  onSelect: () => {
+                                                      void store.services
+                                                          .compactAgentContext?.(agent.id)
+                                                          .then(() => {
+                                                              store.pushToast(
+                                                                  `已触发「${agent.name}」历史压缩`,
+                                                                  'success',
+                                                              );
+                                                          })
+                                                          .catch((err: unknown) => {
+                                                              store.pushToast(
+                                                                  `压缩失败：${err instanceof Error ? err.message : String(err)}`,
+                                                                  'error',
+                                                              );
+                                                          });
+                                                  },
+                                              },
+                                          ]
+                                        : []),
+                                    {
+                                        id: 'view-logs',
+                                        label: '在运行日志中查看',
+                                        separatorBefore:
+                                            agent.sessionMode !== 'persistent' ||
+                                            !store.services.compactAgentContext,
+                                        icon: <IconTerminal size={15} />,
+                                        onSelect: () =>
+                                            store.openConsole('logs', { searchQuery: agent.name }),
+                                    },
+                                    {
+                                        id: 'delete',
+                                        label: '删除智能体',
+                                        separatorBefore: true,
+                                        danger: true,
+                                        disabled: isMain,
+                                        icon: <IconTrash size={15} />,
+                                        onSelect: () => deleteAgent(agent),
+                                    },
+                                ],
+                            })}
+                        />
                     );
                 })}
             </div>
@@ -1142,12 +1410,33 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             promptBlocks: moveArrayItem(ag.promptBlocks, index, toIndex),
                                         }))
                                     }
+                                    onDuplicate={() =>
+                                        mutateActiveAgent((ag) => {
+                                            const copyId = allocateUniqueId(
+                                                `${block.id}_copy`,
+                                                ag.promptBlocks.map((b) => b.id),
+                                                'block_copy',
+                                            );
+                                            const copyBlock: PromptBlock = {
+                                                ...block,
+                                                id: copyId,
+                                                name: `${block.name} (副本)`,
+                                                ...(block.triggers
+                                                    ? { triggers: [...block.triggers] }
+                                                    : {}),
+                                            };
+                                            const next = [...ag.promptBlocks];
+                                            next.splice(index + 1, 0, copyBlock);
+                                            return { ...ag, promptBlocks: next };
+                                        })
+                                    }
                                     onDelete={() =>
                                         mutateActiveAgent((ag) => ({
                                             ...ag,
                                             promptBlocks: ag.promptBlocks.filter((b) => b.id !== block.id),
                                         }))
                                     }
+                                    onNotify={(msg, tone = 'primary') => store.pushToast(msg, tone)}
                                 />
                             ))}
                         </div>

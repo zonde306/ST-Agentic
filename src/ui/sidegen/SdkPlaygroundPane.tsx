@@ -57,6 +57,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
     const sideSessions = useSideGenStoreSlice(store, (s) => s.sideSessions);
     const settings = useSideGenStoreSlice(store, (s) => s.settings);
     const activeTarget = useSideGenStoreSlice(store, (s) => s.activeTarget);
+    const deepLink = useSideGenStoreSlice(store, (s) => s.deepLink);
     const defaultDelivery = settings.offMainline?.defaultDelivery ?? 'radar_hint';
 
     const [mode, setMode] = useState<SdkMode>(() =>
@@ -66,6 +67,23 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
         () => sideSessions[0]?.id ?? CUSTOM_SESSION_SENTINEL,
     );
     const [customSessionId, setCustomSessionId] = useState<string>('phone:linwan');
+    const lastDeepLinkRef = useRef<typeof deepLink>(null);
+
+    useEffect(() => {
+        if (!deepLink || deepLink === lastDeepLinkRef.current) {
+            return;
+        }
+        if (deepLink.sideSessionId) {
+            lastDeepLinkRef.current = deepLink;
+            setMode('send');
+            if (sideSessions.some((s) => s.id === deepLink.sideSessionId)) {
+                setSelectedSessionId(deepLink.sideSessionId);
+            } else {
+                setSelectedSessionId(CUSTOM_SESSION_SENTINEL);
+                setCustomSessionId(deepLink.sideSessionId);
+            }
+        }
+    }, [deepLink, sideSessions]);
     const [systemPrompt, setSystemPrompt] = useState<string>(
         '你是不在主线现场的线外 NPC，仅基于已知信息简洁回复，不泄露未告知主线的私密设定。',
     );

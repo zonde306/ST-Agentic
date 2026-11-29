@@ -70,6 +70,11 @@ export interface DeepLinkState {
     assistantSessionId?: string;
     sideCluePath?: string;
     sideGenSubTab?: SideGenSubTab;
+    agentId?: string;
+    triggerId?: string;
+    connectionId?: string;
+    searchQuery?: string;
+    sideSessionId?: string;
 }
 
 /**

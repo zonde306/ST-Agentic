@@ -497,3 +497,38 @@ export function IconFold(props: IconProps) {
         </SvgIcon>
     );
 }
+
+export function IconEye(props: IconProps) {
+    return (
+        <SvgIcon {...props}>
+            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+            <circle cx="12" cy="12" r="3" />
+        </SvgIcon>
+    );
+}
+
+export function IconStar(props: IconProps) {
+    return (
+        <SvgIcon {...props}>
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+        </SvgIcon>
+    );
+}
+
+export function IconChevronsUp(props: IconProps) {
+    return (
+        <SvgIcon {...props}>
+            <polyline points="17 11 12 6 7 11" />
+            <polyline points="17 18 12 13 7 18" />
+        </SvgIcon>
+    );
+}
+
+export function IconChevronsDown(props: IconProps) {
+    return (
+        <SvgIcon {...props}>
+            <polyline points="7 13 12 18 17 13" />
+            <polyline points="7 6 12 11 17 6" />
+        </SvgIcon>
+    );
+}

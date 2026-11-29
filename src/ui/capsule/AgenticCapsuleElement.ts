@@ -639,6 +639,137 @@ const CAPSULE_STYLES = `
         animation: none;
     }
 }
+
+.cap-shell[data-context-open="true"] {
+    border-color: color-mix(in srgb, var(--cap-primary) 70%, var(--cap-border));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-primary) 45%, transparent);
+}
+
+.cap-ctx-menu {
+    --cap-bg: var(--ag-cap-bg, #1f1f23);
+    --cap-bg-hover: var(--ag-cap-bg-hover, rgba(255, 255, 255, 0.06));
+    --cap-border: var(--ag-cap-border, #2a2a30);
+    --cap-hairline: rgba(255, 255, 255, 0.08);
+    --cap-fg: var(--ag-cap-fg, #ececf1);
+    --cap-muted: var(--ag-cap-muted, #a1a1ab);
+    --cap-primary: var(--ag-cap-primary, #7d7bf6);
+    --cap-error: var(--ag-cap-error, #f06470);
+    --cap-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 2147483000;
+    min-width: 210px;
+    max-width: min(300px, calc(100vw - 16px));
+    max-height: min(380px, calc(100dvh - 16px));
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: 4px;
+    border-radius: 10px;
+    border: 1px solid var(--cap-border);
+    background: var(--cap-bg);
+    color: var(--cap-fg);
+    box-shadow: var(--cap-shadow);
+    font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color-scheme: dark;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.cap-ctx-menu[data-theme="light"] {
+    --cap-bg: var(--ag-cap-bg, #ffffff);
+    --cap-bg-hover: var(--ag-cap-bg-hover, rgba(15, 15, 30, 0.05));
+    --cap-border: var(--ag-cap-border, #e3e3e8);
+    --cap-hairline: rgba(15, 15, 30, 0.08);
+    --cap-fg: var(--ag-cap-fg, #1a1a1f);
+    --cap-muted: var(--ag-cap-muted, #62626d);
+    --cap-primary: var(--ag-cap-primary, #5753e0);
+    --cap-error: var(--ag-cap-error, #d3344a);
+    --cap-shadow: 0 10px 28px rgba(20, 20, 40, 0.14), 0 2px 6px rgba(20, 20, 40, 0.08);
+    color-scheme: light;
+}
+
+.cap-ctx-header {
+    padding: 6px 10px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cap-muted);
+    border-bottom: 1px solid var(--cap-hairline);
+    margin-bottom: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cap-ctx-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--cap-hairline);
+    flex-shrink: 0;
+}
+
+.cap-ctx-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-width: 40px;
+    min-height: 40px;
+    margin: 0;
+    padding: 6px 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--cap-fg);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.12s, color 0.12s;
+}
+
+.cap-ctx-item:hover:not(:disabled),
+.cap-ctx-item:focus-visible {
+    background: var(--cap-bg-hover);
+    outline: none;
+}
+
+.cap-ctx-item:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--cap-primary) 60%, transparent);
+    outline-offset: -2px;
+}
+
+.cap-ctx-item:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.cap-ctx-item-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--cap-muted);
+    flex-shrink: 0;
+}
+
+.cap-ctx-item-danger,
+.cap-ctx-item-danger .cap-ctx-item-icon {
+    color: var(--cap-error);
+}
+
+.cap-ctx-item-danger:hover:not(:disabled),
+.cap-ctx-item-danger:focus-visible {
+    background: color-mix(in srgb, var(--cap-error) 12%, transparent);
+}
 `;
 
 function formatHitRatePercent(rate: number | undefined): string {
@@ -861,6 +992,20 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     private _resumeBtnEl: HTMLButtonElement | null = null;
     private _taskAreaEl: HTMLDivElement | null = null;
     private _panelEl: HTMLDivElement | null = null;
+    private _ctxMenuEl: HTMLDivElement | null = null;
+    private _ctxMenuOpen = false;
+    private _ctxCleanup: (() => void) | null = null;
+    private _ctxHoldTimer: ReturnType<typeof setTimeout> | null = null;
+    private _ctxHoldState: {
+        pointerId: number;
+        startX: number;
+        startY: number;
+        triggered: boolean;
+        cleanup: (() => void) | null;
+    } | null = null;
+    private _ctxSuppressTimer: ReturnType<typeof setTimeout> | null = null;
+    private _ctxSuppressCleanup: (() => void) | null = null;
+    private _ctxSuppressActive = false;
     private _tasksExpanded = false;
 
     constructor() {
@@ -881,6 +1026,9 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
 
     disconnectedCallback(): void {
         this.stopTicker();
+        this.closeContextMenu();
+        this.cancelContextHold();
+        this.clearContextSuppress();
     }
 
     attributeChangedCallback(
@@ -1395,8 +1543,18 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         progress.className = 'cap-progress';
         progress.setAttribute('aria-hidden', 'true');
 
+        const ctxMenu = document.createElement('div');
+        ctxMenu.className = 'cap-ctx-menu';
+        ctxMenu.setAttribute('role', 'menu');
+        ctxMenu.setAttribute('aria-label', '楼层状态胶囊快捷菜单');
+        ctxMenu.hidden = true;
+        ctxMenu.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+        });
+
         shell.append(row, panel, progress);
-        shadow.append(styleEl, shell);
+        shadow.append(styleEl, shell, ctxMenu);
 
         this._shellEl = shell;
         this._openBtnEl = openBtn;
@@ -1407,6 +1565,563 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         this._resumeBtnEl = resumeBtn;
         this._taskAreaEl = taskArea;
         this._panelEl = panel;
+        this._ctxMenuEl = ctxMenu;
+
+        this.bindCapsuleContextGestures(shell);
+    }
+
+    private hasNonEmptyWindowSelection(): boolean {
+        if (typeof window === 'undefined') {
+            return false;
+        }
+        try {
+            const sel = window.getSelection?.();
+            return Boolean(sel && sel.toString().trim().length > 0);
+        } catch {
+            return false;
+        }
+    }
+
+    private clearContextSuppress(): void {
+        if (this._ctxSuppressTimer) {
+            clearTimeout(this._ctxSuppressTimer);
+            this._ctxSuppressTimer = null;
+        }
+        this._ctxSuppressCleanup?.();
+        this._ctxSuppressCleanup = null;
+        this._ctxSuppressActive = false;
+    }
+
+    private armContextSuppress(durationMs: number): void {
+        this.clearContextSuppress();
+        this._ctxSuppressActive = true;
+        const block = (event: Event) => {
+            if (!this._ctxSuppressActive) {
+                return;
+            }
+            const target = event.target;
+            if (target instanceof Element && target.closest('.cap-ctx-menu')) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+        };
+        window.addEventListener('click', block, true);
+        window.addEventListener('contextmenu', block, true);
+        this._shadow?.addEventListener('click', block, true);
+        this._shadow?.addEventListener('contextmenu', block, true);
+
+        this._ctxSuppressCleanup = () => {
+            window.removeEventListener('click', block, true);
+            window.removeEventListener('contextmenu', block, true);
+            this._shadow?.removeEventListener('click', block, true);
+            this._shadow?.removeEventListener('contextmenu', block, true);
+        };
+        this._ctxSuppressTimer = setTimeout(() => {
+            this.clearContextSuppress();
+        }, durationMs);
+    }
+
+    private cancelContextHold(): void {
+        if (this._ctxHoldTimer) {
+            clearTimeout(this._ctxHoldTimer);
+            this._ctxHoldTimer = null;
+        }
+        if (this._ctxHoldState) {
+            this._ctxHoldState.cleanup?.();
+            this._ctxHoldState.cleanup = null;
+            if (!this._ctxHoldState.triggered) {
+                this._ctxHoldState = null;
+            }
+        }
+    }
+
+    private bindCapsuleContextGestures(shell: HTMLDivElement): void {
+        shell.addEventListener('contextmenu', (event: MouseEvent) => {
+            if (this._ctxSuppressActive) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
+            if (event.shiftKey || this.hasNonEmptyWindowSelection()) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            const isKeyboard = event.clientX === 0 && event.clientY === 0;
+            const rect = shell.getBoundingClientRect();
+            const x = isKeyboard ? rect.left + Math.min(24, Math.max(8, rect.width / 2)) : event.clientX;
+            const y = isKeyboard ? rect.bottom + 4 : event.clientY;
+            this.openContextMenu(x, y);
+        });
+
+        shell.addEventListener('pointerdown', (event: PointerEvent) => {
+            if (event.pointerType !== 'touch' && event.pointerType !== 'pen') {
+                return;
+            }
+            if (event.isPrimary === false) {
+                return;
+            }
+            this.cancelContextHold();
+            this.clearContextSuppress();
+
+            const pointerId = event.pointerId;
+            const startX = event.clientX;
+            const startY = event.clientY;
+            const cancelOnScroll = () => this.cancelContextHold();
+            window.addEventListener('scroll', cancelOnScroll, true);
+
+            const cleanup = () => {
+                window.removeEventListener('scroll', cancelOnScroll, true);
+            };
+
+            this._ctxHoldState = {
+                pointerId,
+                startX,
+                startY,
+                triggered: false,
+                cleanup,
+            };
+
+            this._ctxHoldTimer = setTimeout(() => {
+                const cur = this._ctxHoldState;
+                if (!cur || cur.pointerId !== pointerId) {
+                    return;
+                }
+                cur.cleanup?.();
+                cur.cleanup = null;
+                this._ctxHoldTimer = null;
+
+                if (this.hasNonEmptyWindowSelection()) {
+                    this._ctxHoldState = null;
+                    return;
+                }
+                cur.triggered = true;
+                this.armContextSuppress(5000);
+                this.openContextMenu(startX, startY);
+            }, 460);
+        });
+
+        shell.addEventListener('pointermove', (event: PointerEvent) => {
+            const cur = this._ctxHoldState;
+            if (!cur || cur.pointerId !== event.pointerId || cur.triggered) {
+                return;
+            }
+            if (Math.hypot(event.clientX - cur.startX, event.clientY - cur.startY) > 8) {
+                this.cancelContextHold();
+            }
+        });
+
+        const finishTouch = (event: PointerEvent) => {
+            const cur = this._ctxHoldState;
+            if (!cur || cur.pointerId !== event.pointerId) {
+                return;
+            }
+            if (this._ctxHoldTimer) {
+                clearTimeout(this._ctxHoldTimer);
+                this._ctxHoldTimer = null;
+            }
+            cur.cleanup?.();
+            cur.cleanup = null;
+            const wasTriggered = cur.triggered;
+            this._ctxHoldState = null;
+            if (wasTriggered) {
+                this.armContextSuppress(650);
+            }
+        };
+
+        shell.addEventListener('pointerup', finishTouch);
+        shell.addEventListener('pointercancel', finishTouch);
+    }
+
+    private closeContextMenu(): void {
+        if (!this._ctxMenuOpen) {
+            return;
+        }
+        this._ctxMenuOpen = false;
+        this._ctxCleanup?.();
+        this._ctxCleanup = null;
+        this._shellEl?.removeAttribute('data-context-open');
+        if (this._ctxMenuEl) {
+            this._ctxMenuEl.hidden = true;
+            this._ctxMenuEl.replaceChildren();
+        }
+    }
+
+    private openContextMenu(clientX: number, clientY: number): void {
+        const menu = this._ctxMenuEl;
+        const shell = this._shellEl;
+        if (!menu || !shell) {
+            return;
+        }
+        this.closeContextMenu();
+
+        const store = this.resolveStore();
+        const msgId = this._state.messageId;
+        const swId = this._state.swipeId;
+        const target: MessageTarget = { messageId: msgId, swipeId: swId };
+
+        const snap = store?.getSnapshot();
+        const matchingTraces = snap
+            ? snap.traces.filter((t) => t.target.messageId === msgId && t.target.swipeId === swId)
+            : [];
+        const mainTrace =
+            matchingTraces.find((t) => t.phase === 'main_turn') ?? matchingTraces[0] ?? null;
+        const activeTasks = this.getActiveBackgroundTasks();
+
+        type CapMenuAction = {
+            id: string;
+            label: string;
+            iconPaths: string[];
+            danger?: boolean;
+            disabled?: boolean;
+            separatorBefore?: boolean;
+            onSelect: () => void;
+        };
+
+        const items: CapMenuAction[] = [];
+
+        const isRunningMain =
+            mainTrace?.status === 'running'
+            || this._state.status === 'streaming'
+            || this._state.status === 'retrieving'
+            || this._state.status === 'retrying';
+
+        if (isRunningMain && ((mainTrace && store?.services.stopTrace) || this._state.taskId)) {
+            items.push({
+                id: 'stop_generation',
+                label: '停止当前生成',
+                iconPaths: ['M6 6h12v12H6z'],
+                danger: true,
+                onSelect: () => {
+                    if (mainTrace && store?.services.stopTrace) {
+                        void Promise.resolve(store.services.stopTrace(mainTrace)).then((stopped) => {
+                            store.pushToast(
+                                stopped ? '已发送停止信号' : '当前任务已结束或无法停止',
+                                'warning',
+                            );
+                            void store.refreshTraces().catch(() => {});
+                        });
+                    } else if (this._state.taskId) {
+                        this.handleCancelTask(this._state.taskId);
+                    }
+                },
+            });
+        }
+
+        if (activeTasks.length === 1) {
+            const task = activeTasks[0];
+            items.push({
+                id: 'cancel_task',
+                label: `取消后台任务：${task.label || '后台任务'}`,
+                iconPaths: ['M18 6 6 18', 'm6 6 12 12'],
+                danger: true,
+                onSelect: () => this.handleCancelTask(task.taskId),
+            });
+        } else if (activeTasks.length > 1) {
+            items.push({
+                id: 'cancel_all_tasks',
+                label: `取消全部后台任务 (${activeTasks.length})`,
+                iconPaths: ['M18 6 6 18', 'm6 6 12 12'],
+                danger: true,
+                onSelect: () => {
+                    for (const task of activeTasks) {
+                        this.handleCancelTask(task.taskId);
+                    }
+                },
+            });
+        }
+
+        const isRecoverableTrace = Boolean(
+            mainTrace
+            && (mainTrace.status === 'error'
+                || mainTrace.status === 'interrupted'
+                || mainTrace.status === 'aborted'),
+        );
+        const isRecoverableCapsule =
+            this._state.status === 'interrupted' || this._state.status === 'error';
+
+        if (isRecoverableTrace || isRecoverableCapsule) {
+            items.push({
+                id: 'continue_turn',
+                label: '从断点继续',
+                iconPaths: ['M6 3 20 12 6 21 6 3'],
+                disabled: this._state.status === 'interrupted' && this._state.canResume === false && !isRecoverableTrace,
+                onSelect: () => {
+                    if (mainTrace && store?.services.continueTrace) {
+                        void store.services.continueTrace(mainTrace).then(() => {
+                            void store.refreshTraces().catch(() => {});
+                        });
+                    } else {
+                        void this.handleResume();
+                    }
+                },
+            });
+
+            if (mainTrace && store?.services.continueTrace) {
+                const canRollback = Boolean(
+                    mainTrace.hasRollbackableRound || mainTrace.toolSteps.length > 0,
+                );
+                items.push({
+                    id: 'rollback_retry',
+                    label: '回退并重试',
+                    iconPaths: ['M9 14 4 9l5-5', 'M4 9h10.5a5.5 5.5 0 0 1 0 11H11'],
+                    disabled: !canRollback,
+                    onSelect: () => {
+                        void store.services
+                            .continueTrace?.(mainTrace, { rollbackLastToolRound: true })
+                            .then(() => {
+                                void store.refreshTraces().catch(() => {});
+                            });
+                    },
+                });
+            }
+
+            if (mainTrace && store?.services.retryTrace) {
+                items.push({
+                    id: 'retry_turn',
+                    label: '从头重试',
+                    iconPaths: [
+                        'M23 4v6h-6',
+                        'M1 20v-6h6',
+                        'M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15',
+                    ],
+                    danger: true,
+                    onSelect: () => {
+                        void store.services.retryTrace?.(mainTrace).then(() => {
+                            void store.refreshTraces().catch(() => {});
+                        });
+                    },
+                });
+            }
+        }
+
+        if (store) {
+            items.push({
+                id: 'rerun_after_turn',
+                label: '重新运行本楼层后置触发',
+                iconPaths: [
+                    'M23 4v6h-6',
+                    'M1 20v-6h6',
+                    'M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15',
+                ],
+                separatorBefore: items.length > 0,
+                onSelect: () => {
+                    void store.rerunAfterTurn(target).catch((err) => {
+                        store.pushToast(
+                            `重新运行后置触发失败：${err instanceof Error ? err.message : String(err)}`,
+                            'error',
+                        );
+                    });
+                },
+            });
+        }
+
+        items.push(
+            {
+                id: 'open_logs',
+                label: '查看本楼层运行日志',
+                iconPaths: ['M4 17 10 11 4 5', 'M12 19h8'],
+                separatorBefore: items.length > 0,
+                onSelect: () => this.handleOpenConsole('logs', target),
+            },
+            {
+                id: 'open_files',
+                label: '查看本楼层文件与变量',
+                iconPaths: [
+                    'M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z',
+                ],
+                onSelect: () => this.handleOpenConsole('files', target),
+            },
+            {
+                id: 'open_output_diff',
+                label: '查看正文改动对比 (/output.md)',
+                iconPaths: [
+                    'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z',
+                    'M14 2v6h6',
+                    'M8 13h8',
+                    'M8 17h5',
+                ],
+                onSelect: () =>
+                    this.handleOpenConsole('files', {
+                        ...target,
+                        filePath: '/output.md',
+                        viewMode: 'diff',
+                    }),
+            },
+            {
+                id: 'open_assistant',
+                label: '打开助手工作台',
+                iconPaths: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'],
+                onSelect: () => this.handleOpenConsole('assistant', target),
+            },
+        );
+
+        menu.setAttribute('data-theme', this.resolveTheme());
+        menu.replaceChildren();
+
+        const header = document.createElement('div');
+        header.className = 'cap-ctx-header';
+        header.textContent = `#${msgId}#${swId} · 楼层快捷操作`;
+        menu.appendChild(header);
+
+        for (const item of items) {
+            if (item.separatorBefore) {
+                const sep = document.createElement('div');
+                sep.className = 'cap-ctx-sep';
+                sep.setAttribute('role', 'separator');
+                menu.appendChild(sep);
+            }
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = item.danger ? 'cap-ctx-item cap-ctx-item-danger' : 'cap-ctx-item';
+            btn.setAttribute('role', 'menuitem');
+            btn.setAttribute('data-cap-ctx-item', item.id);
+            if (item.disabled) {
+                btn.disabled = true;
+            }
+            const iconWrap = document.createElement('span');
+            iconWrap.className = 'cap-ctx-item-icon';
+            iconWrap.setAttribute('aria-hidden', 'true');
+            iconWrap.appendChild(createStrokeIcon(14, 1.9, item.iconPaths));
+
+            const labelEl = document.createElement('span');
+            labelEl.textContent = item.label;
+            btn.append(iconWrap, labelEl);
+
+            btn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                if (item.disabled) {
+                    return;
+                }
+                this.closeContextMenu();
+                item.onSelect();
+            });
+            menu.appendChild(btn);
+        }
+
+        shell.setAttribute('data-context-open', 'true');
+        menu.hidden = false;
+        this._ctxMenuOpen = true;
+
+        // Probe fixed-position containing-block origin and clamp inside visualViewport.
+        menu.style.position = 'fixed';
+        menu.style.top = '0px';
+        menu.style.left = '0px';
+        const probe = menu.getBoundingClientRect();
+        const viewportW = Math.min(
+            window.innerWidth,
+            window.visualViewport?.width ?? window.innerWidth,
+        );
+        const viewportH = Math.min(
+            window.innerHeight,
+            window.visualViewport?.height ?? window.innerHeight,
+        );
+        const margin = 8;
+        const effW = Math.min(probe.width, Math.max(0, viewportW - margin * 2));
+        const effH = Math.min(probe.height, Math.max(0, viewportH - margin * 2));
+
+        let prefX = clientX;
+        if (prefX + effW > viewportW - margin) {
+            const flippedX = clientX - effW;
+            prefX = flippedX >= margin ? flippedX : viewportW - effW - margin;
+        }
+        const clampedX = Math.min(Math.max(prefX, margin), Math.max(margin, viewportW - effW - margin));
+
+        let prefY = clientY;
+        if (prefY + effH > viewportH - margin) {
+            const flippedY = clientY - effH;
+            prefY = flippedY >= margin ? flippedY : viewportH - effH - margin;
+        }
+        const clampedY = Math.min(Math.max(prefY, margin), Math.max(margin, viewportH - effH - margin));
+
+        menu.style.top = `${Math.round(clampedY - probe.top)}px`;
+        menu.style.left = `${Math.round(clampedX - probe.left)}px`;
+
+        const firstBtn = menu.querySelector<HTMLButtonElement>('button.cap-ctx-item:not(:disabled)');
+        try {
+            firstBtn?.focus({ preventScroll: true });
+        } catch {
+            // Ignore focus failures.
+        }
+
+        const isInsideCtxMenu = (event: Event) => {
+            if (typeof event.composedPath === 'function') {
+                const path = event.composedPath();
+                if (path.length > 0) {
+                    return path.includes(menu);
+                }
+            }
+            return event.target instanceof Node ? menu.contains(event.target) : false;
+        };
+
+        const closeIfOutside = (event: Event) => {
+            if (!isInsideCtxMenu(event)) {
+                this.closeContextMenu();
+            }
+        };
+
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                this.closeContextMenu();
+                return;
+            }
+            if (
+                event.key === 'ArrowDown'
+                || event.key === 'ArrowUp'
+                || event.key === 'Home'
+                || event.key === 'End'
+            ) {
+                const btns = Array.from(
+                    menu.querySelectorAll<HTMLButtonElement>('button.cap-ctx-item:not(:disabled)'),
+                );
+                if (btns.length === 0) {
+                    return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                const activeEl = this._shadow?.activeElement ?? document.activeElement;
+                const curIdx = btns.findIndex((b) => b === activeEl);
+                let nextIdx = 0;
+                if (event.key === 'End') {
+                    nextIdx = btns.length - 1;
+                } else if (event.key === 'ArrowDown') {
+                    nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % btns.length;
+                } else if (event.key === 'ArrowUp') {
+                    nextIdx = curIdx <= 0 ? btns.length - 1 : curIdx - 1;
+                }
+                btns[nextIdx]?.focus();
+            }
+        };
+
+        const onResize = () => this.closeContextMenu();
+
+        window.addEventListener('pointerdown', closeIfOutside, true);
+        window.addEventListener('mousedown', closeIfOutside, true);
+        window.addEventListener('click', closeIfOutside, true);
+        window.addEventListener('contextmenu', closeIfOutside, true);
+        window.addEventListener('scroll', closeIfOutside, true);
+        window.addEventListener('resize', onResize);
+        window.addEventListener('keydown', onKeyDown, true);
+        this._shadow?.addEventListener('pointerdown', closeIfOutside, true);
+        this._shadow?.addEventListener('click', closeIfOutside, true);
+        this._shadow?.addEventListener('keydown', onKeyDown as EventListener, true);
+
+        this._ctxCleanup = () => {
+            window.removeEventListener('pointerdown', closeIfOutside, true);
+            window.removeEventListener('mousedown', closeIfOutside, true);
+            window.removeEventListener('click', closeIfOutside, true);
+            window.removeEventListener('contextmenu', closeIfOutside, true);
+            window.removeEventListener('scroll', closeIfOutside, true);
+            window.removeEventListener('resize', onResize);
+            window.removeEventListener('keydown', onKeyDown, true);
+            this._shadow?.removeEventListener('pointerdown', closeIfOutside, true);
+            this._shadow?.removeEventListener('click', closeIfOutside, true);
+            this._shadow?.removeEventListener('keydown', onKeyDown as EventListener, true);
+        };
     }
 
     private handleOpenConsole(tab: ConsoleTabId, deepLink: DeepLinkState): void {

@@ -1,9 +1,19 @@
-import type { TargetedKeyboardEvent, TargetedMouseEvent } from 'preact';
+import type { ComponentChildren, TargetedKeyboardEvent, TargetedMouseEvent } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { AssistantSession, PendingApproval } from '@/core/types';
-import { IconCheck, IconClose, IconEdit, IconTrash } from '@/ui/components/Icons';
+import type { AssistantMode, AssistantSession, PendingApproval } from '@/core/types';
+import { type ContextMenuDescriptor, useContextMenuTrigger } from '@/ui/components';
+import {
+    IconCheck,
+    IconClose,
+    IconEdit,
+    IconExport,
+    IconLayers,
+    IconMessage,
+    IconTrash,
+} from '@/ui/components/Icons';
 import {
     ASSISTANT_MODE_META,
+    ASSISTANT_MODE_ORDER,
     countSessionPendingApprovals,
     formatAssistantTime,
 } from './assistant-helpers';
@@ -11,6 +21,7 @@ import {
 export interface SessionListPanelProps {
     sessions: readonly AssistantSession[];
     selectedSessionId: string | null;
+    streamingSessionId?: string | null;
     approvalsById: ReadonlyMap<string, PendingApproval>;
     activeUndoCount: number;
     isMobile: boolean;
@@ -18,8 +29,50 @@ export interface SessionListPanelProps {
     onCreateSession: () => void;
     onRenameSession: (sessionId: string, nextTitle: string) => void | Promise<boolean | void>;
     onDeleteSession: (sessionId: string) => void;
+    onChangeSessionMode?: (sessionId: string, mode: AssistantMode) => void;
+    onCompactSession?: (sessionId: string) => void;
+    onExportSessionMarkdown?: (session: AssistantSession) => void;
     onOpenUndoModal: () => void;
     onCloseDrawer?: () => void;
+}
+
+interface SessionListRowProps {
+    sessionId: string;
+    isSelected: boolean;
+    isEditing: boolean;
+    getContextMenu: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function SessionListRow({
+    sessionId,
+    isSelected,
+    isEditing,
+    getContextMenu,
+    children,
+}: SessionListRowProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu, { disabled: isEditing });
+    return (
+        <div
+            role="listitem"
+            data-assistant-session-item={sessionId}
+            class={
+                isSelected
+                    ? 'ag-ast-session-item ag-ast-session-item-active'
+                    : 'ag-ast-session-item'
+            }
+            style={{
+                display: 'flex',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '4px 6px 4px 10px',
+            }}
+            {...ctxProps}
+        >
+            {children}
+        </div>
+    );
 }
 
 /**
@@ -30,6 +83,7 @@ export interface SessionListPanelProps {
 export function SessionListPanel({
     sessions,
     selectedSessionId,
+    streamingSessionId,
     approvalsById,
     activeUndoCount,
     isMobile,
@@ -37,6 +91,9 @@ export function SessionListPanel({
     onCreateSession,
     onRenameSession,
     onDeleteSession,
+    onChangeSessionMode,
+    onCompactSession,
+    onExportSessionMarkdown,
     onOpenUndoModal,
     onCloseDrawer,
 }: SessionListPanelProps) {
@@ -175,22 +232,85 @@ export function SessionListPanel({
                                 : `${modeMeta.icon} ${modeMeta.label}`;
 
                         return (
-                            <div
+                            <SessionListRow
                                 key={session.id}
-                                role="listitem"
-                                data-assistant-session-item={session.id}
-                                class={
-                                    isSelected
-                                        ? 'ag-ast-session-item ag-ast-session-item-active'
-                                        : 'ag-ast-session-item'
-                                }
-                                style={{
-                                    display: 'flex',
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: '4px',
-                                    padding: '4px 6px 4px 10px',
-                                }}
+                                sessionId={session.id}
+                                isSelected={isSelected}
+                                isEditing={isEditing}
+                                getContextMenu={() => ({
+                                    ariaLabel: `会话 ${session.title} 操作菜单`,
+                                    headerLabel: session.title,
+                                    items: [
+                                        {
+                                            id: 'open',
+                                            label: '打开会话',
+                                            icon: <IconMessage size={15} />,
+                                            onSelect: () => {
+                                                if (editingSessionId !== null) {
+                                                    setEditingSessionId(null);
+                                                    setTitleDraft('');
+                                                }
+                                                onSelectSession(session.id);
+                                            },
+                                        },
+                                        {
+                                            id: 'rename',
+                                            label: '重命名会话',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: () => {
+                                                setEditingSessionId(session.id);
+                                                setTitleDraft(session.title);
+                                            },
+                                        },
+                                        ...(onChangeSessionMode
+                                            ? ASSISTANT_MODE_ORDER.map((m, mIdx) => ({
+                                                  id: `mode-${m}`,
+                                                  label: ASSISTANT_MODE_META[m].fullLabel,
+                                                  sectionLabel:
+                                                      mIdx === 0 ? '切换工作模式' : undefined,
+                                                  separatorBefore: mIdx === 0,
+                                                  icon: <IconCheck size={15} />,
+                                                  checked: session.mode === m,
+                                                  onSelect: () =>
+                                                      onChangeSessionMode(session.id, m),
+                                              }))
+                                            : []),
+                                        ...(onCompactSession
+                                            ? [
+                                                  {
+                                                      id: 'compact',
+                                                      label: '压缩会话上下文',
+                                                      separatorBefore: true,
+                                                      icon: <IconLayers size={15} />,
+                                                      disabled:
+                                                          streamingSessionId === session.id,
+                                                      onSelect: () =>
+                                                          onCompactSession(session.id),
+                                                  },
+                                              ]
+                                            : []),
+                                        ...(onExportSessionMarkdown
+                                            ? [
+                                                  {
+                                                      id: 'export-md',
+                                                      label: '导出对话 Markdown',
+                                                      separatorBefore: !onCompactSession,
+                                                      icon: <IconExport size={15} />,
+                                                      onSelect: () =>
+                                                          onExportSessionMarkdown(session),
+                                                  },
+                                              ]
+                                            : []),
+                                        {
+                                            id: 'delete',
+                                            label: '删除会话',
+                                            separatorBefore: true,
+                                            danger: true,
+                                            icon: <IconTrash size={15} />,
+                                            onSelect: () => onDeleteSession(session.id),
+                                        },
+                                    ],
+                                })}
                             >
                                 {isEditing ? (
                                     <div
@@ -316,7 +436,7 @@ export function SessionListPanel({
                                         </div>
                                     </>
                                 )}
-                            </div>
+                            </SessionListRow>
                         );
                     })
                 )}

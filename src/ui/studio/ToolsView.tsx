@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { resolveActivePreset } from '@/core/config';
 import {
@@ -19,6 +20,7 @@ import {
     Card,
     CodeEditor,
     type CodeSnippet,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
@@ -26,11 +28,17 @@ import {
     SelectInput,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
     useIsMobileViewport,
 } from '@/ui/components';
 import {
     IconArrowDown,
     IconArrowUp,
+    IconCheck,
+    IconCode,
+    IconCopy,
+    IconEdit,
+    IconLayers,
     IconPlay,
     IconPlus,
     IconRefresh,
@@ -45,9 +53,12 @@ import {
 } from '@/ui/store';
 import {
     allocateUniqueId,
+    copyTextToClipboard,
     moveArrayItem,
     useDraftString,
     useDraftTagList,
+    withUpdatedAgent,
+    withUpdatedTrigger,
 } from './studio-helpers';
 
 const JS_TOOL_SNIPPETS: readonly CodeSnippet[] = [
@@ -239,6 +250,38 @@ function buildSampleArgsForCustomTool(tool: CustomToolConfig): string {
         return JSON.stringify(obj, null, 2);
     }
     return JSON.stringify({ sample: 'test_value' }, null, 2);
+}
+
+interface ToolListItemButtonProps {
+    className: string;
+    style?: Record<string, string | number>;
+    toolKey: string;
+    onClick: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function ToolListItemButton({
+    className,
+    style,
+    toolKey,
+    onClick,
+    getContextMenu,
+    children,
+}: ToolListItemButtonProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            class={className}
+            style={style}
+            data-tool-item-key={toolKey}
+            onClick={onClick}
+            {...ctxProps}
+        >
+            {children}
+        </button>
+    );
 }
 
 /**
@@ -509,6 +552,140 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
         store.pushToast(`已新增脚本规则：${created.label}`, 'success');
     };
 
+    const runQuickSandboxTest = async (
+        payload: CustomToolConfig | { name: string; code?: string; commandTemplate?: string },
+        argsJson: string,
+        label: string,
+    ) => {
+        if (testing) {
+            return;
+        }
+        try {
+            setTesting(true);
+            const result = await store.services.testToolInSandbox(payload, argsJson, activeTarget);
+            setTestResult(result);
+            store.pushToast(
+                result.ok ? `「${label}」沙箱测试通过` : `「${label}」沙箱测试返回错误`,
+                result.ok ? 'success' : 'error',
+            );
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            setTestResult({
+                ok: false,
+                durationMs: 0,
+                output: '',
+                error: msg,
+                target: activeTarget,
+            });
+            store.pushToast(`测试执行异常：${msg}`, 'error');
+        } finally {
+            setTesting(false);
+        }
+    };
+
+    const toggleMainAgentTool = (toolName: string) => {
+        const mainAgent = activePreset.agents[activePreset.mainAgentId];
+        if (!mainAgent) {
+            store.pushToast('当前预设缺少主智能体', 'warning');
+            return;
+        }
+        const enabledNow = mainAgent.enabledTools.includes(toolName);
+        mutatePreset((preset) => ({
+            ...preset,
+            agents: withUpdatedAgent(preset.agents, preset.mainAgentId, (ag) => ({
+                ...ag,
+                enabledTools: enabledNow
+                    ? ag.enabledTools.filter((name) => name !== toolName)
+                    : [...ag.enabledTools, toolName],
+            })),
+        }));
+        store.pushToast(
+            `${enabledNow ? '已为主智能体停用' : '已为主智能体启用'}工具 ${toolName}`,
+            'primary',
+        );
+    };
+
+    const handleDuplicateCustomTool = (tool: CustomToolConfig) => {
+        const nextId = allocateUniqueId(
+            `${tool.id}_copy`,
+            activePreset.customTools.map((t) => t.id),
+            'tool_copy',
+        );
+        const nextName = allocateUniqueId(
+            `${tool.name}_copy`,
+            activePreset.customTools.map((t) => t.name),
+            'tool_copy',
+        );
+        const clone: CustomToolConfig = {
+            ...tool,
+            id: nextId,
+            name: nextName,
+            ...(tool.params ? { params: tool.params.map((p) => ({ ...p })) } : {}),
+        };
+        mutatePreset((preset) => ({
+            ...preset,
+            customTools: [...preset.customTools, clone],
+        }));
+        setSelection({ kind: 'custom', id: clone.id });
+        setTestArgsJson(buildSampleArgsForCustomTool(clone));
+        setTestResult(null);
+        store.pushToast(`已复制工具：${clone.name}`, 'success');
+    };
+
+    const handleDuplicateScriptRule = (rule: TriggerRule) => {
+        const nextId = allocateUniqueId(
+            `${rule.id}_copy`,
+            activePreset.triggers.map((t) => t.id),
+            'script_copy',
+        );
+        const clone: TriggerRule = {
+            ...rule,
+            id: nextId,
+            label: `${rule.label} (副本)`,
+            source: 'preset',
+            ...(rule.events ? { events: [...rule.events] } : {}),
+        };
+        mutatePreset((preset) => ({
+            ...preset,
+            triggers: [...preset.triggers, clone],
+        }));
+        setSelection({ kind: 'script', triggerId: clone.id });
+        store.pushToast(`已复制脚本：${clone.label}`, 'success');
+    };
+
+    const handleImportWiTool = (item: ClassifiedLoreEntry) => {
+        const nextId = allocateUniqueId(
+            `wi_${item.slug}`,
+            activePreset.customTools.map((t) => t.id),
+            'wi_tool',
+        );
+        const nextName = allocateUniqueId(
+            item.slug,
+            activePreset.customTools.map((t) => t.name),
+            'wi_tool',
+        );
+        const created: CustomToolConfig = {
+            id: nextId,
+            name: nextName,
+            kind: 'js',
+            description: item.entry.comment || `导入自世界书 ${item.vfsPath}`,
+            enabled: true,
+            allowNetwork: true,
+            code: item.cleanContent || DEFAULT_JS_TOOL_TEMPLATE,
+        };
+        mutatePreset((preset) => ({
+            ...preset,
+            customTools: [...preset.customTools, created],
+        }));
+        setSelection({ kind: 'custom', id: created.id });
+        setTestArgsJson(buildSampleArgsForCustomTool(created));
+        setTestResult(null);
+        if (isMobile) {
+            setDetailOpen(true);
+        }
+        store.pushToast(`已导入为预设工具：${created.name}`, 'success');
+    };
+
     const handleDeleteCustomTool = (tool: CustomToolConfig) => {
         store.openModal({
             kind: 'confirm',
@@ -695,24 +872,99 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     {activePreset.customTools.map((tool) => {
                         const selected =
                             selection?.kind === 'custom' && selection.id === tool.id;
+                        const mainAgent = activePreset.agents[activePreset.mainAgentId];
+                        const enabledOnMain = Boolean(mainAgent?.enabledTools.includes(tool.name));
+                        const selectCustom = () => {
+                            setSelection({ kind: 'custom', id: tool.id });
+                            setTestArgsJson(buildSampleArgsForCustomTool(tool));
+                            setTestResult(null);
+                            if (isMobile) {
+                                setDetailOpen(true);
+                            }
+                        };
+                        const sourceText =
+                            tool.kind === 'slash_bridge'
+                                ? (tool.commandTemplate ?? '')
+                                : (tool.code ?? '');
                         return (
-                            <button
+                            <ToolListItemButton
                                 key={tool.id}
-                                type="button"
-                                class={
+                                toolKey={`custom:${tool.id}`}
+                                className={
                                     selected && !isMobile
                                         ? 'ag-list-item ag-list-item-active'
                                         : 'ag-list-item'
                                 }
                                 style={{ opacity: tool.enabled ? 1 : 0.6 }}
-                                onClick={() => {
-                                    setSelection({ kind: 'custom', id: tool.id });
-                                    setTestArgsJson(buildSampleArgsForCustomTool(tool));
-                                    setTestResult(null);
-                                    if (isMobile) {
-                                        setDetailOpen(true);
-                                    }
-                                }}
+                                onClick={selectCustom}
+                                getContextMenu={() => ({
+                                    ariaLabel: `自定义工具 ${tool.name} 操作菜单`,
+                                    headerLabel: tool.name,
+                                    items: [
+                                        {
+                                            id: 'edit',
+                                            label: '编辑工具',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: selectCustom,
+                                        },
+                                        {
+                                            id: 'toggle-main-agent',
+                                            label: enabledOnMain
+                                                ? '为主智能体停用此工具'
+                                                : '为主智能体启用此工具',
+                                            icon: <IconCheck size={15} />,
+                                            checked: enabledOnMain,
+                                            disabled: !mainAgent,
+                                            onSelect: () => toggleMainAgentTool(tool.name),
+                                        },
+                                        {
+                                            id: 'duplicate',
+                                            label: '复制工具',
+                                            icon: <IconCopy size={15} />,
+                                            onSelect: () => handleDuplicateCustomTool(tool),
+                                        },
+                                        {
+                                            id: 'sandbox-test',
+                                            label: '沙箱快速测试 ({})',
+                                            separatorBefore: true,
+                                            icon: <IconPlay size={15} />,
+                                            disabled: testing,
+                                            onSelect: () => {
+                                                selectCustom();
+                                                void runQuickSandboxTest(
+                                                    tool,
+                                                    buildSampleArgsForCustomTool(tool),
+                                                    tool.name,
+                                                );
+                                            },
+                                        },
+                                        {
+                                            id: 'copy-code',
+                                            label:
+                                                tool.kind === 'slash_bridge'
+                                                    ? '复制斜杠命令模板'
+                                                    : '复制工具代码',
+                                            icon: <IconCode size={15} />,
+                                            disabled: !sourceText,
+                                            onSelect: () => {
+                                                void copyTextToClipboard(sourceText).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? '已复制工具源码' : '复制失败，请手动复制',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'delete',
+                                            label: '删除工具',
+                                            separatorBefore: true,
+                                            danger: true,
+                                            icon: <IconTrash size={15} />,
+                                            onSelect: () => handleDeleteCustomTool(tool),
+                                        },
+                                    ],
+                                })}
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title ag-mono">{tool.name}</span>
@@ -723,7 +975,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 <div class="ag-list-item-meta">
                                     <span>{tool.description || '无描述'}</span>
                                 </div>
-                            </button>
+                            </ToolListItemButton>
                         );
                     })}
                 </div>
@@ -737,23 +989,87 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     {scriptRules.map((rule) => {
                         const selected =
                             selection?.kind === 'script' && selection.triggerId === rule.id;
+                        const selectScript = () => {
+                            setSelection({ kind: 'script', triggerId: rule.id });
+                            setTestArgsJson('{}');
+                            setTestResult(null);
+                            if (isMobile) {
+                                setDetailOpen(true);
+                            }
+                        };
+                        const scriptCode = rule.scriptCode ?? '';
                         return (
-                            <button
+                            <ToolListItemButton
                                 key={rule.id}
-                                type="button"
-                                class={
+                                toolKey={`script:${rule.id}`}
+                                className={
                                     selected && !isMobile
                                         ? 'ag-list-item ag-list-item-active'
                                         : 'ag-list-item'
                                 }
-                                onClick={() => {
-                                    setSelection({ kind: 'script', triggerId: rule.id });
-                                    setTestArgsJson('{}');
-                                    setTestResult(null);
-                                    if (isMobile) {
-                                        setDetailOpen(true);
-                                    }
-                                }}
+                                style={{ opacity: rule.enabled ? 1 : 0.6 }}
+                                onClick={selectScript}
+                                getContextMenu={() => ({
+                                    ariaLabel: `脚本 ${rule.label} 操作菜单`,
+                                    headerLabel: rule.label,
+                                    items: [
+                                        {
+                                            id: 'edit',
+                                            label: '编辑脚本',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: selectScript,
+                                        },
+                                        {
+                                            id: 'toggle-enabled',
+                                            label: rule.enabled ? '停用脚本' : '启用脚本',
+                                            icon: <IconCheck size={15} />,
+                                            checked: rule.enabled,
+                                            onSelect: () => {
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    triggers: withUpdatedTrigger(
+                                                        preset.triggers,
+                                                        rule.id,
+                                                        (t) => ({ ...t, enabled: !t.enabled }),
+                                                    ),
+                                                }));
+                                                store.pushToast(
+                                                    `${rule.enabled ? '已停用' : '已启用'}脚本：${rule.label}`,
+                                                    'primary',
+                                                );
+                                            },
+                                        },
+                                        {
+                                            id: 'duplicate',
+                                            label: '复制脚本',
+                                            icon: <IconCopy size={15} />,
+                                            onSelect: () => handleDuplicateScriptRule(rule),
+                                        },
+                                        {
+                                            id: 'copy-script',
+                                            label: '复制脚本源码',
+                                            separatorBefore: true,
+                                            icon: <IconCode size={15} />,
+                                            disabled: !scriptCode,
+                                            onSelect: () => {
+                                                void copyTextToClipboard(scriptCode).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? '已复制脚本源码' : '复制失败，请手动复制',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'delete',
+                                            label: '删除脚本',
+                                            separatorBefore: true,
+                                            danger: true,
+                                            icon: <IconTrash size={15} />,
+                                            onSelect: () => handleDeleteScriptRule(rule),
+                                        },
+                                    ],
+                                })}
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title">{rule.label}</span>
@@ -763,29 +1079,69 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     <span>{SCRIPT_PHASE_LABELS[rule.phase] ?? rule.phase}</span>
                                     <span>#{rule.order}</span>
                                 </div>
-                            </button>
+                            </ToolListItemButton>
                         );
                     })}
                     {wiToolEntries.map((item) => {
                         const selected =
                             selection?.kind === 'wi_lore' && selection.vfsPath === item.vfsPath;
+                        const selectWiTool = () => {
+                            setSelection({ kind: 'wi_lore', vfsPath: item.vfsPath });
+                            setTestArgsJson('{}');
+                            setTestResult(null);
+                            if (isMobile) {
+                                setDetailOpen(true);
+                            }
+                        };
                         return (
-                            <button
+                            <ToolListItemButton
                                 key={item.vfsPath}
-                                type="button"
-                                class={
+                                toolKey={`wi:${item.vfsPath}`}
+                                className={
                                     selected && !isMobile
                                         ? 'ag-list-item ag-list-item-active'
                                         : 'ag-list-item'
                                 }
-                                onClick={() => {
-                                    setSelection({ kind: 'wi_lore', vfsPath: item.vfsPath });
-                                    setTestArgsJson('{}');
-                                    setTestResult(null);
-                                    if (isMobile) {
-                                        setDetailOpen(true);
-                                    }
-                                }}
+                                onClick={selectWiTool}
+                                getContextMenu={() => ({
+                                    ariaLabel: `世界书工具 ${item.entry.comment || item.slug} 操作菜单`,
+                                    headerLabel: item.entry.comment || item.slug,
+                                    items: [
+                                        {
+                                            id: 'view',
+                                            label: '查看源码与测试',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: selectWiTool,
+                                        },
+                                        {
+                                            id: 'import-custom',
+                                            label: '导入为预设自定义工具',
+                                            icon: <IconPlus size={15} />,
+                                            onSelect: () => handleImportWiTool(item),
+                                        },
+                                        {
+                                            id: 'copy-code',
+                                            label: '复制源码',
+                                            separatorBefore: true,
+                                            icon: <IconCode size={15} />,
+                                            disabled: !item.cleanContent,
+                                            onSelect: () => {
+                                                void copyTextToClipboard(item.cleanContent).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? '已复制世界书工具源码' : '复制失败，请手动复制',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'open-wi',
+                                            label: '打开世界书分类页',
+                                            icon: <IconLayers size={15} />,
+                                            onSelect: () => store.openConsole('wi'),
+                                        },
+                                    ],
+                                })}
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title">{item.entry.comment || item.slug}</span>
@@ -796,7 +1152,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         {item.vfsPath}
                                     </span>
                                 </div>
-                            </button>
+                            </ToolListItemButton>
                         );
                     })}
                 </div>
@@ -811,24 +1167,114 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         const selected =
                             selection?.kind === 'builtin' && selection.name === tool.name;
                         const setting = activePreset.builtinToolSettings?.[tool.name];
+                        const mainAgent = activePreset.agents[activePreset.mainAgentId];
+                        const enabledOnMain = Boolean(mainAgent?.enabledTools.includes(tool.name));
+                        const globalEnabled = setting?.enabled !== false;
+                        const selectBuiltin = () => {
+                            setSelection({ kind: 'builtin', name: tool.name });
+                            setTestArgsJson('{}');
+                            setTestResult(null);
+                            if (isMobile) {
+                                setDetailOpen(true);
+                            }
+                        };
                         return (
-                            <button
+                            <ToolListItemButton
                                 key={tool.name}
-                                type="button"
-                                class={
+                                toolKey={`builtin:${tool.name}`}
+                                className={
                                     selected && !isMobile
                                         ? 'ag-list-item ag-list-item-active'
                                         : 'ag-list-item'
                                 }
                                 style={{ opacity: setting?.enabled === false ? 0.55 : 1 }}
-                                onClick={() => {
-                                    setSelection({ kind: 'builtin', name: tool.name });
-                                    setTestArgsJson('{}');
-                                    setTestResult(null);
-                                    if (isMobile) {
-                                        setDetailOpen(true);
-                                    }
-                                }}
+                                onClick={selectBuiltin}
+                                getContextMenu={() => ({
+                                    ariaLabel: `内置工具 ${tool.name} 操作菜单`,
+                                    headerLabel: tool.name,
+                                    items: [
+                                        {
+                                            id: 'view',
+                                            label: '查看参数与设置',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: selectBuiltin,
+                                        },
+                                        {
+                                            id: 'toggle-global-enabled',
+                                            label: globalEnabled
+                                                ? '全局禁用此内置工具'
+                                                : '全局允许此内置工具',
+                                            icon: <IconCheck size={15} />,
+                                            checked: globalEnabled,
+                                            onSelect: () => {
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    builtinToolSettings: {
+                                                        ...(preset.builtinToolSettings ?? {}),
+                                                        [tool.name]: {
+                                                            ...(setting ?? {}),
+                                                            enabled: !globalEnabled,
+                                                        },
+                                                    },
+                                                }));
+                                                store.pushToast(
+                                                    `${globalEnabled ? '已全局禁用' : '已全局允许'}内置工具 ${tool.name}`,
+                                                    'primary',
+                                                );
+                                            },
+                                        },
+                                        {
+                                            id: 'toggle-main-agent',
+                                            label: enabledOnMain
+                                                ? '为主智能体停用此工具'
+                                                : '为主智能体启用此工具',
+                                            icon: <IconCheck size={15} />,
+                                            checked: enabledOnMain,
+                                            disabled: !mainAgent,
+                                            onSelect: () => toggleMainAgentTool(tool.name),
+                                        },
+                                        {
+                                            id: 'copy-name',
+                                            label: '复制工具名称',
+                                            separatorBefore: true,
+                                            icon: <IconCopy size={15} />,
+                                            onSelect: () => {
+                                                void copyTextToClipboard(tool.name).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? `已复制 ${tool.name}` : '复制失败',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                        {
+                                            id: 'copy-schema',
+                                            label: '复制 JSON Schema',
+                                            icon: <IconCode size={15} />,
+                                            onSelect: () => {
+                                                let schemaText = '{}';
+                                                try {
+                                                    schemaText = JSON.stringify(
+                                                        schemaToCanonicalJsonSchema(
+                                                            tool.parameters,
+                                                            setting?.parameters,
+                                                        ),
+                                                        null,
+                                                        2,
+                                                    );
+                                                } catch {
+                                                    schemaText = '{}';
+                                                }
+                                                void copyTextToClipboard(schemaText).then((ok) => {
+                                                    store.pushToast(
+                                                        ok ? '已复制工具 Schema' : '复制失败',
+                                                        ok ? 'success' : 'warning',
+                                                    );
+                                                });
+                                            },
+                                        },
+                                    ],
+                                })}
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title ag-mono">{tool.name}</span>
@@ -837,7 +1283,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 <div class="ag-list-item-meta">
                                     <span>{tool.description}</span>
                                 </div>
-                            </button>
+                            </ToolListItemButton>
                         );
                     })}
                 </div>

@@ -1,4 +1,4 @@
-import type { TargetedEvent } from 'preact';
+import type { ComponentChildren, TargetedEvent } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
     createDefaultConnection,
@@ -17,6 +17,7 @@ import {
     Button,
     Card,
     CodeEditor,
+    type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
@@ -24,6 +25,7 @@ import {
     ShadowModal,
     TextInput,
     ToggleSwitch,
+    useContextMenuTrigger,
     useIsMobileViewport,
 } from '@/ui/components';
 import {
@@ -31,18 +33,21 @@ import {
     IconChevronDown,
     IconChevronRight,
     IconCopy,
+    IconEdit,
     IconExport,
     IconImport,
     IconPlay,
     IconPlug,
     IconPlus,
     IconRefresh,
+    IconStar,
     IconTrash,
 } from '@/ui/components/Icons';
 import {
     type ConnectionModelsResult,
     type ConnectionTestResult,
     type ConsoleViewProps,
+    type DeepLinkState,
     type RemoteModelInfo,
     useAppStore,
     useAppStoreInstance,
@@ -168,6 +173,41 @@ function YamlRecordEditor({
     );
 }
 
+interface ConnectionListItemProps {
+    connId: string;
+    selected: boolean;
+    isMobile: boolean;
+    onSelect: () => void;
+    getContextMenu: () => ContextMenuDescriptor;
+    children: ComponentChildren;
+}
+
+function ConnectionListItem({
+    connId,
+    selected,
+    isMobile,
+    onSelect,
+    getContextMenu,
+    children,
+}: ConnectionListItemProps) {
+    const ctxProps = useContextMenuTrigger(getContextMenu);
+    return (
+        <button
+            type="button"
+            data-connection-id={connId}
+            class={
+                selected && !isMobile
+                    ? 'ag-list-item ag-list-item-active'
+                    : 'ag-list-item'
+            }
+            onClick={onSelect}
+            {...ctxProps}
+        >
+            {children}
+        </button>
+    );
+}
+
 /**
  * View ⑨: Multi-Connection API & Cache Policy Manager (`tabId: 'connections'`).
  * Manages `settings.connections`, OpenAI/Anthropic/Gemini formats, masked `apiKey`, sampling parameters,
@@ -180,6 +220,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
     const isMobile = props.isMobile ?? detectedMobile;
 
     const settings = useAppStore((s) => s.settings);
+    const deepLink = useAppStore((s) => s.deepLink);
     const connectionList = useMemo(
         () => Object.values(settings.connections),
         [settings.connections],
@@ -197,11 +238,26 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
     >({});
     const [fetchingModelsConnId, setFetchingModelsConnId] = useState<string | null>(null);
     const fetchModelsSeqRef = useRef(0);
+    const lastDeepLinkRef = useRef<DeepLinkState | null>(null);
 
     const [importOpen, setImportOpen] = useState(false);
     const [importText, setImportText] = useState('');
     const [importError, setImportError] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+    useEffect(() => {
+        if (!deepLink || deepLink === lastDeepLinkRef.current) {
+            return;
+        }
+        if (deepLink.connectionId && settings.connections[deepLink.connectionId]) {
+            lastDeepLinkRef.current = deepLink;
+            setSelectedConnId(deepLink.connectionId);
+            setTestResult(null);
+            if (isMobile) {
+                setDetailOpen(true);
+            }
+        }
+    }, [deepLink, settings.connections, isMobile]);
 
     useEffect(() => {
         if (!settings.connections[selectedConnId]) {
@@ -351,19 +407,16 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         store.pushToast(`已新增 API 连接：${created.name}`, 'success');
     };
 
-    const handleDuplicateConnection = () => {
-        if (!activeConn) {
-            return;
-        }
+    const duplicateConnection = (targetConn: ApiConnection) => {
         const id = allocateUniqueId(
-            `${activeConn.id}_copy`,
+            `${targetConn.id}_copy`,
             Object.keys(settings.connections),
             'conn_copy',
         );
         const clone = createDefaultConnection({
-            ...activeConn,
+            ...targetConn,
             id,
-            name: `${activeConn.name} (副本)`,
+            name: `${targetConn.name} (副本)`,
         });
         void store.updateSettings((prev) => ({
             ...prev,
@@ -377,10 +430,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         store.pushToast(`已复制 API 连接：${clone.name}`, 'success');
     };
 
-    const handleDeleteConnection = () => {
-        if (!activeConn) {
-            return;
-        }
+    const deleteConnection = (targetConn: ApiConnection) => {
         if (connectionList.length <= 1) {
             store.pushToast('至少需要保留一个 API 连接', 'warning');
             return;
@@ -388,47 +438,64 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         store.openModal({
             kind: 'confirm',
             title: '删除 API 连接确认',
-            message: `确定删除连接「${activeConn.name}」吗？绑定到该连接的智能体将需要重新指定或回退主连接。`,
+            message: `确定删除连接「${targetConn.name}」吗？绑定到该连接的智能体将需要重新指定或回退主连接。`,
             confirmLabel: '确认删除',
             tone: 'danger',
             onConfirm: async () => {
                 const remaining = Object.keys(store.getSnapshot().settings.connections).filter(
-                    (id) => id !== activeConn.id,
+                    (id) => id !== targetConn.id,
                 );
                 const nextPrimary = remaining[0] ?? '';
                 await store.updateSettings((prev) => {
                     const nextConns = { ...prev.connections };
-                    delete nextConns[activeConn.id];
+                    delete nextConns[targetConn.id];
                     return {
                         ...prev,
                         connections: nextConns,
                         currentConnectionId:
-                            prev.currentConnectionId === activeConn.id
+                            prev.currentConnectionId === targetConn.id
                                 ? nextPrimary
                                 : prev.currentConnectionId,
                     };
                 });
-                setSelectedConnId(nextPrimary);
-                setDetailOpen(false);
+                if (selectedConnId === targetConn.id) {
+                    setSelectedConnId(nextPrimary);
+                    setDetailOpen(false);
+                }
                 setFetchedModelsByConn((prev) => {
-                    if (!(activeConn.id in prev)) {
+                    if (!(targetConn.id in prev)) {
                         return prev;
                     }
                     const next = { ...prev };
-                    delete next[activeConn.id];
+                    delete next[targetConn.id];
                     return next;
                 });
-                store.pushToast(`已删除连接：${activeConn.name}`, 'warning');
+                store.pushToast(`已删除连接：${targetConn.name}`, 'warning');
             },
         });
     };
 
-    const buildEffectiveConnection = (conn: ApiConnection): ApiConnection => ({
-        ...conn,
-        baseUrl: baseUrlDraft.value.trim() || conn.baseUrl,
-        apiKey: apiKeyDraft.value,
-        model: modelDraft.value.trim(),
-    });
+    const handleDuplicateConnection = () => {
+        if (activeConn) {
+            duplicateConnection(activeConn);
+        }
+    };
+
+    const handleDeleteConnection = () => {
+        if (activeConn) {
+            deleteConnection(activeConn);
+        }
+    };
+
+    const buildEffectiveConnection = (conn: ApiConnection): ApiConnection =>
+        conn.id === activeConn?.id
+            ? {
+                  ...conn,
+                  baseUrl: baseUrlDraft.value.trim() || conn.baseUrl,
+                  apiKey: apiKeyDraft.value,
+                  model: modelDraft.value.trim(),
+              }
+            : conn;
 
     const activeFetchedModels = activeConn ? fetchedModelsByConn[activeConn.id] : undefined;
     const isFetchingModels = Boolean(activeConn && fetchingModelsConnId === activeConn.id);
@@ -469,12 +536,9 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         });
     };
 
-    const handleFetchModels = async () => {
-        if (!activeConn) {
-            return;
-        }
-        const targetConnId = activeConn.id;
-        const effectiveConn = buildEffectiveConnection(activeConn);
+    const fetchModelsForConnection = async (targetConn: ApiConnection) => {
+        const targetConnId = targetConn.id;
+        const effectiveConn = buildEffectiveConnection(targetConn);
         if (!effectiveConn.baseUrl.trim()) {
             const message = '获取模型列表失败：请先填写 Endpoint (Base URL)';
             setFetchedModelsByConn((prev) => ({
@@ -529,6 +593,12 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         }
     };
 
+    const handleFetchModels = async () => {
+        if (activeConn) {
+            await fetchModelsForConnection(activeConn);
+        }
+    };
+
     const handleSelectFetchedModel = (model: RemoteModelInfo) => {
         if (!activeConn) {
             return;
@@ -538,26 +608,33 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         store.pushToast(`已选择模型：${model.id}`, 'success');
     };
 
-    const handleTestConnection = async () => {
-        if (!activeConn) {
-            return;
-        }
-        const effectiveConn = buildEffectiveConnection(activeConn);
+    const testConnectionTarget = async (targetConn: ApiConnection) => {
+        const effectiveConn = buildEffectiveConnection(targetConn);
         try {
             setTesting(true);
             const res = await store.services.testConnection(effectiveConn);
-            setTestResult(res);
+            if (selectedConnId === targetConn.id || activeConn?.id === targetConn.id) {
+                setTestResult(res);
+            }
             store.pushToast(res.message, res.ok ? 'success' : 'error');
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            setTestResult({
-                ok: false,
-                latencyMs: 0,
-                message: `连通测试失败：${msg}`,
-            });
+            if (selectedConnId === targetConn.id || activeConn?.id === targetConn.id) {
+                setTestResult({
+                    ok: false,
+                    latencyMs: 0,
+                    message: `连通测试失败：${msg}`,
+                });
+            }
             store.pushToast(`连通测试失败：${msg}`, 'error');
         } finally {
             setTesting(false);
+        }
+    };
+
+    const handleTestConnection = async () => {
+        if (activeConn) {
+            await testConnectionTarget(activeConn);
         }
     };
 
@@ -665,22 +742,117 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                 {connectionList.map((conn) => {
                     const isPrimary = conn.id === settings.currentConnectionId;
                     const isSelected = activeConn?.id === conn.id;
+                    const selectConn = () => {
+                        setSelectedConnId(conn.id);
+                        setTestResult(null);
+                        if (isMobile) {
+                            setDetailOpen(true);
+                        }
+                    };
                     return (
-                        <button
+                        <ConnectionListItem
                             key={conn.id}
-                            type="button"
-                            class={
-                                isSelected && !isMobile
-                                    ? 'ag-list-item ag-list-item-active'
-                                    : 'ag-list-item'
-                            }
-                            onClick={() => {
-                                setSelectedConnId(conn.id);
-                                setTestResult(null);
-                                if (isMobile) {
-                                    setDetailOpen(true);
-                                }
-                            }}
+                            connId={conn.id}
+                            selected={isSelected}
+                            isMobile={isMobile}
+                            onSelect={selectConn}
+                            getContextMenu={() => ({
+                                ariaLabel: `API 连接 ${conn.name} 操作菜单`,
+                                headerLabel: conn.name,
+                                items: [
+                                    {
+                                        id: 'edit',
+                                        label: '编辑连接',
+                                        icon: <IconEdit size={15} />,
+                                        onSelect: selectConn,
+                                    },
+                                    {
+                                        id: 'set-primary',
+                                        label: '设为主连接',
+                                        icon: <IconStar size={15} />,
+                                        checked: isPrimary,
+                                        disabled: isPrimary,
+                                        onSelect: () => {
+                                            void store.setCurrentConnection(conn.id);
+                                            store.pushToast(
+                                                `已将「${conn.name}」设为主连接`,
+                                                'success',
+                                            );
+                                        },
+                                    },
+                                    {
+                                        id: 'test-conn',
+                                        label: '测试连通性',
+                                        icon: <IconPlay size={15} />,
+                                        disabled: testing,
+                                        onSelect: () => {
+                                            selectConn();
+                                            void testConnectionTarget(conn);
+                                        },
+                                    },
+                                    {
+                                        id: 'fetch-models',
+                                        label: '拉取模型列表',
+                                        icon: <IconRefresh size={15} />,
+                                        disabled: fetchingModelsConnId === conn.id,
+                                        onSelect: () => {
+                                            selectConn();
+                                            void fetchModelsForConnection(conn);
+                                        },
+                                    },
+                                    {
+                                        id: 'duplicate',
+                                        label: '复制连接',
+                                        separatorBefore: true,
+                                        icon: <IconCopy size={15} />,
+                                        onSelect: () => duplicateConnection(conn),
+                                    },
+                                    {
+                                        id: 'copy-model',
+                                        label: '复制模型名称',
+                                        icon: <IconCopy size={15} />,
+                                        disabled: !conn.model,
+                                        onSelect: () => {
+                                            void copyTextToClipboard(conn.model).then((ok) => {
+                                                store.pushToast(
+                                                    ok ? `已复制模型：${conn.model}` : '复制失败',
+                                                    ok ? 'success' : 'warning',
+                                                );
+                                            });
+                                        },
+                                    },
+                                    {
+                                        id: 'export-single',
+                                        label: '导出单条脱敏 JSON',
+                                        icon: <IconExport size={15} />,
+                                        onSelect: () => {
+                                            const safeName = (conn.name || conn.id).replace(
+                                                /[^\w.-]+/g,
+                                                '_',
+                                            );
+                                            const json = buildSanitizedConnectionsExportJson({
+                                                ...settings,
+                                                connections: { [conn.id]: conn },
+                                                currentConnectionId: conn.id,
+                                            });
+                                            downloadTextFile(`${safeName}.connection.json`, json);
+                                            store.pushToast(
+                                                `已导出连接 ${conn.name}（已脱敏）`,
+                                                'success',
+                                            );
+                                        },
+                                    },
+                                    {
+                                        id: 'delete',
+                                        label: '删除连接',
+                                        separatorBefore: true,
+                                        danger: true,
+                                        disabled: connectionList.length <= 1,
+                                        icon: <IconTrash size={15} />,
+                                        onSelect: () => deleteConnection(conn),
+                                    },
+                                ],
+                            })}
                         >
                             <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                 <span class="ag-list-item-title">{conn.name}</span>
@@ -707,7 +879,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                     {cachePolicyShortLabel(conn.cachePolicy)}
                                 </span>
                             </div>
-                        </button>
+                        </ConnectionListItem>
                     );
                 })}
             </div>
