@@ -37,7 +37,6 @@ import {
 import {
     IconArrowDown,
     IconArrowUp,
-    IconCheck,
     IconChevronsDown,
     IconChevronsUp,
     IconCopy,
@@ -699,7 +698,6 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         {
                                             id: 'toggle-enabled',
                                             label: rule.enabled ? '停用规则' : '启用规则',
-                                            icon: <IconCheck size={15} />,
                                             checked: rule.enabled,
                                             onSelect: () => {
                                                 mutatePreset((preset) => ({

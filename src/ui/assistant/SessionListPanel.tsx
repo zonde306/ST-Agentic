@@ -269,7 +269,6 @@ export function SessionListPanel({
                                                   sectionLabel:
                                                       mIdx === 0 ? '切换工作模式' : undefined,
                                                   separatorBefore: mIdx === 0,
-                                                  icon: <IconCheck size={15} />,
                                                   checked: session.mode === m,
                                                   onSelect: () =>
                                                       onChangeSessionMode(session.id, m),

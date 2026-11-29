@@ -799,4 +799,51 @@ describe('ContextMenu Core & View Integration', () => {
         ).length;
         expect(afterCount).toBe(beforeCount + 1);
     });
+
+    it('never squishes headerLabel or sectionLabel vertically when menu overflows max-height', async () => {
+        fixture = createShadowFixture('light');
+        const longItems = Array.from({ length: 14 }, (_, idx) => ({
+            id: `item-${idx}`,
+            label: `菜单操作选项 #${idx + 1}`,
+            sectionLabel: idx === 4 ? '排序与分组' : undefined,
+            onSelect: vi.fn(),
+        }));
+
+        render(
+            <ContextMenuProvider>
+                <TriggerBox
+                    testId="overflow-menu-trigger"
+                    label="Overflow Menu Trigger"
+                    descriptor={() => ({
+                        ariaLabel: '长菜单溢出测试',
+                        headerLabel: '氢基米 · 较长标题名称不应被纵向压扁',
+                        items: longItems,
+                    })}
+                />
+                <ContextMenuLayer />
+            </ContextMenuProvider>,
+            fixture.mount,
+        );
+        await settle();
+
+        const trigger = fixture.shadowRoot.querySelector(
+            '[data-testid="overflow-menu-trigger"]',
+        )!;
+        dispatchContextMenu(trigger, { clientX: 120, clientY: 120 });
+        await settle();
+
+        const menu = fixture.shadowRoot.querySelector('.ag-ctx-menu') as HTMLElement | null;
+        expect(menu).not.toBeNull();
+        expect(menu!.scrollHeight).toBeGreaterThan(menu!.clientHeight);
+
+        const header = menu!.querySelector('.ag-ctx-menu-header') as HTMLElement | null;
+        expect(header).not.toBeNull();
+        expect(header!.getBoundingClientRect().height).toBeGreaterThanOrEqual(24);
+        expect(header!.scrollHeight).toBeLessThanOrEqual(header!.clientHeight + 1);
+
+        const section = menu!.querySelector('.ag-ctx-menu-section') as HTMLElement | null;
+        expect(section).not.toBeNull();
+        expect(section!.getBoundingClientRect().height).toBeGreaterThanOrEqual(18);
+        expect(section!.scrollHeight).toBeLessThanOrEqual(section!.clientHeight + 1);
+    });
 });

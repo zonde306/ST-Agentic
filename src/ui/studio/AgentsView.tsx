@@ -32,7 +32,6 @@ import {
     IconArrowDown,
     IconArrowUp,
     IconBot,
-    IconCheck,
     IconChevronsDown,
     IconChevronsUp,
     IconCode,
@@ -244,7 +243,6 @@ function PromptBlockCard({
                 {
                     id: 'toggle-enabled',
                     label: block.enabled ? '停用积木' : '启用积木',
-                    icon: <IconCheck size={15} />,
                     checked: block.enabled,
                     onSelect: () => onUpdate({ enabled: !block.enabled }),
                 },

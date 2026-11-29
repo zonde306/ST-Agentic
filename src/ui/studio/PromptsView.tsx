@@ -811,7 +811,6 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                 {
                     id: 'toggle-enabled',
                     label: block.enabled ? '停用此提示词' : '启用此提示词',
-                    icon: <IconCheck size={15} />,
                     checked: block.enabled,
                     onSelect: () => {
                         mutateActiveAgentBlocks((blocks) =>

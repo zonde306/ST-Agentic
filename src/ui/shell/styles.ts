@@ -1977,7 +1977,7 @@ textarea:focus-visible {
     z-index: 75;
     min-width: 212px;
     max-width: min(304px, calc(100vw - 16px));
-    max-height: min(380px, calc(100dvh - 16px));
+    max-height: min(460px, calc(100dvh - 16px));
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
@@ -1999,9 +1999,11 @@ textarea:focus-visible {
     padding: 6px 10px 4px;
     font-size: 11px;
     font-weight: 600;
+    line-height: 1.4;
     color: var(--muted-foreground);
     border-bottom: 1px solid var(--card-border);
     margin-bottom: 2px;
+    flex-shrink: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2011,8 +2013,10 @@ textarea:focus-visible {
     padding: 4px 10px 2px;
     font-size: 11px;
     font-weight: 500;
+    line-height: 1.4;
     letter-spacing: 0.02em;
     color: var(--subtle-foreground);
+    flex-shrink: 0;
     user-select: none;
 }
 
@@ -2073,6 +2077,8 @@ textarea:focus-visible {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    width: 16px;
+    height: 16px;
     color: var(--muted-foreground);
     flex-shrink: 0;
 }
@@ -2125,8 +2131,8 @@ textarea:focus-visible {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     color: var(--primary);
     flex-shrink: 0;
 }

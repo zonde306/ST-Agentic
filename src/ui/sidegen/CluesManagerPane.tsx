@@ -549,7 +549,6 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                                             label: sm.shortLabel,
                                             sectionLabel: idx === 0 ? '切换线索状态' : undefined,
                                             separatorBefore: idx === 0,
-                                            icon: <IconCheck size={15} />,
                                             checked: clue.meta.status === sm.value,
                                             disabled: updatingMeta,
                                             onSelect: () =>
@@ -560,7 +559,6 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                                             label: dm.shortLabel,
                                             sectionLabel: idx === 0 ? '投递方式' : undefined,
                                             separatorBefore: idx === 0,
-                                            icon: <IconCheck size={15} />,
                                             checked: clue.meta.delivery === dm.value,
                                             disabled: updatingMeta,
                                             onSelect: () =>

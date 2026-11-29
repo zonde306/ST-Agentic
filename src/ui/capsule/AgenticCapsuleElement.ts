@@ -662,7 +662,7 @@ const CAPSULE_STYLES = `
     z-index: 2147483000;
     min-width: 210px;
     max-width: min(300px, calc(100vw - 16px));
-    max-height: min(380px, calc(100dvh - 16px));
+    max-height: min(460px, calc(100dvh - 16px));
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
@@ -700,9 +700,11 @@ const CAPSULE_STYLES = `
     padding: 6px 10px 4px;
     font-size: 11px;
     font-weight: 600;
+    line-height: 1.4;
     color: var(--cap-muted);
     border-bottom: 1px solid var(--cap-hairline);
     margin-bottom: 2px;
+    flex-shrink: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

@@ -25,7 +25,6 @@ import {
 } from '@/ui/components';
 import {
     IconBookOpen,
-    IconCheck,
     IconCopy,
     IconEdit,
     IconExport,
@@ -654,7 +653,6 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                                                     {
                                                         id: 'cat-auto',
                                                         label: '自动判断（清除手动指定）',
-                                                        icon: <IconCheck size={15} />,
                                                         checked: overrideVal === 'auto',
                                                         onSelect: () => handleOverrideChange(item, 'auto'),
                                                     },

@@ -34,7 +34,6 @@ import {
 import {
     IconArrowDown,
     IconArrowUp,
-    IconCheck,
     IconCode,
     IconCopy,
     IconEdit,
@@ -912,7 +911,6 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                             label: enabledOnMain
                                                 ? '为主智能体停用此工具'
                                                 : '为主智能体启用此工具',
-                                            icon: <IconCheck size={15} />,
                                             checked: enabledOnMain,
                                             disabled: !mainAgent,
                                             onSelect: () => toggleMainAgentTool(tool.name),
@@ -1022,7 +1020,6 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         {
                                             id: 'toggle-enabled',
                                             label: rule.enabled ? '停用脚本' : '启用脚本',
-                                            icon: <IconCheck size={15} />,
                                             checked: rule.enabled,
                                             onSelect: () => {
                                                 mutatePreset((preset) => ({
@@ -1204,7 +1201,6 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                             label: globalEnabled
                                                 ? '全局禁用此内置工具'
                                                 : '全局允许此内置工具',
-                                            icon: <IconCheck size={15} />,
                                             checked: globalEnabled,
                                             onSelect: () => {
                                                 mutatePreset((preset) => ({
@@ -1228,7 +1224,6 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                             label: enabledOnMain
                                                 ? '为主智能体停用此工具'
                                                 : '为主智能体启用此工具',
-                                            icon: <IconCheck size={15} />,
                                             checked: enabledOnMain,
                                             disabled: !mainAgent,
                                             onSelect: () => toggleMainAgentTool(tool.name),

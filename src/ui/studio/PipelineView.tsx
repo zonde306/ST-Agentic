@@ -918,7 +918,6 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                     {
                         id: 'toggle-enabled',
                         label: r.enabled ? '停用任务' : '启用任务',
-                        icon: <IconCheck size={15} />,
                         checked: r.enabled,
                         onSelect: () => {
                             mutatePreset((preset) => ({
