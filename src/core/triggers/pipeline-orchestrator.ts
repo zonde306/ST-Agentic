@@ -50,6 +50,7 @@ import {
 import { LLMTransportError } from '@/core/llm';
 import { TraceLogger } from '@/core/logger';
 import {
+    DecoratorParser,
     LoreReadEvaluator,
     LoreTimedEffectTracker,
     evaluateIfConditions,
@@ -1320,7 +1321,9 @@ export class PipelineOrchestrator {
 
         const groupedUnits =
             matchedRules.length > 0
-                ? groupTriggersForExecution(matchedRules, { includeDisabled: true })
+                ? groupTriggersRespectingPrivateTools(matchedRules, env.loreEntries, {
+                      includeDisabled: true,
+                  })
                 : [];
         const unit: TriggerExecutionUnit =
             groupedUnits.length === 1
@@ -1593,12 +1596,14 @@ export class PipelineOrchestrator {
                     preset,
                     env,
                     injectionSession: options.injectionSession,
+                    ...(rule.sourceWorld ? { sourceWorld: rule.sourceWorld } : {}),
                 });
+                const scopedSideGen = wrapSideGenWithSourceWorld(this.sideGen, rule.sourceWorld);
                 const baseToolCtx = createToolExecutionContext({
                     bridge: this.bridge,
                     vfs: this.vfs,
                     store: this.store,
-                    ...(this.sideGen ? { sideGen: this.sideGen } : {}),
+                    ...(scopedSideGen ? { sideGen: scopedSideGen } : {}),
                     target,
                     signal,
                     permissions,
@@ -1891,6 +1896,7 @@ export class PipelineOrchestrator {
         preset?: Preset;
         env?: CompiledTurnEnvironment;
         injectionSession?: PromptInjectionSession;
+        sourceWorld?: string;
     }): ToolAgentApi {
         const run = async (rawOpts: ToolAgentRunOptions): Promise<ToolAgentRunResult> => {
             const optsRecord = (rawOpts ?? {}) as ToolAgentRunOptions & {
@@ -1911,6 +1917,8 @@ export class PipelineOrchestrator {
 
                 let profile: AgentProfile | undefined;
                 let subAgentPromptPrefix = '';
+                let resolvedLorebookWorld: string | undefined =
+                    baseCtx.sourceWorld?.trim() || undefined;
 
                 if (requestedAgentId) {
                     if (preset.agents[requestedAgentId]) {
@@ -1924,6 +1932,9 @@ export class PipelineOrchestrator {
                                 || sa.toolName === requestedAgentId,
                         );
                         if (matchedSub) {
+                            resolvedLorebookWorld = matchedSub.sourceEntry
+                                ? matchedSub.sourceEntry.world?.trim() || undefined
+                                : resolvedLorebookWorld;
                             const refProfile = matchedSub.presetName
                                 ? preset.agents[matchedSub.presetName]
                                 : preset.agents[matchedSub.name];
@@ -2040,6 +2051,12 @@ export class PipelineOrchestrator {
                         ...(systemBasePrompt !== undefined ? { systemBasePrompt } : {}),
                         loreEntries: env.loreEntries,
                         subAgents: env.subAgents,
+                        ...(resolvedLorebookWorld
+                            ? {
+                                  triggerSource: 'worldinfo' as const,
+                                  lorebookNames: [resolvedLorebookWorld],
+                              }
+                            : {}),
                         includeCategory4DynamicEntries: false,
                         runTailRadar: false,
                         getVariableSchema: env.globalVarSchema
@@ -2650,11 +2667,15 @@ export class PipelineOrchestrator {
                     matched = false;
                     break;
                 }
+                const scopedPredicateSideGen = wrapSideGenWithSourceWorld(
+                    this.sideGen,
+                    rule.sourceWorld,
+                );
                 const toolCtx = createToolExecutionContext({
                     bridge: this.bridge,
                     vfs: this.vfs,
                     store: this.store,
-                    ...(this.sideGen ? { sideGen: this.sideGen } : {}),
+                    ...(scopedPredicateSideGen ? { sideGen: scopedPredicateSideGen } : {}),
                     target: context.target,
                     signal: context.signal,
                     permissions: { read: ['/**'], write: [] },
@@ -2760,7 +2781,7 @@ export class PipelineOrchestrator {
                 continue;
             }
 
-            const units = groupTriggersForExecution(matchedRules);
+            const units = groupTriggersRespectingPrivateTools(matchedRules, ctx.loreEntries);
             const batchResults = await Promise.all(
                 units.map((unit) =>
                     this.executePreparedUnit(unit, {
@@ -2891,7 +2912,7 @@ export class PipelineOrchestrator {
                     continue;
                 }
 
-                const units = groupTriggersForExecution(matchedRules, {
+                const units = groupTriggersRespectingPrivateTools(matchedRules, params.loreEntries, {
                     includeDisabled: allowDisabled,
                 });
                 const batchTurnPromises: Promise<unknown>[] = [];
@@ -3024,9 +3045,11 @@ export class PipelineOrchestrator {
                         };
                     }
 
-                    const units = groupTriggersForExecution(matchedRules, {
-                        includeDisabled: allowDisabled,
-                    });
+                    const units = groupTriggersRespectingPrivateTools(
+                        matchedRules,
+                        params.loreEntries,
+                        { includeDisabled: allowDisabled },
+                    );
                     taskCtx.setCurrentStep(
                         units.length === 1
                             ? `Running ${units[0].label}`
@@ -3422,13 +3445,15 @@ export class PipelineOrchestrator {
             isErrorRecovery: Boolean(ctx.isErrorRecovery),
             preset: ctx.preset,
             injectionSession: ctx.injectionSession,
+            ...(rule.sourceWorld ? { sourceWorld: rule.sourceWorld } : {}),
         });
 
+        const scopedScriptSideGen = wrapSideGenWithSourceWorld(this.sideGen, rule.sourceWorld);
         const baseToolCtx = createToolExecutionContext({
             bridge: this.bridge,
             vfs: this.vfs,
             store: this.store,
-            ...(this.sideGen ? { sideGen: this.sideGen } : {}),
+            ...(scopedScriptSideGen ? { sideGen: scopedScriptSideGen } : {}),
             target: ctx.target,
             signal: ctx.signal,
             permissions,
@@ -4014,6 +4039,159 @@ function resolveUnitTriggerSource(
         return 'preset';
     }
     return undefined;
+}
+
+function isPrivateLoreToolEntry(entry: RawLoreEntry): boolean {
+    if (entry.disable) {
+        return false;
+    }
+    const parsed = DecoratorParser.parseEntry(entry);
+    const toolDec = parsed.decorators.find((d) => d.name === '@@tool');
+    if (!toolDec) {
+        return false;
+    }
+    if (parsed.decorators.some((d) => d.name === '@@private')) {
+        return true;
+    }
+    if (toolDec.args.slice(1).some((arg) => arg.trim().toLowerCase() === 'private')) {
+        return true;
+    }
+    const rawPrivate = toolDec.params.private;
+    if (rawPrivate !== undefined) {
+        const normalized = rawPrivate.trim().toLowerCase();
+        if (
+            normalized === ''
+            || normalized === 'true'
+            || normalized === '1'
+            || normalized === 'yes'
+            || normalized === 'on'
+        ) {
+            return true;
+        }
+    }
+    const rawVis = toolDec.params.visibility?.trim().toLowerCase();
+    return rawVis === 'private' || rawVis === 'lorebook';
+}
+
+function collectWorldsWithPrivateTools(loreEntries: readonly RawLoreEntry[]): Set<string> {
+    const worlds = new Set<string>();
+    for (const entry of loreEntries) {
+        if (!isPrivateLoreToolEntry(entry)) {
+            continue;
+        }
+        const world = entry.world?.trim();
+        if (world) {
+            worlds.add(world);
+        }
+    }
+    return worlds;
+}
+
+/**
+ * Wraps `groupTriggersForExecution` and prevents `@@group` from merging triggers across
+ * incompatible `sourceWorld`s whenever any involved lorebook declares private `@@tool`s.
+ */
+function groupTriggersRespectingPrivateTools(
+    triggers: readonly TriggerRule[],
+    loreEntries: readonly RawLoreEntry[],
+    options?: { includeDisabled?: boolean },
+): TriggerExecutionUnit[] {
+    const units = groupTriggersForExecution(triggers, options);
+    const privateWorlds = collectWorldsWithPrivateTools(loreEntries);
+    if (privateWorlds.size === 0) {
+        return units;
+    }
+
+    const result: TriggerExecutionUnit[] = [];
+    for (const unit of units) {
+        if (unit.triggers.length <= 1) {
+            result.push(unit);
+            continue;
+        }
+
+        const buckets = new Map<string, TriggerRule[]>();
+        let touchesPrivateWorld = false;
+        for (const rule of unit.triggers) {
+            const worldKey = rule.sourceWorld?.trim() ?? '';
+            if (worldKey && privateWorlds.has(worldKey)) {
+                touchesPrivateWorld = true;
+            }
+            const list = buckets.get(worldKey);
+            if (list) {
+                list.push(rule);
+            } else {
+                buckets.set(worldKey, [rule]);
+            }
+        }
+
+        if (!touchesPrivateWorld || buckets.size <= 1) {
+            result.push(unit);
+            continue;
+        }
+
+        for (const [worldKey, subTriggers] of buckets.entries()) {
+            const first = subTriggers[0];
+            const isGrouped = subTriggers.length > 1;
+            const suffix = worldKey || 'preset';
+            result.push({
+                unitId: `${unit.unitId}::world:${suffix}`,
+                phase: unit.phase,
+                order: unit.order,
+                barrier: resolveStrictestBarrier(subTriggers),
+                agentProfileId: unit.agentProfileId,
+                kind: unit.kind,
+                ...(unit.groupName ? { groupName: unit.groupName } : {}),
+                isGrouped,
+                triggers: subTriggers,
+                label: isGrouped
+                    ? `${unit.groupName ?? unit.label} (${subTriggers.length})`
+                    : first.label,
+                ...(first.targetPath ? { targetPath: first.targetPath } : {}),
+            });
+        }
+    }
+
+    return result;
+}
+
+function wrapSideGenWithSourceWorld(
+    sideGen: ToolSideGenApi | undefined,
+    sourceWorld?: string,
+): ToolSideGenApi | undefined {
+    if (!sideGen) {
+        return undefined;
+    }
+    const world = sourceWorld?.trim();
+    if (!world) {
+        return sideGen;
+    }
+    return {
+        runOnce: (opts) =>
+            sideGen.runOnce({
+                ...opts,
+                sourceWorld: world,
+            } as Parameters<ToolSideGenApi['runOnce']>[0]),
+        createSession: (opts) =>
+            sideGen.createSession({
+                ...opts,
+                sourceWorld: world,
+            } as Parameters<ToolSideGenApi['createSession']>[0]),
+        send: (sessionId, prompt, opts) =>
+            sideGen.send(
+                sessionId,
+                prompt,
+                {
+                    ...(opts ?? {}),
+                    sourceWorld: world,
+                } as Parameters<ToolSideGenApi['send']>[2],
+            ),
+        getSession: (sessionId) => sideGen.getSession(sessionId),
+        listSessions: (filter) => sideGen.listSessions(filter),
+        getTranscript: (sessionId) => sideGen.getTranscript(sessionId),
+        compactSession: (sessionId) => sideGen.compactSession(sessionId),
+        deleteSession: (sessionId) => sideGen.deleteSession(sessionId),
+        clues: sideGen.clues,
+    };
 }
 
 function isEventDrivenTriggerRule(rule: TriggerRule): boolean {

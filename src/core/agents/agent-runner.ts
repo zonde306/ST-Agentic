@@ -1007,6 +1007,115 @@ function buildOutputModePermissions(base: ScopedPermissions): ScopedPermissions 
     };
 }
 
+type ScopedToolMeta = {
+    visibility?: 'public' | 'lorebook';
+    sourceWorld?: string;
+};
+
+function isLoreToolEntryPrivate(
+    decorators: readonly { name: string; args: string[]; params: Record<string, string> }[],
+): boolean {
+    if (decorators.some((d) => d.name === '@@private')) {
+        return true;
+    }
+    const toolDec = decorators.find((d) => d.name === '@@tool');
+    if (!toolDec) {
+        return false;
+    }
+    if (toolDec.args.slice(1).some((arg) => arg.trim().toLowerCase() === 'private')) {
+        return true;
+    }
+    const rawPrivate = toolDec.params.private;
+    if (rawPrivate !== undefined) {
+        const normalized = rawPrivate.trim().toLowerCase();
+        if (
+            normalized === ''
+            || normalized === 'true'
+            || normalized === '1'
+            || normalized === 'yes'
+            || normalized === 'on'
+        ) {
+            return true;
+        }
+    }
+    const rawVisibility = toolDec.params.visibility?.trim().toLowerCase();
+    return rawVisibility === 'private' || rawVisibility === 'lorebook';
+}
+
+function isScopedToolAllowedForCaller(
+    tool: ToolDefinition,
+    callerLorebookSet: ReadonlySet<string>,
+): boolean {
+    const meta = tool as ToolDefinition & ScopedToolMeta;
+    if (meta.visibility !== 'lorebook') {
+        return true;
+    }
+    const sourceWorld = typeof meta.sourceWorld === 'string' ? meta.sourceWorld.trim() : '';
+    return sourceWorld.length > 0 && callerLorebookSet.has(sourceWorld);
+}
+
+function wrapSideGenWithSourceWorld(
+    sideGen: ToolSideGenApi,
+    sourceWorld: string,
+): ToolSideGenApi {
+    const world = sourceWorld.trim();
+    if (!world) {
+        return sideGen;
+    }
+    return {
+        runOnce: (opts) =>
+            sideGen.runOnce({
+                ...opts,
+                sourceWorld: world,
+            } as Parameters<ToolSideGenApi['runOnce']>[0]),
+        createSession: (opts) =>
+            sideGen.createSession({
+                ...opts,
+                sourceWorld: world,
+            } as Parameters<ToolSideGenApi['createSession']>[0]),
+        send: (sessionId, prompt, opts) =>
+            sideGen.send(
+                sessionId,
+                prompt,
+                {
+                    ...(opts ?? {}),
+                    sourceWorld: world,
+                } as Parameters<ToolSideGenApi['send']>[2],
+            ),
+        getSession: (sessionId) => sideGen.getSession(sessionId),
+        listSessions: (filter) => sideGen.listSessions(filter),
+        getTranscript: (sessionId) => sideGen.getTranscript(sessionId),
+        compactSession: (sessionId) => sideGen.compactSession(sessionId),
+        deleteSession: (sessionId) => sideGen.deleteSession(sessionId),
+        clues: sideGen.clues,
+    };
+}
+
+function wrapToolWithSourceWorld(
+    tool: ToolDefinition,
+    visibility: 'public' | 'lorebook' | undefined,
+    sourceWorld: string | undefined,
+): ToolDefinition {
+    const world = sourceWorld?.trim() || undefined;
+    const baseExecute = tool.execute;
+    const wrapped: ToolDefinition & ScopedToolMeta = {
+        ...tool,
+        ...(visibility ? { visibility } : {}),
+        ...(world ? { sourceWorld: world } : {}),
+        ...(world
+            ? {
+                  execute: (args, ctx) => {
+                      const scopedCtx = ctx.sideGen
+                          ? { ...ctx, sideGen: wrapSideGenWithSourceWorld(ctx.sideGen, world) }
+                          : ctx;
+                      return baseExecute(args, scopedCtx);
+                  },
+              }
+            : {}),
+    };
+    return wrapped;
+}
+
 function measureToolContentChars(content: string | CanonicalContentPart[]): number {
     if (typeof content === 'string') {
         return content.length;
@@ -2043,9 +2152,45 @@ export class AgentRunner {
         const characterFields = input.characterFields ?? this.bridge.getCharacterFields();
         const personaDescription = input.personaDescription ?? this.bridge.getPersonaDescription();
         const basePermissions: ScopedPermissions = input.permissions ?? agent.permissions;
-        const permissions: ScopedPermissions = isMainOutputMode
+        let permissions: ScopedPermissions = isMainOutputMode
             ? buildOutputModePermissions(basePermissions)
-            : basePermissions;
+            : {
+                  read: [...basePermissions.read],
+                  write: [...basePermissions.write],
+              };
+        const isGeneralWritableAgent =
+            permissions.write.length > 0
+            && (isMainOutputMode
+                || promptTriggerContext.kind !== 'trigger'
+                || !(promptTriggerContext.targetPaths && promptTriggerContext.targetPaths.length > 0)
+                || permissions.write.some(
+                    (p) =>
+                        p === '/**'
+                        || p === '/memory/**'
+                        || p === '/lorebooks/**'
+                        || p === '/workspace/**',
+                ));
+        if (isGeneralWritableAgent) {
+            const vfsWithFileMounts = this.vfs as {
+                getWritableFileMountPaths?: () => string[];
+            };
+            const writableFileMountPaths =
+                typeof vfsWithFileMounts.getWritableFileMountPaths === 'function'
+                    ? vfsWithFileMounts.getWritableFileMountPaths()
+                    : [];
+            if (Array.isArray(writableFileMountPaths) && writableFileMountPaths.length > 0) {
+                const mergedWrite = new Set(permissions.write);
+                for (const rawPath of writableFileMountPaths) {
+                    if (typeof rawPath === 'string' && rawPath.trim().length > 0) {
+                        mergedWrite.add(rawPath.trim());
+                    }
+                }
+                permissions = {
+                    read: permissions.read,
+                    write: Array.from(mergedWrite),
+                };
+            }
+        }
         const staged = input.staged ?? (input.phase === 'before_turn' || input.phase === 'main_turn');
         const effectiveReadSet = resolveInitialReadSet(
             input.initialReadSet,
@@ -2062,6 +2207,11 @@ export class AgentRunner {
         const normalizedLorebookNames = input.lorebookNames
             ? Array.from(new Set(input.lorebookNames.map((n) => n.trim()).filter(Boolean)))
             : [];
+        const callerLorebookSet = new Set(normalizedLorebookNames);
+        const isMainTurnWildcard =
+            input.phase === 'main_turn'
+            && delegationDepth === 0
+            && promptTriggerContext.kind === 'main';
 
         // Compile tool registry for this run (built-ins + preset customTools + @@tool + @@agent + extraTools)
         const { registry, autoAttachedToolNames } = await racePromiseWithAbort(
@@ -2080,6 +2230,7 @@ export class AgentRunner {
                 includeSubAgentTools: input.includeSubAgentTools ?? true,
                 delegationDepth,
                 parentPhase: input.phase,
+                isMainTurnWildcard,
                 lorebookNames: normalizedLorebookNames,
                 target,
                 connection,
@@ -5225,16 +5376,34 @@ export class AgentRunner {
                                     };
                                 }
                             } else {
-                                execResult = await registry.executeToolCall(
-                                    toolCall.name,
-                                    toolCall.arguments,
-                                    toolCtx,
-                                    {
-                                        toolCallId: toolCall.id,
-                                        spillStore: registry.getSpillStore() ?? this.spillStore,
-                                        scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
-                                    },
-                                );
+                                const targetToolDef = registry.get(toolCall.name);
+                                if (
+                                    targetToolDef
+                                    && !isScopedToolAllowedForCaller(targetToolDef, callerLorebookSet)
+                                ) {
+                                    const deniedError = `Tool "${toolCall.name}" is private to its source lorebook and cannot be invoked in this context.`;
+                                    execResult = {
+                                        ok: false,
+                                        toolName: toolCall.name,
+                                        output: JSON.stringify({
+                                            ok: false,
+                                            error: deniedError,
+                                        }),
+                                        error: deniedError,
+                                        durationMs: Math.max(0, Date.now() - stepStartedAt),
+                                    };
+                                } else {
+                                    execResult = await registry.executeToolCall(
+                                        toolCall.name,
+                                        toolCall.arguments,
+                                        toolCtx,
+                                        {
+                                            toolCallId: toolCall.id,
+                                            spillStore: registry.getSpillStore() ?? this.spillStore,
+                                            scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
+                                        },
+                                    );
+                                }
                             }
                         } else {
                             roundNonFinishCount += 1;
@@ -5271,16 +5440,34 @@ export class AgentRunner {
                                     durationMs: Math.max(0, Date.now() - stepStartedAt),
                                 };
                             } else {
-                                execResult = await registry.executeToolCall(
-                                    toolCall.name,
-                                    toolCall.arguments,
-                                    toolCtx,
-                                    {
-                                        toolCallId: toolCall.id,
-                                        spillStore: registry.getSpillStore() ?? this.spillStore,
-                                        scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
-                                    },
-                                );
+                                const targetToolDef = registry.get(toolCall.name);
+                                if (
+                                    targetToolDef
+                                    && !isScopedToolAllowedForCaller(targetToolDef, callerLorebookSet)
+                                ) {
+                                    const deniedError = `Tool "${toolCall.name}" is private to its source lorebook and cannot be invoked in this context.`;
+                                    execResult = {
+                                        ok: false,
+                                        toolName: toolCall.name,
+                                        output: JSON.stringify({
+                                            ok: false,
+                                            error: deniedError,
+                                        }),
+                                        error: deniedError,
+                                        durationMs: Math.max(0, Date.now() - stepStartedAt),
+                                    };
+                                } else {
+                                    execResult = await registry.executeToolCall(
+                                        toolCall.name,
+                                        toolCall.arguments,
+                                        toolCtx,
+                                        {
+                                            toolCallId: toolCall.id,
+                                            spillStore: registry.getSpillStore() ?? this.spillStore,
+                                            scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
+                                        },
+                                    );
+                                }
                             }
 
                             if (execResult.ok && mutationDirective) {
@@ -5783,6 +5970,7 @@ export class AgentRunner {
         includeSubAgentTools: boolean;
         delegationDepth: number;
         parentPhase: PipelinePhase;
+        isMainTurnWildcard: boolean;
         lorebookNames?: readonly string[];
         target: MessageTarget;
         connection: ApiConnection;
@@ -5792,9 +5980,27 @@ export class AgentRunner {
         createdSandboxIds: string[];
         signal: AbortSignal;
     }): Promise<{ registry: ToolRegistry; autoAttachedToolNames: string[] }> {
-        const registry = this.baseToolRegistry.clone();
+        const callerLorebookSet = new Set(
+            (params.lorebookNames ?? []).map((n) => n.trim()).filter(Boolean),
+        );
+        // Seal leak (a): never copy visibility === 'lorebook' tools from global baseToolRegistry
+        // unless their sourceWorld is explicitly in callerLorebookSet.
+        const allowedBaseTools = this.baseToolRegistry
+            .list()
+            .filter((tool) => isScopedToolAllowedForCaller(tool, callerLorebookSet))
+            .map((tool) => {
+                const meta = tool as ToolDefinition & ScopedToolMeta;
+                return meta.sourceWorld
+                    ? wrapToolWithSourceWorld(tool, meta.visibility, meta.sourceWorld)
+                    : tool;
+            });
+        const registry = new ToolRegistry(
+            allowedBaseTools,
+            this.baseToolRegistry.getOutputGateOptions(),
+        );
         const autoAttachedToolNames: string[] = [];
         const sandbox = params.sandbox ?? this.sandbox;
+        const presetCustomToolNames = new Set<string>();
 
         // 1. Register preset customTools allowed for this agent
         let customIdx = 0;
@@ -5823,6 +6029,7 @@ export class AgentRunner {
                 });
                 for (const tool of compiled) {
                     registry.register(tool, { replace: true });
+                    presetCustomToolNames.add(tool.name);
                 }
             } catch (error) {
                 if (isAbortError(error) || params.signal.aborted) {
@@ -5837,51 +6044,107 @@ export class AgentRunner {
 
         // 2. Register @@tool World Info entries when ScriptSandbox is available
         const rawLore = unwrapRawLoreEntries(params.loreEntries);
-        if (sandbox) {
-            const triggerWorldSet = new Set(
-                (params.lorebookNames ?? []).map((n) => n.trim()).filter(Boolean),
-            );
-            let loreIdx = 0;
-            for (const entry of rawLore) {
-                if (entry.disable) {
-                    continue;
+        for (const entry of rawLore) {
+            if (entry.disable) {
+                continue;
+            }
+            const parsed = DecoratorParser.parseEntry(entry);
+            const toolDec = parsed.decorators.find((d) => d.name === '@@tool');
+            if (!toolDec) {
+                continue;
+            }
+            const entryWorld = entry.world?.trim() ?? '';
+            const entryIsPrivate = isLoreToolEntryPrivate(parsed.decorators);
+            const declaredName = (toolDec.args[0] || entry.comment || `lore_tool_${entry.uid}`).trim();
+
+            if (entryIsPrivate && (!entryWorld || !callerLorebookSet.has(entryWorld))) {
+                // Also scrub any pre-registered unannotated baseToolRegistry copy of this private lore tool
+                const existing = registry.get(declaredName);
+                if (
+                    existing
+                    && existing.source !== 'builtin'
+                    && !presetCustomToolNames.has(declaredName)
+                ) {
+                    registry.unregister(declaredName);
                 }
-                const parsed = DecoratorParser.parseEntry(entry);
-                if (!parsed.decorators.some((d) => d.name === '@@tool')) {
-                    continue;
-                }
-                try {
-                    const sandboxId = `${params.sandboxScope}:lore:${loreIdx++}:${entry.world}:${entry.uid}`;
-                    params.createdSandboxIds.push(sandboxId);
-                    const compiled = await compileLoreToolEntry(entry, sandbox, {
-                        sandboxId,
-                        signal: params.signal,
-                    });
-                    const entryWorld = entry.world?.trim() ?? '';
-                    const shouldAutoAttach =
-                        params.parentPhase === 'main_turn'
-                        || (entryWorld.length > 0 && triggerWorldSet.has(entryWorld));
-                    for (const tool of compiled) {
-                        registry.register(tool, { replace: true });
-                        if (shouldAutoAttach) {
-                            autoAttachedToolNames.push(tool.name);
+                continue;
+            }
+
+            if (!sandbox) {
+                continue;
+            }
+
+            try {
+                const sandboxId = `${params.sandboxScope}:lore:${entry.world}:${entry.uid}:${++agentRunSandboxSeq}`;
+                params.createdSandboxIds.push(sandboxId);
+                const compiled = await compileLoreToolEntry(entry, sandbox, {
+                    sandboxId,
+                    signal: params.signal,
+                });
+                for (const tool of compiled) {
+                    const meta = tool as ToolDefinition & ScopedToolMeta;
+                    const effectiveVisibility: 'public' | 'lorebook' =
+                        meta.visibility === 'lorebook' || entryIsPrivate ? 'lorebook' : 'public';
+                    const effectiveWorld = meta.sourceWorld?.trim() || entryWorld;
+
+                    if (
+                        effectiveVisibility === 'lorebook'
+                        && (!effectiveWorld || !callerLorebookSet.has(effectiveWorld))
+                    ) {
+                        const existing = registry.get(tool.name);
+                        if (
+                            existing
+                            && existing.source !== 'builtin'
+                            && !presetCustomToolNames.has(tool.name)
+                        ) {
+                            registry.unregister(tool.name);
                         }
+                        continue;
                     }
-                } catch (error) {
-                    if (isAbortError(error) || params.signal.aborted) {
-                        throw error;
-                    }
-                    console.warn(
-                        `[ST-Agentic] Failed to compile @@tool "${entry.world}/${entry.uid}":`,
-                        error,
+
+                    const scopedTool = wrapToolWithSourceWorld(
+                        tool,
+                        effectiveVisibility,
+                        effectiveWorld,
                     );
+                    registry.register(scopedTool, { replace: true });
+
+                    // Seal leaks (b) & (c):
+                    // - Private lorebook tools attach ONLY when caller's lorebook matches sourceWorld.
+                    // - Public lorebook tools attach on main_turn root (not delegated sub-agents) OR same lorebook.
+                    const shouldAutoAttach =
+                        effectiveVisibility === 'lorebook'
+                            ? effectiveWorld.length > 0 && callerLorebookSet.has(effectiveWorld)
+                            : params.isMainTurnWildcard
+                              || (effectiveWorld.length > 0 && callerLorebookSet.has(effectiveWorld));
+                    if (shouldAutoAttach) {
+                        autoAttachedToolNames.push(scopedTool.name);
+                    }
                 }
+            } catch (error) {
+                if (isAbortError(error) || params.signal.aborted) {
+                    throw error;
+                }
+                console.warn(
+                    `[ST-Agentic] Failed to compile @@tool "${entry.world}/${entry.uid}":`,
+                    error,
+                );
             }
         }
 
-        // 3. Register explicit extraTools
+        // 3. Register explicit extraTools (respecting private lorebook visibility)
         if (params.extraTools?.length) {
-            registry.registerAll(params.extraTools, { replace: true });
+            const allowedExtras = params.extraTools
+                .filter((tool) => isScopedToolAllowedForCaller(tool, callerLorebookSet))
+                .map((tool) => {
+                    const meta = tool as ToolDefinition & ScopedToolMeta;
+                    return meta.sourceWorld
+                        ? wrapToolWithSourceWorld(tool, meta.visibility, meta.sourceWorld)
+                        : tool;
+                });
+            if (allowedExtras.length > 0) {
+                registry.registerAll(allowedExtras, { replace: true });
+            }
         }
 
         // 4. Register dynamic @@agent sub-agent delegation tools when within depth limit

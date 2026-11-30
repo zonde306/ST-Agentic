@@ -48,11 +48,20 @@ import {
     isRetryableRoundError,
     isValidJsonObjectString,
 } from '@/core/llm';
+import { DecoratorParser } from '@/core/lore';
 import {
     ChatDataStore,
     DATA_NAMESPACES,
     VARIABLES_DOC_KEY,
 } from '@/core/store';
+import {
+    compileLoreToolEntry,
+    createToolExecutionContext,
+    ToolRegistry,
+    type ScriptSandbox,
+    type ToolDefinition,
+} from '@/core/tools';
+import { VirtualFileSystem } from '@/core/vfs';
 import {
     type AgentRunTrace,
     type ApiConnection,
@@ -113,6 +122,8 @@ export interface SideGenServiceOptions {
     clues?: SideCluesFacade;
     vfs?: SideClueVfsLike;
     clueStorage?: SideClueStorageAdapter;
+    sandbox?: ScriptSandbox;
+    toolRegistry?: ToolRegistry;
     getDefaultConnectionId?: () => string;
     getSettings?: () => Settings | undefined;
     resolveConnection?: (connectionId: string) => ApiConnection | undefined;
@@ -125,6 +136,30 @@ export interface SideGenServiceOptions {
     now?: () => number;
     generateId?: () => string;
 }
+
+export type ScopedSideGenOnceOptions = SideGenOnceOptions & {
+    /** Originating World Info lorebook name enabling same-lorebook (including private) `@@tool`s. */
+    sourceWorld?: string;
+};
+
+export type ScopedCreateSideSessionOptions = CreateSideSessionOptions & {
+    /** Originating World Info lorebook name enabling same-lorebook (including private) `@@tool`s. */
+    sourceWorld?: string;
+};
+
+export type ScopedSideGenSendOptions = SideGenSendOptions & {
+    /** Optional originating World Info lorebook name for this turn. */
+    sourceWorld?: string;
+};
+
+export type ScopedSideSessionConfig = SideSessionConfig & {
+    sourceWorld?: string;
+};
+
+type ScopedToolMeta = {
+    visibility?: 'public' | 'lorebook';
+    sourceWorld?: string;
+};
 
 interface SideGenRoundOutput {
     content: string;
@@ -532,6 +567,9 @@ export class SideGenService implements ToolSideGenApi {
     private readonly bridge: HostBridge;
     private readonly transport: LLMTransport;
     private readonly dataStore: ChatDataStore;
+    private readonly vfsLike?: SideClueVfsLike;
+    private readonly sandbox?: ScriptSandbox;
+    private readonly toolRegistry?: ToolRegistry;
     private readonly getDefaultConnectionIdFn?: () => string;
     private readonly getSettingsFn?: () => Settings | undefined;
     private readonly resolveConnectionFn?: (connectionId: string) => ApiConnection | undefined;
@@ -546,12 +584,17 @@ export class SideGenService implements ToolSideGenApi {
     private serviceAbortController = new AbortController();
     private readonly inFlightControllers = new Set<AbortController>();
     private readonly chatTailTransformCache = new Map<string, string>();
+    private readonly sessionSourceWorlds = new Map<string, string>();
+    private fallbackVfs?: VirtualFileSystem;
     private idCounter = 0;
 
     constructor(options: SideGenServiceOptions) {
         this.bridge = options.bridge;
         this.transport = options.transport;
         this.dataStore = options.dataStore ?? new ChatDataStore(options.bridge);
+        this.vfsLike = options.vfs;
+        this.sandbox = options.sandbox;
+        this.toolRegistry = options.toolRegistry;
 
         this.sessionStore =
             options.sessionStore
@@ -642,6 +685,7 @@ export class SideGenService implements ToolSideGenApi {
      */
     onChatChanged(opts: { reloadTrajectory?: boolean } = {}): void {
         this.abortAll('chat_changed');
+        this.sessionSourceWorlds.clear();
         this.sessionStore.reloadFromHost({ reloadTrajectory: opts.reloadTrajectory ?? false });
     }
 
@@ -650,11 +694,12 @@ export class SideGenService implements ToolSideGenApi {
      * Zero `TrajectoryStore` thread created, zero writes to main chat.
      * Optionally bridges the output to `/side/*` when `opts.bridge` is specified.
      */
-    async runOnce(opts: SideGenOnceOptions): Promise<SideGenResult> {
+    async runOnce(opts: ScopedSideGenOnceOptions): Promise<SideGenResult> {
         const startedAt = this.nowFn();
         const startAnchor = this.resolveCurrentAnchor();
         const startMetadataRef = this.bridge.getMetadata();
         const { signal, cleanup } = this.createLinkedSignal(opts.signal);
+        const sourceWorld = opts.sourceWorld?.trim() || undefined;
 
         try {
             throwIfAborted(signal, 'SideGen runOnce aborted before request');
@@ -698,6 +743,7 @@ export class SideGenService implements ToolSideGenApi {
                 baseMessages,
                 tailMessages: presetPrompts.tailMessages,
                 anchor: startAnchor,
+                ...(sourceWorld ? { sourceWorld } : {}),
                 signal,
             });
 
@@ -756,7 +802,7 @@ export class SideGenService implements ToolSideGenApi {
     }
 
     /** Create a persistent off-mainline `SideSession` with a frozen Layer 0 `systemPrompt`. */
-    async createSession(opts: CreateSideSessionOptions): Promise<SideSessionInfo> {
+    async createSession(opts: ScopedCreateSideSessionOptions): Promise<SideSessionInfo> {
         const id = opts.id?.trim() || this.generateIdFn();
         if (!id) {
             throw new Error('SideSession id must not be empty');
@@ -771,6 +817,7 @@ export class SideGenService implements ToolSideGenApi {
         const watermark = normalizeWatermark(opts.watermark, this.defaultWatermark);
         const autoBridge = this.normalizeAutoBridge(opts.autoBridge);
         const systemPrompt = opts.systemPrompt ?? '';
+        const sourceWorld = opts.sourceWorld?.trim() || undefined;
         const threadId = toSideThreadId(id);
 
         const { connection } = this.resolveRequestConnection(opts.connectionId);
@@ -799,7 +846,7 @@ export class SideGenService implements ToolSideGenApi {
         );
 
         const estimatedTokens = estimateRequestTokens(layer0Messages, initialTools);
-        const config: SideSessionConfig = {
+        const config: ScopedSideSessionConfig = {
             id,
             title: opts.title.trim() || id,
             scope,
@@ -807,6 +854,7 @@ export class SideGenService implements ToolSideGenApi {
             connectionId: opts.connectionId?.trim() || 'inherit',
             watermark,
             ...(autoBridge ? { autoBridge } : {}),
+            ...(sourceWorld ? { sourceWorld } : {}),
             anchor,
             turns: 0,
             estimatedTokens,
@@ -814,10 +862,15 @@ export class SideGenService implements ToolSideGenApi {
             updatedAt: now,
         };
 
-        return this.sessionStore.saveSession(config, {
+        if (sourceWorld) {
+            this.sessionSourceWorlds.set(id, sourceWorld);
+        }
+
+        const saved = this.sessionStore.saveSession(config, {
             recordCheckpoint: scope === 'branch',
             checkpointTarget: anchor,
         });
+        return this.attachSessionSourceWorld(saved);
     }
 
     /**
@@ -829,7 +882,7 @@ export class SideGenService implements ToolSideGenApi {
     async send(
         sessionId: string,
         prompt: string,
-        opts: SideGenSendOptions = {},
+        opts: ScopedSideGenSendOptions = {},
     ): Promise<SideGenResult> {
         const session = this.sessionStore.getSession(sessionId);
         if (!session) {
@@ -841,6 +894,11 @@ export class SideGenService implements ToolSideGenApi {
         const startMetadataRef = this.bridge.getMetadata();
         const { signal, cleanup } = this.createLinkedSignal(opts.signal);
         const threadId = toSideThreadId(session.id);
+        const sourceWorld =
+            opts.sourceWorld?.trim()
+            || this.sessionSourceWorlds.get(session.id)
+            || (session as ScopedSideSessionConfig).sourceWorld?.trim()
+            || undefined;
 
         try {
             throwIfAborted(signal, `SideGen send(${sessionId}) aborted before request`);
@@ -915,6 +973,7 @@ export class SideGenService implements ToolSideGenApi {
                 cacheBreakpoints: cacheBreakpoints.length > 0 ? cacheBreakpoints : undefined,
                 sessionId,
                 anchor: startAnchor,
+                ...(sourceWorld ? { sourceWorld } : {}),
                 signal,
             });
 
@@ -1068,11 +1127,14 @@ export class SideGenService implements ToolSideGenApi {
     }
 
     async getSession(sessionId: string): Promise<SideSessionInfo | null> {
-        return this.sessionStore.getSession(sessionId);
+        const found = this.sessionStore.getSession(sessionId);
+        return found ? this.attachSessionSourceWorld(found) : null;
     }
 
     async listSessions(filter?: SideSessionFilter): Promise<SideSessionInfo[]> {
-        return this.sessionStore.listSessions(filter);
+        return this.sessionStore
+            .listSessions(filter)
+            .map((info) => this.attachSessionSourceWorld(info));
     }
 
     async getTranscript(sessionId: string): Promise<SideSessionTranscriptEntry[]> {
@@ -1132,6 +1194,7 @@ export class SideGenService implements ToolSideGenApi {
     }
 
     async deleteSession(sessionId: string): Promise<boolean> {
+        this.sessionSourceWorlds.delete(sessionId);
         return this.sessionStore.deleteSession(sessionId);
     }
 
@@ -1286,6 +1349,139 @@ export class SideGenService implements ToolSideGenApi {
         return doc.path;
     }
 
+    private attachSessionSourceWorld(info: SideSessionInfo): SideSessionInfo {
+        const tracked =
+            this.sessionSourceWorlds.get(info.id)
+            ?? (info as ScopedSideSessionConfig).sourceWorld?.trim();
+        if (!tracked) {
+            return info;
+        }
+        return {
+            ...info,
+            sourceWorld: tracked,
+        } as SideSessionInfo;
+    }
+
+    private resolveVfsForTools(): VirtualFileSystem {
+        if (this.vfsLike instanceof VirtualFileSystem) {
+            return this.vfsLike;
+        }
+        if (!this.fallbackVfs) {
+            this.fallbackVfs = new VirtualFileSystem({
+                bridge: this.bridge,
+                store: this.dataStore,
+            });
+        }
+        return this.fallbackVfs;
+    }
+
+    private createScopedSelfApi(sourceWorld?: string): ToolSideGenApi {
+        const world = sourceWorld?.trim();
+        if (!world) {
+            return this;
+        }
+        return {
+            runOnce: (opts) => this.runOnce({ ...opts, sourceWorld: world }),
+            createSession: (opts) => this.createSession({ ...opts, sourceWorld: world }),
+            send: (sessionId, prompt, opts) =>
+                this.send(sessionId, prompt, { ...(opts ?? {}), sourceWorld: world }),
+            getSession: (sessionId) => this.getSession(sessionId),
+            listSessions: (filter) => this.listSessions(filter),
+            getTranscript: (sessionId) => this.getTranscript(sessionId),
+            compactSession: (sessionId) => this.compactSession(sessionId),
+            deleteSession: (sessionId) => this.deleteSession(sessionId),
+            clues: this.clues,
+        };
+    }
+
+    private async loadWorldScopedTools(
+        sourceWorld: string | undefined,
+        signal: AbortSignal,
+    ): Promise<{
+        registry: ToolRegistry;
+        schemas: CanonicalToolSchema[];
+        createdSandboxIds: string[];
+    }> {
+        const registry = new ToolRegistry();
+        const createdSandboxIds: string[] = [];
+        const world = sourceWorld?.trim();
+        if (!world) {
+            return { registry, schemas: [], createdSandboxIds };
+        }
+
+        const scopedSideGen = this.createScopedSelfApi(world);
+        const wrapForWorld = (tool: ToolDefinition): ToolDefinition => ({
+            ...tool,
+            execute: (args, ctx) => {
+                const scopedCtx = { ...ctx, sideGen: scopedSideGen };
+                return tool.execute(args, scopedCtx);
+            },
+        });
+
+        // 1. Copy only same-lorebook tools from injected toolRegistry (includes both public & private from `world`, never other worlds)
+        if (this.toolRegistry) {
+            for (const tool of this.toolRegistry.list()) {
+                const meta = tool as ToolDefinition & ScopedToolMeta;
+                const toolWorld = typeof meta.sourceWorld === 'string' ? meta.sourceWorld.trim() : '';
+                if (toolWorld === world && tool.name !== FINISH_TURN_TOOL_NAME) {
+                    registry.register(wrapForWorld(tool), { replace: true });
+                }
+            }
+        }
+
+        // 2. Compile enabled @@tool entries belonging strictly to `world` when ScriptSandbox is configured
+        if (this.sandbox) {
+            throwIfAborted(signal, 'SideGen tool loading aborted');
+            const books = await this.bridge.listEnabledLorebooks();
+            throwIfAborted(signal, 'SideGen tool loading aborted');
+            let idx = 0;
+            for (const [bookName, entries] of books.entries()) {
+                for (const rawEntry of entries) {
+                    if (rawEntry.disable) {
+                        continue;
+                    }
+                    const entryWorld = rawEntry.world?.trim() || bookName.trim();
+                    if (entryWorld !== world) {
+                        continue;
+                    }
+                    const entry = rawEntry.world ? rawEntry : { ...rawEntry, world: entryWorld };
+                    const parsed = DecoratorParser.parseEntry(entry);
+                    if (!parsed.decorators.some((d) => d.name === '@@tool')) {
+                        continue;
+                    }
+                    try {
+                        const sandboxId = `sidegen_${this.generateIdFn()}_lore_${idx++}_${entry.uid}`;
+                        createdSandboxIds.push(sandboxId);
+                        const compiled = await compileLoreToolEntry(entry, this.sandbox, {
+                            sandboxId,
+                            signal,
+                        });
+                        for (const def of compiled) {
+                            if (def.name === FINISH_TURN_TOOL_NAME) {
+                                continue;
+                            }
+                            registry.register(wrapForWorld(def), { replace: true });
+                        }
+                    } catch (error) {
+                        if (isAbortError(error) || signal.aborted) {
+                            throw error;
+                        }
+                        console.warn(
+                            `[ST-Agentic] SideGen failed to compile @@tool "${entry.world}/${entry.uid}":`,
+                            error,
+                        );
+                    }
+                }
+            }
+        }
+
+        return {
+            registry,
+            schemas: registry.toCanonicalSchemas(),
+            createdSandboxIds,
+        };
+    }
+
     private async executeSideGenTurn(params: {
         connectionId: string;
         connection?: ApiConnection;
@@ -1294,6 +1490,7 @@ export class SideGenService implements ToolSideGenApi {
         cacheBreakpoints?: number[];
         sessionId?: string;
         anchor?: MessageTarget;
+        sourceWorld?: string;
         signal: AbortSignal;
     }): Promise<{
         text: string;
@@ -1304,446 +1501,518 @@ export class SideGenService implements ToolSideGenApi {
         request: LLMRequest;
     }> {
         const strictToolLoop = Boolean(params.connection?.strictToolLoop);
-        const tools: CanonicalToolSchema[] = strictToolLoop
-            ? [canonicalClone(FINISH_TURN_TOOL_SCHEMA)]
-            : [];
-        const toolChoice: LLMToolChoice | undefined = strictToolLoop
-            ? { mode: 'required', allowedToolNames: [FINISH_TURN_TOOL_NAME] }
-            : undefined;
-        const maxRoundRetries =
-            typeof params.connection?.roundMaxRetries === 'number'
-            && Number.isFinite(params.connection.roundMaxRetries)
-                ? Math.max(0, Math.min(10, Math.floor(params.connection.roundMaxRetries)))
-                : DEFAULT_SIDEGEN_ROUND_MAX_RETRIES;
-        const useStream = Boolean(params.connection?.stream);
-        const maxRounds = strictToolLoop ? MAX_SIDEGEN_STRICT_ROUNDS : 1;
+        const {
+            registry: loreToolRegistry,
+            schemas: loreToolSchemas,
+            createdSandboxIds,
+        } = await this.loadWorldScopedTools(params.sourceWorld, params.signal);
 
-        const baseMessages = canonicalClone(params.baseMessages);
-        const inFlightMessages: CanonicalMessage[] = [];
-        const activeTailMessages: CanonicalMessage[] = canonicalClone([...params.tailMessages]);
-        let cumulativeUsage = normalizeUsage();
-        let lastRequest!: LLMRequest;
-        let nonFixRounds = 0;
-        let roundIndex = 0;
-        let outputFixAttempts = 0;
-        const maxOutputFixAttempts = DEFAULT_MAX_OUTPUT_FIX_ATTEMPTS;
-        const outputSessionBag: Record<string, unknown> = {};
-        const outputSessionId = params.sessionId ?? 'sidegen_once';
-
-        while (nonFixRounds < maxRounds) {
-            roundIndex += 1;
-            throwIfAborted(params.signal, 'SideGen turn aborted before LLM call');
-
-            const messages: CanonicalMessage[] = [
-                ...canonicalClone(baseMessages),
-                ...canonicalClone(inFlightMessages),
-                ...canonicalClone(activeTailMessages),
+        try {
+            const hasLoreTools = loreToolSchemas.length > 0;
+            const tools: CanonicalToolSchema[] = [
+                ...canonicalClone(loreToolSchemas),
+                ...(strictToolLoop ? [canonicalClone(FINISH_TURN_TOOL_SCHEMA)] : []),
             ];
-
-            const request: LLMRequest = {
-                connectionId: params.connectionId,
-                ...(params.connection ? { connection: params.connection } : {}),
-                messages,
-                tools: canonicalClone(tools),
-                ...(toolChoice ? { toolChoice: { ...toolChoice } } : {}),
-                ...(params.cacheBreakpoints && params.cacheBreakpoints.length > 0
-                    ? { cacheBreakpoints: [...params.cacheBreakpoints] }
-                    : {}),
-                stream: useStream,
-                signal: params.signal,
-            };
-            lastRequest = request;
-
-            let roundOutput!: SideGenRoundOutput;
-            let roundRetriesUsed = 0;
-            let sideTurnOutputOutcome: {
-                operation: 'finish_turn' | 'plain_finish';
-                result: OutputProcessResult;
-            } | undefined;
-            let streamedFinishResponse = '';
-            let streamedFinishStepBrief = '';
-            const finishTurnExtractor = strictToolLoop
-                ? new FinishTurnStreamExtractor({
-                      onResponseDelta: (delta) => {
-                          streamedFinishResponse += delta;
-                      },
-                      onStepBriefDelta: (delta) => {
-                          streamedFinishStepBrief += delta;
-                      },
-                      onSuppressed: () => {
-                          streamedFinishResponse = '';
-                          streamedFinishStepBrief = '';
-                      },
-                  })
+            const toolChoice: LLMToolChoice | undefined = strictToolLoop
+                ? { mode: 'required', allowedToolNames: tools.map((t) => t.name) }
                 : undefined;
+            const maxRoundRetries =
+                typeof params.connection?.roundMaxRetries === 'number'
+                && Number.isFinite(params.connection.roundMaxRetries)
+                    ? Math.max(0, Math.min(10, Math.floor(params.connection.roundMaxRetries)))
+                    : DEFAULT_SIDEGEN_ROUND_MAX_RETRIES;
+            const useStream = Boolean(params.connection?.stream);
+            const maxRounds = hasLoreTools
+                ? Math.max(MAX_SIDEGEN_STRICT_ROUNDS, 8)
+                : strictToolLoop
+                    ? MAX_SIDEGEN_STRICT_ROUNDS
+                    : 1;
 
-            // eslint-disable-next-line no-constant-condition
-            while (true) {
-                throwIfAborted(params.signal, 'SideGen round aborted');
-                streamedFinishResponse = '';
-                streamedFinishStepBrief = '';
-                sideTurnOutputOutcome = undefined;
-                finishTurnExtractor?.resetRound();
+            const baseMessages = canonicalClone(params.baseMessages);
+            const inFlightMessages: CanonicalMessage[] = [];
+            const activeTailMessages: CanonicalMessage[] = canonicalClone([...params.tailMessages]);
+            let cumulativeUsage = normalizeUsage();
+            let lastRequest!: LLMRequest;
+            let nonFixRounds = 0;
+            let roundIndex = 0;
+            let outputFixAttempts = 0;
+            const maxOutputFixAttempts = DEFAULT_MAX_OUTPUT_FIX_ATTEMPTS;
+            const outputSessionBag: Record<string, unknown> = {};
+            const outputSessionId = params.sessionId ?? 'sidegen_once';
 
-                try {
-                    roundOutput = await this.invokeLLM(request, useStream, {
-                        onToolCallDelta: finishTurnExtractor
-                            ? (index, delta) => {
-                                  finishTurnExtractor.feedToolCallDelta(index, delta);
-                              }
-                            : undefined,
-                    });
+            while (nonFixRounds < maxRounds) {
+                roundIndex += 1;
+                throwIfAborted(params.signal, 'SideGen turn aborted before LLM call');
 
-                    if (!isLengthFinishReason(roundOutput.finishReason)) {
-                        const hasRoundMedia = Boolean(
-                            roundOutput.media?.length || roundOutput.mediaParts?.length,
-                        );
-                        if (
-                            roundOutput.toolCalls.length === 0
-                            && !roundOutput.content.trim()
-                            && !hasRoundMedia
-                        ) {
-                            throw new LLMTransportError(
-                                'SideGen 模型返回了空响应（EMPTY_RESPONSE）',
-                                {
-                                    retryable: true,
-                                    code: ROUND_RETRY_ERROR_CODES.EMPTY_RESPONSE,
-                                },
+                const messages: CanonicalMessage[] = [
+                    ...canonicalClone(baseMessages),
+                    ...canonicalClone(inFlightMessages),
+                    ...canonicalClone(activeTailMessages),
+                ];
+
+                const request: LLMRequest = {
+                    connectionId: params.connectionId,
+                    ...(params.connection ? { connection: params.connection } : {}),
+                    messages,
+                    tools: canonicalClone(tools),
+                    ...(toolChoice ? { toolChoice: { ...toolChoice } } : {}),
+                    ...(params.cacheBreakpoints && params.cacheBreakpoints.length > 0
+                        ? { cacheBreakpoints: [...params.cacheBreakpoints] }
+                        : {}),
+                    stream: useStream,
+                    signal: params.signal,
+                };
+                lastRequest = request;
+
+                let roundOutput!: SideGenRoundOutput;
+                let roundRetriesUsed = 0;
+                let sideTurnOutputOutcome: {
+                    operation: 'finish_turn' | 'plain_finish';
+                    result: OutputProcessResult;
+                } | undefined;
+                let streamedFinishResponse = '';
+                let streamedFinishStepBrief = '';
+                const finishTurnExtractor = strictToolLoop
+                    ? new FinishTurnStreamExtractor({
+                          onResponseDelta: (delta) => {
+                              streamedFinishResponse += delta;
+                          },
+                          onStepBriefDelta: (delta) => {
+                              streamedFinishStepBrief += delta;
+                          },
+                          onSuppressed: () => {
+                              streamedFinishResponse = '';
+                              streamedFinishStepBrief = '';
+                          },
+                      })
+                    : undefined;
+
+                // eslint-disable-next-line no-constant-condition
+                while (true) {
+                    throwIfAborted(params.signal, 'SideGen round aborted');
+                    streamedFinishResponse = '';
+                    streamedFinishStepBrief = '';
+                    sideTurnOutputOutcome = undefined;
+                    finishTurnExtractor?.resetRound();
+
+                    try {
+                        roundOutput = await this.invokeLLM(request, useStream, {
+                            onToolCallDelta: finishTurnExtractor
+                                ? (index, delta) => {
+                                      finishTurnExtractor.feedToolCallDelta(index, delta);
+                                  }
+                                : undefined,
+                        });
+
+                        if (!isLengthFinishReason(roundOutput.finishReason)) {
+                            const hasRoundMedia = Boolean(
+                                roundOutput.media?.length || roundOutput.mediaParts?.length,
                             );
-                        }
-                        if (
-                            request.toolChoice?.mode === 'required'
-                            && roundOutput.toolCalls.length === 0
-                        ) {
-                            throw new LLMTransportError(
-                                'SideGen 模型未按强约束要求调用工具（TOOL_CHOICE_VIOLATION）',
-                                {
-                                    retryable: true,
-                                    code: ROUND_RETRY_ERROR_CODES.TOOL_CHOICE_VIOLATION,
-                                },
-                            );
-                        }
-                        if (
-                            strictToolLoop
-                            && roundOutput.toolCalls.some(
-                                (tc) => !isValidJsonObjectString(tc.arguments),
-                            )
-                        ) {
-                            throw new LLMTransportError(
-                                'SideGen 模型返回了格式损坏的工具参数 JSON（MALFORMED_TOOL_CALL）',
-                                {
-                                    retryable: true,
-                                    code: ROUND_RETRY_ERROR_CODES.MALFORMED_TOOL_CALL,
-                                },
-                            );
-                        }
-                        if (
-                            strictToolLoop
-                            && roundOutput.toolCalls.length === 1
-                            && roundOutput.toolCalls[0].name === FINISH_TURN_TOOL_NAME
-                        ) {
-                            const parsedFinish = safeParseJsonObject(
-                                roundOutput.toolCalls[0].arguments,
-                            );
-                            const candidateResp =
-                                typeof parsedFinish.response === 'string'
-                                    ? parsedFinish.response
-                                    : '';
-                            if (!candidateResp.trim()) {
+                            if (
+                                roundOutput.toolCalls.length === 0
+                                && !roundOutput.content.trim()
+                                && !hasRoundMedia
+                            ) {
                                 throw new LLMTransportError(
-                                    'SideGen finish_turn 缺少非空 response 参数（MALFORMED_TOOL_CALL）',
+                                    'SideGen 模型返回了空响应（EMPTY_RESPONSE）',
+                                    {
+                                        retryable: true,
+                                        code: ROUND_RETRY_ERROR_CODES.EMPTY_RESPONSE,
+                                    },
+                                );
+                            }
+                            if (
+                                request.toolChoice?.mode === 'required'
+                                && roundOutput.toolCalls.length === 0
+                            ) {
+                                throw new LLMTransportError(
+                                    'SideGen 模型未按强约束要求调用工具（TOOL_CHOICE_VIOLATION）',
+                                    {
+                                        retryable: true,
+                                        code: ROUND_RETRY_ERROR_CODES.TOOL_CHOICE_VIOLATION,
+                                    },
+                                );
+                            }
+                            if (
+                                strictToolLoop
+                                && roundOutput.toolCalls.some(
+                                    (tc) => !isValidJsonObjectString(tc.arguments),
+                                )
+                            ) {
+                                throw new LLMTransportError(
+                                    'SideGen 模型返回了格式损坏的工具参数 JSON（MALFORMED_TOOL_CALL）',
                                     {
                                         retryable: true,
                                         code: ROUND_RETRY_ERROR_CODES.MALFORMED_TOOL_CALL,
                                     },
                                 );
                             }
-                        }
-                    }
-
-                    if (
-                        this.bridge.processOutputText
-                        && !isLengthFinishReason(roundOutput.finishReason)
-                    ) {
-                        const isSoloFinish =
-                            strictToolLoop
-                            && roundOutput.toolCalls.length === 1
-                            && roundOutput.toolCalls[0].name === FINISH_TURN_TOOL_NAME;
-                        const isPlainFinish = !strictToolLoop && roundOutput.toolCalls.length === 0;
-                        if (isSoloFinish || isPlainFinish) {
-                            const prefillPrefix = peekTrailingPrefill(
-                                activeTailMessages,
-                                inFlightMessages,
-                                baseMessages,
-                            );
-                            let candidateText: string;
-                            if (isSoloFinish) {
-                                const parsedArgs = safeParseJsonObject(
+                            if (
+                                strictToolLoop
+                                && roundOutput.toolCalls.length === 1
+                                && roundOutput.toolCalls[0].name === FINISH_TURN_TOOL_NAME
+                            ) {
+                                const parsedFinish = safeParseJsonObject(
                                     roundOutput.toolCalls[0].arguments,
                                 );
-                                const parsedResponse =
-                                    typeof parsedArgs.response === 'string'
-                                        ? parsedArgs.response
+                                const candidateResp =
+                                    typeof parsedFinish.response === 'string'
+                                        ? parsedFinish.response
                                         : '';
-                                const extractedResponse =
-                                    finishTurnExtractor && !finishTurnExtractor.isSuppressed()
-                                        ? finishTurnExtractor.getDecodedResponse()
-                                            || streamedFinishResponse
-                                        : '';
-                                candidateText = parsedResponse || extractedResponse;
-                            } else {
-                                candidateText = `${prefillPrefix}${roundOutput.content ?? ''}`;
+                                if (!candidateResp.trim()) {
+                                    throw new LLMTransportError(
+                                        'SideGen finish_turn 缺少非空 response 参数（MALFORMED_TOOL_CALL）',
+                                        {
+                                            retryable: true,
+                                            code: ROUND_RETRY_ERROR_CODES.MALFORMED_TOOL_CALL,
+                                        },
+                                    );
+                                }
                             }
-                            const resolvedAnchor = params.anchor ?? this.resolveCurrentAnchor();
-                            const res = await runOutputProcess(this.bridge, {
-                                text: candidateText,
-                                meta: {
-                                    runner: 'sidegen',
-                                    stage: 'turn_finish',
-                                    operation: isSoloFinish ? 'finish_turn' : 'plain_finish',
-                                    finishMode: strictToolLoop ? 'strict_tool' : 'plain_text',
-                                    sessionId: outputSessionId,
-                                    round: roundIndex,
-                                    retryAttempt: roundRetriesUsed,
-                                    maxRetries: maxRoundRetries,
-                                    fixAttempt: outputFixAttempts,
-                                    maxFixAttempts: maxOutputFixAttempts,
-                                    target: { ...resolvedAnchor },
-                                    messageId: resolvedAnchor.messageId,
-                                    swipeId: resolvedAnchor.swipeId,
-                                    ...(isSoloFinish
-                                        ? {
-                                              toolCallId: roundOutput.toolCalls[0].id,
-                                              toolName: FINISH_TURN_TOOL_NAME,
-                                          }
-                                        : {}),
-                                    surface: 'sidegen',
-                                    stream: useStream,
-                                    hasPrefill: prefillPrefix.length > 0,
-                                    sessionBag: outputSessionBag,
-                                },
-                            });
-                            if (
-                                res.action === 'retry'
-                                && roundRetriesUsed < maxRoundRetries
-                            ) {
-                                throw new LLMTransportError(
-                                    res.retryReason ?? 'Output validation requested retry.',
-                                    {
-                                        retryable: true,
-                                        code: ROUND_RETRY_ERROR_CODES.OUTPUT_VALIDATION_RETRY,
-                                    },
-                                );
-                            }
-                            sideTurnOutputOutcome = {
-                                operation: isSoloFinish ? 'finish_turn' : 'plain_finish',
-                                result: res,
-                            };
                         }
-                    }
 
-                    break;
-                } catch (llmError) {
-                    if (isAbortError(llmError) || params.signal.aborted) {
+                        if (
+                            this.bridge.processOutputText
+                            && !isLengthFinishReason(roundOutput.finishReason)
+                        ) {
+                            const isSoloFinish =
+                                strictToolLoop
+                                && roundOutput.toolCalls.length === 1
+                                && roundOutput.toolCalls[0].name === FINISH_TURN_TOOL_NAME;
+                            const isPlainFinish =
+                                !strictToolLoop && roundOutput.toolCalls.length === 0;
+                            if (isSoloFinish || isPlainFinish) {
+                                const prefillPrefix = peekTrailingPrefill(
+                                    activeTailMessages,
+                                    inFlightMessages,
+                                    baseMessages,
+                                );
+                                let candidateText: string;
+                                if (isSoloFinish) {
+                                    const parsedArgs = safeParseJsonObject(
+                                        roundOutput.toolCalls[0].arguments,
+                                    );
+                                    const parsedResponse =
+                                        typeof parsedArgs.response === 'string'
+                                            ? parsedArgs.response
+                                            : '';
+                                    const extractedResponse =
+                                        finishTurnExtractor && !finishTurnExtractor.isSuppressed()
+                                            ? finishTurnExtractor.getDecodedResponse()
+                                                || streamedFinishResponse
+                                            : '';
+                                    candidateText = parsedResponse || extractedResponse;
+                                } else {
+                                    candidateText = `${prefillPrefix}${roundOutput.content ?? ''}`;
+                                }
+                                const resolvedAnchor = params.anchor ?? this.resolveCurrentAnchor();
+                                const res = await runOutputProcess(this.bridge, {
+                                    text: candidateText,
+                                    meta: {
+                                        runner: 'sidegen',
+                                        stage: 'turn_finish',
+                                        operation: isSoloFinish ? 'finish_turn' : 'plain_finish',
+                                        finishMode: strictToolLoop ? 'strict_tool' : 'plain_text',
+                                        sessionId: outputSessionId,
+                                        round: roundIndex,
+                                        retryAttempt: roundRetriesUsed,
+                                        maxRetries: maxRoundRetries,
+                                        fixAttempt: outputFixAttempts,
+                                        maxFixAttempts: maxOutputFixAttempts,
+                                        target: { ...resolvedAnchor },
+                                        messageId: resolvedAnchor.messageId,
+                                        swipeId: resolvedAnchor.swipeId,
+                                        ...(isSoloFinish
+                                            ? {
+                                                  toolCallId: roundOutput.toolCalls[0].id,
+                                                  toolName: FINISH_TURN_TOOL_NAME,
+                                              }
+                                            : {}),
+                                        surface: 'sidegen',
+                                        stream: useStream,
+                                        hasPrefill: prefillPrefix.length > 0,
+                                        sessionBag: outputSessionBag,
+                                    },
+                                });
+                                if (
+                                    res.action === 'retry'
+                                    && roundRetriesUsed < maxRoundRetries
+                                ) {
+                                    throw new LLMTransportError(
+                                        res.retryReason ?? 'Output validation requested retry.',
+                                        {
+                                            retryable: true,
+                                            code: ROUND_RETRY_ERROR_CODES.OUTPUT_VALIDATION_RETRY,
+                                        },
+                                    );
+                                }
+                                sideTurnOutputOutcome = {
+                                    operation: isSoloFinish ? 'finish_turn' : 'plain_finish',
+                                    result: res,
+                                };
+                            }
+                        }
+
+                        break;
+                    } catch (llmError) {
+                        if (isAbortError(llmError) || params.signal.aborted) {
+                            throw llmError;
+                        }
+                        if (
+                            roundRetriesUsed < maxRoundRetries
+                            && isRetryableRoundError(llmError)
+                        ) {
+                            roundRetriesUsed += 1;
+                            streamedFinishResponse = '';
+                            streamedFinishStepBrief = '';
+                            finishTurnExtractor?.resetRound();
+
+                            const delayMs = computeRoundRetryDelayMs({
+                                error: llmError,
+                                attempt: roundRetriesUsed,
+                                initialDelayMs: this.roundRetryOptions?.initialDelayMs,
+                                maxDelayMs: this.roundRetryOptions?.maxDelayMs,
+                                backoffFactor: this.roundRetryOptions?.backoffFactor,
+                                jitterRatio: 0.25,
+                            });
+                            if (delayMs > 0) {
+                                await delayWithAbort(delayMs, params.signal);
+                            }
+                            throwIfAborted(params.signal, 'SideGen retry aborted');
+                            continue;
+                        }
                         throw llmError;
                     }
-                    if (
-                        roundRetriesUsed < maxRoundRetries
-                        && isRetryableRoundError(llmError)
-                    ) {
-                        roundRetriesUsed += 1;
-                        streamedFinishResponse = '';
-                        streamedFinishStepBrief = '';
-                        finishTurnExtractor?.resetRound();
+                }
 
-                        const delayMs = computeRoundRetryDelayMs({
-                            error: llmError,
-                            attempt: roundRetriesUsed,
-                            initialDelayMs: this.roundRetryOptions?.initialDelayMs,
-                            maxDelayMs: this.roundRetryOptions?.maxDelayMs,
-                            backoffFactor: this.roundRetryOptions?.backoffFactor,
-                            jitterRatio: 0.25,
-                        });
-                        if (delayMs > 0) {
-                            await delayWithAbort(delayMs, params.signal);
-                        }
-                        throwIfAborted(params.signal, 'SideGen retry aborted');
+                cumulativeUsage = addTokenUsage(cumulativeUsage, roundOutput.usage);
+
+                // Multi-round Prefill (`partial: true` / `prefix: true`) auto-consumption folding:
+                const consumedPrefill = consumeTrailingPrefill(
+                    activeTailMessages,
+                    inFlightMessages,
+                    baseMessages,
+                );
+                if (consumedPrefill) {
+                    roundOutput.content = `${consumedPrefill}${roundOutput.content}`;
+                }
+
+                if (!strictToolLoop && (!hasLoreTools || roundOutput.toolCalls.length === 0)) {
+                    if (
+                        sideTurnOutputOutcome?.result.action === 'fix'
+                        && outputFixAttempts < maxOutputFixAttempts
+                    ) {
+                        outputFixAttempts += 1;
+                        const feedback = formatOutputFixFeedback(
+                            sideTurnOutputOutcome.result.fixMessage
+                                ?? 'Output validation requested a revision.',
+                            {
+                                stage: 'turn_finish',
+                                operation: 'plain_finish',
+                                requestedBy: sideTurnOutputOutcome.result.requestedBy,
+                            },
+                        );
+                        inFlightMessages.push(
+                            {
+                                role: 'assistant',
+                                content: roundOutput.content ?? '',
+                                ...(roundOutput.reasoningContent
+                                    ? { reasoningContent: roundOutput.reasoningContent }
+                                    : {}),
+                            },
+                            {
+                                role: 'user',
+                                content: feedback,
+                            },
+                        );
                         continue;
                     }
-                    throw llmError;
+                    const resolvedPlainText = sideTurnOutputOutcome?.result.changed
+                        ? sideTurnOutputOutcome.result.text
+                        : roundOutput.content;
+                    return {
+                        text: resolvedPlainText,
+                        ...(roundOutput.reasoningContent
+                            ? { reasoningContent: roundOutput.reasoningContent }
+                            : {}),
+                        ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
+                        ...(roundOutput.mediaParts?.length
+                            ? { mediaParts: roundOutput.mediaParts }
+                            : {}),
+                        usage: cumulativeUsage,
+                        request: lastRequest,
+                    };
                 }
-            }
 
-            cumulativeUsage = addTokenUsage(cumulativeUsage, roundOutput.usage);
+                const isSoloFinishTurn =
+                    strictToolLoop
+                    && roundOutput.toolCalls.length === 1
+                    && roundOutput.toolCalls[0].name === FINISH_TURN_TOOL_NAME;
 
-            // Multi-round Prefill (`partial: true` / `prefix: true`) auto-consumption folding:
-            const consumedPrefill = consumeTrailingPrefill(
-                activeTailMessages,
-                inFlightMessages,
-                baseMessages,
-            );
-            if (consumedPrefill) {
-                roundOutput.content = `${consumedPrefill}${roundOutput.content}`;
-            }
-
-            if (!strictToolLoop) {
-                if (
-                    sideTurnOutputOutcome?.result.action === 'fix'
-                    && outputFixAttempts < maxOutputFixAttempts
-                ) {
-                    outputFixAttempts += 1;
-                    const feedback = formatOutputFixFeedback(
-                        sideTurnOutputOutcome.result.fixMessage
-                            ?? 'Output validation requested a revision.',
-                        {
-                            stage: 'turn_finish',
-                            operation: 'plain_finish',
-                            requestedBy: sideTurnOutputOutcome.result.requestedBy,
-                        },
-                    );
-                    inFlightMessages.push(
-                        {
-                            role: 'assistant',
-                            content: roundOutput.content ?? '',
-                            ...(roundOutput.reasoningContent
-                                ? { reasoningContent: roundOutput.reasoningContent }
-                                : {}),
-                        },
-                        {
-                            role: 'user',
-                            content: feedback,
-                        },
-                    );
-                    continue;
-                }
-                const resolvedPlainText = sideTurnOutputOutcome?.result.changed
-                    ? sideTurnOutputOutcome.result.text
-                    : roundOutput.content;
-                return {
-                    text: resolvedPlainText,
-                    ...(roundOutput.reasoningContent
-                        ? { reasoningContent: roundOutput.reasoningContent }
-                        : {}),
-                    ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
-                    ...(roundOutput.mediaParts?.length ? { mediaParts: roundOutput.mediaParts } : {}),
-                    usage: cumulativeUsage,
-                    request: lastRequest,
-                };
-            }
-
-            const isSoloFinishTurn =
-                roundOutput.toolCalls.length === 1
-                && roundOutput.toolCalls[0].name === FINISH_TURN_TOOL_NAME;
-
-            if (isSoloFinishTurn) {
-                if (
-                    sideTurnOutputOutcome?.result.action === 'fix'
-                    && outputFixAttempts < maxOutputFixAttempts
-                ) {
-                    outputFixAttempts += 1;
-                    const feedback = formatOutputFixFeedback(
-                        sideTurnOutputOutcome.result.fixMessage
-                            ?? 'Output validation requested a revision.',
-                        {
-                            stage: 'turn_finish',
-                            operation: 'finish_turn',
-                            requestedBy: sideTurnOutputOutcome.result.requestedBy,
-                        },
-                    );
-                    inFlightMessages.push(
-                        {
-                            role: 'assistant',
-                            content: roundOutput.content,
-                            ...(roundOutput.reasoningContent
-                                ? { reasoningContent: roundOutput.reasoningContent }
-                                : {}),
-                            toolCalls: canonicalClone(roundOutput.toolCalls),
-                        },
-                        {
-                            role: 'tool',
-                            toolCallId: roundOutput.toolCalls[0].id,
-                            toolName: FINISH_TURN_TOOL_NAME,
-                            content: JSON.stringify({
-                                ok: false,
-                                error: feedback,
-                            }),
-                        },
-                    );
-                    continue;
-                }
-                const parsedArgs = safeParseJsonObject(roundOutput.toolCalls[0].arguments);
-                const parsedResponse =
-                    typeof parsedArgs.response === 'string' ? parsedArgs.response : '';
-                const extractedResponse =
-                    finishTurnExtractor && !finishTurnExtractor.isSuppressed()
-                        ? finishTurnExtractor.getDecodedResponse() || streamedFinishResponse
-                        : '';
-                const rawFinalResponse = parsedResponse || extractedResponse;
-                const finalResponse = sideTurnOutputOutcome?.result.changed
-                    ? sideTurnOutputOutcome.result.text
-                    : rawFinalResponse;
-                const parsedStepBrief =
-                    typeof parsedArgs.step_brief === 'string'
-                        ? parsedArgs.step_brief
-                        : finishTurnExtractor && !finishTurnExtractor.isSuppressed()
-                            ? finishTurnExtractor.getDecodedStepBrief() || streamedFinishStepBrief
+                if (isSoloFinishTurn) {
+                    if (
+                        sideTurnOutputOutcome?.result.action === 'fix'
+                        && outputFixAttempts < maxOutputFixAttempts
+                    ) {
+                        outputFixAttempts += 1;
+                        const feedback = formatOutputFixFeedback(
+                            sideTurnOutputOutcome.result.fixMessage
+                                ?? 'Output validation requested a revision.',
+                            {
+                                stage: 'turn_finish',
+                                operation: 'finish_turn',
+                                requestedBy: sideTurnOutputOutcome.result.requestedBy,
+                            },
+                        );
+                        inFlightMessages.push(
+                            {
+                                role: 'assistant',
+                                content: roundOutput.content,
+                                ...(roundOutput.reasoningContent
+                                    ? { reasoningContent: roundOutput.reasoningContent }
+                                    : {}),
+                                toolCalls: canonicalClone(roundOutput.toolCalls),
+                            },
+                            {
+                                role: 'tool',
+                                toolCallId: roundOutput.toolCalls[0].id,
+                                toolName: FINISH_TURN_TOOL_NAME,
+                                content: JSON.stringify({
+                                    ok: false,
+                                    error: feedback,
+                                }),
+                            },
+                        );
+                        continue;
+                    }
+                    const parsedArgs = safeParseJsonObject(roundOutput.toolCalls[0].arguments);
+                    const parsedResponse =
+                        typeof parsedArgs.response === 'string' ? parsedArgs.response : '';
+                    const extractedResponse =
+                        finishTurnExtractor && !finishTurnExtractor.isSuppressed()
+                            ? finishTurnExtractor.getDecodedResponse() || streamedFinishResponse
                             : '';
-                const effectiveReasoning = roundOutput.reasoningContent || parsedStepBrief;
+                    const rawFinalResponse = parsedResponse || extractedResponse;
+                    const finalResponse = sideTurnOutputOutcome?.result.changed
+                        ? sideTurnOutputOutcome.result.text
+                        : rawFinalResponse;
+                    const parsedStepBrief =
+                        typeof parsedArgs.step_brief === 'string'
+                            ? parsedArgs.step_brief
+                            : finishTurnExtractor && !finishTurnExtractor.isSuppressed()
+                                ? finishTurnExtractor.getDecodedStepBrief() || streamedFinishStepBrief
+                                : '';
+                    const effectiveReasoning = roundOutput.reasoningContent || parsedStepBrief;
 
-                return {
-                    text: finalResponse,
-                    ...(effectiveReasoning ? { reasoningContent: effectiveReasoning } : {}),
-                    ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
-                    ...(roundOutput.mediaParts?.length ? { mediaParts: roundOutput.mediaParts } : {}),
-                    usage: cumulativeUsage,
-                    request: lastRequest,
-                };
-            }
+                    return {
+                        text: finalResponse,
+                        ...(effectiveReasoning ? { reasoningContent: effectiveReasoning } : {}),
+                        ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
+                        ...(roundOutput.mediaParts?.length
+                            ? { mediaParts: roundOutput.mediaParts }
+                            : {}),
+                        usage: cumulativeUsage,
+                        request: lastRequest,
+                    };
+                }
 
-            // Length truncation with no valid solo finish_turn
-            if (isLengthFinishReason(roundOutput.finishReason) && roundOutput.toolCalls.length === 0) {
-                return {
-                    text: roundOutput.content,
+                // Length truncation with no valid solo finish_turn
+                if (
+                    isLengthFinishReason(roundOutput.finishReason)
+                    && roundOutput.toolCalls.length === 0
+                ) {
+                    return {
+                        text: roundOutput.content,
+                        ...(roundOutput.reasoningContent
+                            ? { reasoningContent: roundOutput.reasoningContent }
+                            : {}),
+                        ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
+                        ...(roundOutput.mediaParts?.length
+                            ? { mediaParts: roundOutput.mediaParts }
+                            : {}),
+                        usage: cumulativeUsage,
+                        request: lastRequest,
+                    };
+                }
+
+                nonFixRounds += 1;
+                const assistantToolMessage: CanonicalMessage = {
+                    role: 'assistant',
+                    content: roundOutput.content,
                     ...(roundOutput.reasoningContent
                         ? { reasoningContent: roundOutput.reasoningContent }
                         : {}),
-                    ...(roundOutput.media?.length ? { media: roundOutput.media } : {}),
-                    ...(roundOutput.mediaParts?.length ? { mediaParts: roundOutput.mediaParts } : {}),
-                    usage: cumulativeUsage,
-                    request: lastRequest,
+                    toolCalls: canonicalClone(roundOutput.toolCalls),
                 };
+
+                const resolvedAnchor = params.anchor ?? this.resolveCurrentAnchor();
+                const toolCtx = hasLoreTools
+                    ? createToolExecutionContext({
+                          bridge: this.bridge,
+                          vfs: this.resolveVfsForTools(),
+                          store: this.dataStore,
+                          sideGen: this.createScopedSelfApi(params.sourceWorld),
+                          target: resolvedAnchor,
+                          signal: params.signal,
+                          permissions: { read: ['/**'], write: [] },
+                          phase: 'maintenance',
+                          staged: false,
+                          source: params.sourceWorld ? `sidegen:${params.sourceWorld}` : 'sidegen',
+                      })
+                    : undefined;
+
+                const roundToolResults: CanonicalMessage[] = [];
+                for (const tc of roundOutput.toolCalls) {
+                    if (tc.name === FINISH_TURN_TOOL_NAME) {
+                        roundToolResults.push({
+                            role: 'tool',
+                            toolCallId: tc.id,
+                            toolName: tc.name,
+                            content: DEFERRED_FINISH_TURN_PAYLOAD,
+                        });
+                        continue;
+                    }
+                    if (toolCtx && loreToolRegistry.has(tc.name)) {
+                        const execRes = await loreToolRegistry.executeToolCall(
+                            tc.name,
+                            tc.arguments,
+                            toolCtx,
+                            { toolCallId: tc.id },
+                        );
+                        roundToolResults.push({
+                            role: 'tool',
+                            toolCallId: tc.id,
+                            toolName: tc.name,
+                            content: execRes.output,
+                        });
+                        continue;
+                    }
+                    roundToolResults.push({
+                        role: 'tool',
+                        toolCallId: tc.id,
+                        toolName: tc.name,
+                        content: JSON.stringify({
+                            ok: false,
+                            error: strictToolLoop
+                                ? `Tool "${tc.name}" is unavailable in SideGen. Call finish_turn with your final response.`
+                                : `Tool "${tc.name}" is unavailable in SideGen.`,
+                        }),
+                    });
+                }
+                inFlightMessages.push(assistantToolMessage, ...roundToolResults);
             }
 
-            nonFixRounds += 1;
-            // Mixed-call / unexpected tool deferral: push assistantToolMessage (no prefill flags)
-            // + deferred/error tool responses and ask the model to call solo finish_turn next round.
-            const assistantToolMessage: CanonicalMessage = {
-                role: 'assistant',
-                content: roundOutput.content,
-                ...(roundOutput.reasoningContent
-                    ? { reasoningContent: roundOutput.reasoningContent }
-                    : {}),
-                toolCalls: canonicalClone(roundOutput.toolCalls),
-            };
-            const roundToolResults: CanonicalMessage[] = roundOutput.toolCalls.map((tc) => ({
-                role: 'tool',
-                toolCallId: tc.id,
-                toolName: tc.name,
-                content:
-                    tc.name === FINISH_TURN_TOOL_NAME
-                        ? DEFERRED_FINISH_TURN_PAYLOAD
-                        : JSON.stringify({
-                              ok: false,
-                              error: `Tool "${tc.name}" is unavailable in SideGen. Call finish_turn with your final response.`,
-                          }),
-            }));
-            inFlightMessages.push(assistantToolMessage, ...roundToolResults);
+            throw new LLMTransportError(
+                `SideGen exceeded maximum ${maxRounds} tool rounds without completing.`,
+                { retryable: false, code: ROUND_RETRY_ERROR_CODES.TOOL_CHOICE_VIOLATION },
+            );
+        } finally {
+            if (this.sandbox?.dispose && createdSandboxIds.length > 0) {
+                for (const sbId of createdSandboxIds) {
+                    this.sandbox.dispose(sbId);
+                }
+            }
         }
-
-        throw new LLMTransportError(
-            `SideGen strictToolLoop exceeded maximum ${maxRounds} rounds without a clean solo finish_turn.`,
-            { retryable: false, code: ROUND_RETRY_ERROR_CODES.TOOL_CHOICE_VIOLATION },
-        );
     }
 
     private async invokeLLM(
