@@ -3296,4 +3296,106 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
         ) as HTMLTextAreaElement;
         expect(mobileShell.shadowRoot.activeElement).toBe(mobileInput);
     });
+
+    it('sorts SessionListPanel descending by last dialogue time and displays Chinese relative delta with full tooltip (#18)', async () => {
+        await page.viewport(1280, 800);
+        const now = Date.now();
+        const DAY = 24 * 60 * 60 * 1000;
+        const HOUR = 60 * 60 * 1000;
+        const MIN = 60 * 1000;
+
+        // Intentionally pass out-of-order sessions where updatedAt conflicts with lastMessageAt
+        const sOlderButRenamed: AssistantSession = {
+            id: 'sort_old_renamed',
+            title: '三天前对话但刚重命名',
+            mode: 'chat',
+            stAdminEnabled: false,
+            autoApproveAuthor: false,
+            connectionId: 'inherit',
+            updatedAt: now - 1000, // very recent rename/config update!
+            lastMessageAt: now - 3 * DAY - 10 * MIN,
+            messages: [
+                {
+                    id: 'm_sort_1',
+                    role: 'user',
+                    content: '三天前的问题',
+                    timestamp: now - 3 * DAY - 10 * MIN,
+                },
+            ],
+        };
+        const sRecentHour: AssistantSession = {
+            id: 'sort_recent_hour',
+            title: '两小时前活跃',
+            mode: 'author',
+            stAdminEnabled: false,
+            autoApproveAuthor: false,
+            connectionId: 'inherit',
+            updatedAt: now - 2 * HOUR - 5 * MIN,
+            messages: [
+                {
+                    id: 'm_sort_2',
+                    role: 'user',
+                    content: 'fallback to message timestamp',
+                    timestamp: now - 2 * HOUR - 5 * MIN,
+                },
+            ],
+        };
+        const sJustNow: AssistantSession = {
+            id: 'sort_just_now',
+            title: '刚刚对话',
+            mode: 'adjust',
+            stAdminEnabled: false,
+            autoApproveAuthor: false,
+            connectionId: 'inherit',
+            updatedAt: now - 15 * 1000,
+            lastMessageAt: now - 15 * 1000,
+            messages: [
+                {
+                    id: 'm_sort_3',
+                    role: 'user',
+                    content: '刚刚发送',
+                    timestamp: now - 15 * 1000,
+                },
+            ],
+        };
+
+        const runtime = createMockAssistantRuntime({
+            sessions: [sOlderButRenamed, sRecentHour, sJustNow],
+            approvals: [],
+            undoRecords: [],
+        });
+        activeHarness = mountAssistantHarness({
+            runtime,
+            initialSessionId: sJustNow.id,
+        });
+        await settleLayout(5);
+
+        const { shadowRoot } = getShellElements();
+        (
+            shadowRoot.querySelector('[data-assistant-drawer-btn="true"]') as HTMLButtonElement
+        ).click();
+        await settleLayout(4);
+
+        const orderedIds = Array.from(
+            shadowRoot.querySelectorAll('[data-assistant-session-item]'),
+        ).map((el) => el.getAttribute('data-assistant-session-item'));
+        expect(orderedIds).toEqual(['sort_just_now', 'sort_recent_hour', 'sort_old_renamed']);
+
+        const tJustNow = shadowRoot.querySelector(
+            '[data-assistant-session-time="sort_just_now"]',
+        ) as HTMLSpanElement;
+        const tHour = shadowRoot.querySelector(
+            '[data-assistant-session-time="sort_recent_hour"]',
+        ) as HTMLSpanElement;
+        const tDay = shadowRoot.querySelector(
+            '[data-assistant-session-time="sort_old_renamed"]',
+        ) as HTMLSpanElement;
+
+        expect(tJustNow.textContent).toContain('刚刚');
+        expect(tHour.textContent).toContain('2时前');
+        expect(tDay.textContent).toContain('3天前');
+        expect(tDay.getAttribute('title')).toMatch(
+            /^最后对话：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+        );
+    });
 });

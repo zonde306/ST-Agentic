@@ -59,6 +59,41 @@ export function deriveAutoSessionTitle(
     }
     return `${codePoints.slice(0, maxChars).join('')}…`;
 }
+
+/**
+ * Resolve the canonical "last dialogue" timestamp for sorting and display:
+ * prefer `session.lastMessageAt`, fall back to max `m.timestamp` across `session.messages`,
+ * and finally fall back to `session.updatedAt`.
+ */
+export function getLastDialogueTimestamp(
+    session: Pick<AssistantSession, 'lastMessageAt' | 'messages' | 'updatedAt'>,
+): number {
+    if (
+        typeof session.lastMessageAt === 'number'
+        && Number.isFinite(session.lastMessageAt)
+        && session.lastMessageAt > 0
+    ) {
+        return session.lastMessageAt;
+    }
+    let latestMessageTs = 0;
+    if (Array.isArray(session.messages)) {
+        for (const msg of session.messages) {
+            if (
+                typeof msg.timestamp === 'number'
+                && Number.isFinite(msg.timestamp)
+                && msg.timestamp > latestMessageTs
+            ) {
+                latestMessageTs = msg.timestamp;
+            }
+        }
+    }
+    if (latestMessageTs > 0) {
+        return latestMessageTs;
+    }
+    return typeof session.updatedAt === 'number' && Number.isFinite(session.updatedAt)
+        ? session.updatedAt
+        : 0;
+}
 export const DEFAULT_ASSISTANT_WATERMARK = { high: 24000, low: 12000 } as const;
 export const ASSISTANT_FOLD_THRESHOLD_CHARS = 400;
 export const ASSISTANT_DEFAULT_KEEP_RECENT_TURNS = 2;
@@ -1360,7 +1395,13 @@ export class AssistantSessionStore {
 
     public listSessions(): AssistantSession[] {
         return Array.from(this.sessions.values())
-            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .sort((a, b) => {
+                const diff = getLastDialogueTimestamp(b) - getLastDialogueTimestamp(a);
+                if (diff !== 0) {
+                    return diff;
+                }
+                return b.updatedAt - a.updatedAt;
+            })
             .map(cloneSession);
     }
 
@@ -1425,6 +1466,7 @@ export class AssistantSessionStore {
         }
         session.messages = [];
         delete session.interruptedCheckpoint;
+        delete session.lastMessageAt;
         session.updatedAt = this.now();
         this.usageAnchors.delete(sessionId);
         this.compactionAnchors.delete(sessionId);
@@ -1479,7 +1521,13 @@ export class AssistantSessionStore {
             }
         }
         session.messages.push(copy);
-        session.updatedAt = this.now();
+        const now = this.now();
+        const dialogueTs =
+            typeof copy.timestamp === 'number' && Number.isFinite(copy.timestamp) && copy.timestamp > 0
+                ? copy.timestamp
+                : now;
+        session.lastMessageAt = Math.max(session.lastMessageAt ?? 0, dialogueTs);
+        session.updatedAt = now;
         this.persist();
         return canonicalClone(copy);
     }
@@ -1488,7 +1536,7 @@ export class AssistantSessionStore {
         sessionId: string,
         messageId: string,
         updater: (prev: AssistantMessage) => AssistantMessage,
-        options?: { persist?: 'debounced' | 'memory' },
+        options?: { persist?: 'debounced' | 'memory'; touchDialogue?: boolean },
     ): AssistantMessage | null {
         const session = this.sessions.get(sessionId);
         if (!session) {
@@ -1500,7 +1548,11 @@ export class AssistantSessionStore {
         }
         const updated = canonicalClone(updater(canonicalClone(session.messages[idx])));
         session.messages[idx] = updated;
-        session.updatedAt = this.now();
+        const now = this.now();
+        session.updatedAt = now;
+        if (options?.touchDialogue) {
+            session.lastMessageAt = Math.max(session.lastMessageAt ?? 0, now);
+        }
         if (options?.persist !== 'memory') {
             this.persist();
         }

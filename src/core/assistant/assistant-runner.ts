@@ -2308,7 +2308,12 @@ export class AssistantRunner {
                 delete assistantMessage.think;
             }
             this.sessionStore.setInterruptedCheckpoint(sessionId, undefined);
-            this.sessionStore.updateMessage(sessionId, assistantMessageId, () => assistantMessage);
+            this.sessionStore.updateMessage(
+                sessionId,
+                assistantMessageId,
+                () => assistantMessage,
+                { touchDialogue: true },
+            );
         } else {
             assistantMessageId = this.idGenerator();
             assistantMessage = {
@@ -2449,7 +2454,9 @@ export class AssistantRunner {
                 sessionId,
                 assistantMessageId,
                 () => assistantMessage,
-                syncOptions?.streamingDelta ? { persist: 'memory' } : undefined,
+                syncOptions?.streamingDelta
+                    ? { persist: 'memory', touchDialogue: true }
+                    : { touchDialogue: true },
             );
             this.emitSessionUpdate(
                 sessionId,
@@ -4099,7 +4106,7 @@ export class AssistantRunner {
                 toolCalls: nextCalls,
                 ...(nextFileRefs?.length ? { fileRefs: nextFileRefs } : {}),
             };
-        });
+        }, { touchDialogue: true });
 
         if (suspended) {
             suspended.resolvedTools.set(approvalId, {

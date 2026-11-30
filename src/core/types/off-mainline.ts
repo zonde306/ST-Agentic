@@ -283,6 +283,8 @@ export interface AssistantSession {
     autoApproveChatDelete?: boolean;
     connectionId: string; // 'inherit' | connection.id
     updatedAt: number;
+    /** Timestamp (ms epoch) of the most recent dialogue activity (message append/turn update/completion). */
+    lastMessageAt?: number;
     messages: AssistantMessage[];
     interruptedCheckpoint?: AssistantInterruptedCheckpoint;
 }

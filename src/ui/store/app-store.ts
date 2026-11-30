@@ -1174,9 +1174,15 @@ export class AppStore {
             } else if (!receivedOnUpdate && result && 'role' in result) {
                 const cur = this.state.assistantSessions.find((item) => item.id === sessionId);
                 if (cur && !cur.messages.some((m) => m.id === result.id)) {
+                    const now = Date.now();
+                    const msgTs =
+                        typeof result.timestamp === 'number' && Number.isFinite(result.timestamp) && result.timestamp > 0
+                            ? result.timestamp
+                            : now;
                     this.upsertAssistantSession({
                         ...cur,
-                        updatedAt: Date.now(),
+                        updatedAt: now,
+                        lastMessageAt: Math.max(cur.lastMessageAt ?? 0, msgTs),
                         messages: [...cur.messages, result],
                     });
                 }

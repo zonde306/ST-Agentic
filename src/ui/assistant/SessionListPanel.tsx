@@ -1,5 +1,5 @@
 import type { ComponentChildren, TargetedKeyboardEvent, TargetedMouseEvent } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AssistantMode, AssistantSession, PendingApproval } from '@/core/types';
 import { type ContextMenuDescriptor, useContextMenuTrigger } from '@/ui/components';
 import {
@@ -16,6 +16,8 @@ import {
     ASSISTANT_MODE_ORDER,
     countSessionPendingApprovals,
     formatAssistantTime,
+    formatFullTimestamp,
+    getLastDialogueTimestamp,
 } from './assistant-helpers';
 
 export interface SessionListPanelProps {
@@ -102,7 +104,27 @@ export function SessionListPanel({
 }: SessionListPanelProps) {
     const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
     const [titleDraft, setTitleDraft] = useState<string>('');
+    const [nowMs, setNowMs] = useState<number>(() => Date.now());
     const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+    useEffect(() => {
+        const timer = setInterval(() => {
+            setNowMs(Date.now());
+        }, 30_000);
+        return () => clearInterval(timer);
+    }, []);
+
+    const sortedSessions = useMemo(
+        () =>
+            [...sessions].sort((a, b) => {
+                const diff = getLastDialogueTimestamp(b) - getLastDialogueTimestamp(a);
+                if (diff !== 0) {
+                    return diff;
+                }
+                return b.updatedAt - a.updatedAt;
+            }),
+        [sessions],
+    );
 
     useEffect(() => {
         if (editingSessionId && !sessions.some((s) => s.id === editingSessionId)) {
@@ -203,11 +225,12 @@ export function SessionListPanel({
                         </div>
                     </div>
                 ) : (
-                    sessions.map((session) => {
+                    sortedSessions.map((session) => {
                         const modeMeta = ASSISTANT_MODE_META[session.mode];
                         const pendingCount = countSessionPendingApprovals(session, approvalsById);
                         const isSelected = session.id === selectedSessionId;
                         const isEditing = editingSessionId === session.id;
+                        const lastDialogueTs = getLastDialogueTimestamp(session);
                         const modeLabel =
                             session.mode === 'full' && session.stAdminEnabled
                                 ? `${modeMeta.icon} ${modeMeta.label} · 管家`
@@ -384,9 +407,13 @@ export function SessionListPanel({
                                                 <span class={`ag-pill ${modeMeta.pillClass}`}>
                                                     {modeLabel}
                                                 </span>
-                                                <span style={{ whiteSpace: 'nowrap' }}>
+                                                <span
+                                                    style={{ whiteSpace: 'nowrap' }}
+                                                    data-assistant-session-time={session.id}
+                                                    title={`最后对话：${formatFullTimestamp(lastDialogueTs)}`}
+                                                >
                                                     {session.messages.length} 条 ·{' '}
-                                                    {formatAssistantTime(session.updatedAt)}
+                                                    {formatAssistantTime(lastDialogueTs, nowMs)}
                                                 </span>
                                             </div>
                                         </button>

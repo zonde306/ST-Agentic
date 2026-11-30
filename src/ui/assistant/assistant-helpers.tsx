@@ -1,5 +1,6 @@
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { getLastDialogueTimestamp } from '@/core/assistant';
 import type {
     ApiConnection,
     AssistantAttachment,
@@ -10,6 +11,8 @@ import type {
     UndoKind,
 } from '@/core/types';
 import type { AppStore, AppStoreState } from '@/ui/store';
+
+export { getLastDialogueTimestamp };
 
 export interface AssistantModeMeta {
     id: AssistantMode;
@@ -173,23 +176,49 @@ export function countSessionPendingApprovals(
     return count;
 }
 
-export function formatAssistantTime(ts: number): string {
+/**
+ * Format timestamp as a concise Chinese relative delta relative to `nowMs`:
+ * `< 60s` -> `刚刚`, `1-59m` -> `${m}分前`, `1-23h` -> `${h}时前`,
+ * `1-29d` -> `${d}天前`, `30-364d` -> `${mo}月前`, `>= 365d` -> `${y}年前`.
+ */
+export function formatAssistantTime(ts: number, nowMs: number = Date.now()): string {
     if (!Number.isFinite(ts) || ts <= 0) {
         return '刚刚';
     }
-    const diffMs = Date.now() - ts;
-    if (diffMs >= 0 && diffMs < 45_000) {
+    const baseNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const diffSec = Math.floor((baseNow - ts) / 1000);
+    if (diffSec < 60) {
         return '刚刚';
     }
-    try {
-        return new Date(ts).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-        });
-    } catch {
-        return String(ts);
+    if (diffSec < 3600) {
+        return `${Math.floor(diffSec / 60)}分前`;
     }
+    if (diffSec < 86_400) {
+        return `${Math.floor(diffSec / 3600)}时前`;
+    }
+    const days = Math.floor(diffSec / 86_400);
+    if (days < 30) {
+        return `${days}天前`;
+    }
+    if (days < 365) {
+        return `${Math.floor(days / 30)}月前`;
+    }
+    return `${Math.floor(days / 365)}年前`;
+}
+
+/**
+ * Format a timestamp as local `YYYY-MM-DD HH:mm:ss` for tooltips.
+ */
+export function formatFullTimestamp(ts: number): string {
+    if (!Number.isFinite(ts) || ts <= 0) {
+        return '未知时间';
+    }
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) {
+        return '未知时间';
+    }
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 export function formatDetailedTime(ts: number): string {
