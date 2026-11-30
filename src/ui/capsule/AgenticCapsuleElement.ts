@@ -8,6 +8,7 @@ import type {
     MessageTarget,
     ThemeMode,
 } from '@/core/types';
+import { subscribeLocale, t } from '@/ui/i18n';
 import {
     type AppStore,
     type DeepLinkState,
@@ -903,54 +904,62 @@ function buildSummaryParts(state: AgenticCapsuleData): CapsuleSummaryParts {
     }
 
     const hitText = formatHitRatePercent(state.cacheHitRate);
-    const steps = state.stepCount > 0 ? `${state.stepCount} 步` : '';
-    const cache = hitText ? `缓存 ${hitText}` : '';
+    const steps =
+        state.stepCount === 1
+            ? t('1 步')
+            : state.stepCount > 1
+                ? t('{count} 步', { count: state.stepCount })
+                : '';
+    const cache = hitText ? t('缓存 {rate}', { rate: hitText }) : '';
 
     switch (state.status) {
         case 'retrieving':
             return state.currentStep
-                ? { main: `正在检索 ${state.currentStep}`, meta: '' }
-                : { main: '正在检索资料', meta: `第 ${Math.max(1, state.stepCount)} 步` };
+                ? { main: t('正在检索 {step}', { step: state.currentStep }), meta: '' }
+                : {
+                    main: t('正在检索资料'),
+                    meta: t('第 {step} 步', { step: Math.max(1, state.stepCount) }),
+                };
         case 'streaming':
-            return { main: '正在生成正文', meta: joinMeta([steps, cache]) };
+            return { main: t('正在生成正文'), meta: joinMeta([steps, cache]) };
         case 'retrying': {
             const attempt = state.retryAttempt ?? 1;
             const maxAttempts = state.retryMaxAttempts;
-            const progress =
+            const main =
                 typeof maxAttempts === 'number' && maxAttempts > 0
-                    ? ` ${attempt}/${maxAttempts}`
-                    : ` ${attempt}`;
+                    ? t('自动重试 {attempt}/{max}', { attempt, max: maxAttempts })
+                    : t('自动重试 {attempt}', { attempt });
             return {
-                main: `自动重试${progress}`,
-                meta: state.retryReason?.trim() || '网络/模型异常',
+                main,
+                meta: state.retryReason?.trim() || t('网络/模型异常'),
             };
         }
         case 'background-running':
-            return { main: '后台任务运行中', meta: joinMeta([steps, cache]) };
+            return { main: t('后台任务运行中'), meta: joinMeta([steps, cache]) };
         case 'interrupted': {
             const resumable = state.canResume !== false;
             switch (state.interruptedReason) {
                 case 'length':
-                    return { main: '输出被截断', meta: resumable ? '可续写' : '' };
+                    return { main: t('输出被截断'), meta: resumable ? t('可续写') : '' };
                 case 'empty_output':
-                    return { main: '未写入 /output.md', meta: resumable ? '可重试' : '' };
+                    return { main: t('未写入 /output.md'), meta: resumable ? t('可重试') : '' };
                 case 'error':
-                    return { main: '连接中断', meta: resumable ? '可恢复' : '' };
+                    return { main: t('连接中断'), meta: resumable ? t('可恢复') : '' };
                 case 'user_stop':
                 default:
-                    return { main: '已暂停', meta: resumable ? '可恢复' : '' };
+                    return { main: t('已暂停'), meta: resumable ? t('可恢复') : '' };
             }
         }
         case 'error':
             return {
-                main: '运行出错',
-                meta: state.errorMessage?.trim() || '生成或后台任务发生错误',
+                main: t('运行出错'),
+                meta: state.errorMessage?.trim() || t('生成或后台任务发生错误'),
             };
         case 'done':
-            return { main: '已完成', meta: joinMeta([steps, cache]) || '点击查看日志' };
+            return { main: t('已完成'), meta: joinMeta([steps, cache]) || t('点击查看日志') };
         case 'idle':
         default:
-            return { main: 'ST-Agentic 就绪', meta: '点击查看日志' };
+            return { main: t('ST-Agentic 就绪'), meta: t('点击查看日志') };
     }
 }
 
@@ -983,6 +992,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     private _store: AppStore | null = null;
     private _storeUnsubscribe: (() => void) | null = null;
     private _eventsUnsubscribe: (() => void) | null = null;
+    private _localeUnsubscribe: (() => void) | null = null;
     private _timerId: ReturnType<typeof setInterval> | null = null;
     private _resumePending = false;
     private _shadow: ShadowRoot | null = null;
@@ -993,6 +1003,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     private _summaryMetaEl: HTMLSpanElement | null = null;
     private _badgesEl: HTMLDivElement | null = null;
     private _resumeBtnEl: HTMLButtonElement | null = null;
+    private _resumePillEl: HTMLSpanElement | null = null;
     private _taskAreaEl: HTMLDivElement | null = null;
     private _panelEl: HTMLDivElement | null = null;
     private _ctxMenuEl: HTMLDivElement | null = null;
@@ -1023,11 +1034,17 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         if (!this.hasAttribute('position')) {
             this.setAttribute('position', this._state.position);
         }
+        this._localeUnsubscribe?.();
+        this._localeUnsubscribe = subscribeLocale(() => {
+            this.render();
+        });
         this.render();
         this.syncTicker();
     }
 
     disconnectedCallback(): void {
+        this._localeUnsubscribe?.();
+        this._localeUnsubscribe = null;
         this.stopTicker();
         this.closeContextMenu();
         this.cancelContextHold();
@@ -1466,7 +1483,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                     phase: 'after_turn',
                     barrier: 'none',
                     agentProfileId: 'background',
-                    label: this._state.taskLabel || '后台任务',
+                    label: this._state.taskLabel || t('后台任务'),
                     state: 'running',
                     startedAt: Date.now(),
                 },
@@ -1493,7 +1510,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         const openBtn = document.createElement('button');
         openBtn.type = 'button';
         openBtn.className = 'cap-open-btn';
-        openBtn.setAttribute('aria-label', '打开 ST-Agentic 控制台查看生成日志');
+        openBtn.setAttribute('aria-label', t('打开 ST-Agentic 控制台查看生成日志'));
 
         const indicator = document.createElement('span');
         indicator.className = 'cap-indicator';
@@ -1524,11 +1541,11 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         resumeBtn.type = 'button';
         resumeBtn.className = 'cap-resume-btn';
         resumeBtn.setAttribute('data-action', 'resume');
-        resumeBtn.setAttribute('aria-label', '恢复生成 /output.md');
-        resumeBtn.title = '从中断点继续生成 /output.md';
+        resumeBtn.setAttribute('aria-label', t('恢复生成 /output.md'));
+        resumeBtn.title = t('从中断点继续生成 /output.md');
         const resumePill = document.createElement('span');
         resumePill.className = 'cap-resume-pill';
-        resumePill.textContent = '↻ 恢复';
+        resumePill.textContent = t('↻ 恢复');
         resumeBtn.appendChild(resumePill);
         resumeBtn.hidden = true;
         resumeBtn.addEventListener('click', (event) => {
@@ -1542,7 +1559,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         panel.className = 'cap-panel';
         panel.id = TASK_PANEL_ID;
         panel.setAttribute('role', 'list');
-        panel.setAttribute('aria-label', '后台任务列表');
+        panel.setAttribute('aria-label', t('后台任务列表'));
         panel.hidden = true;
 
         const progress = document.createElement('div');
@@ -1552,7 +1569,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         const ctxMenu = document.createElement('div');
         ctxMenu.className = 'cap-ctx-menu';
         ctxMenu.setAttribute('role', 'menu');
-        ctxMenu.setAttribute('aria-label', '楼层状态胶囊快捷菜单');
+        ctxMenu.setAttribute('aria-label', t('楼层状态胶囊快捷菜单'));
         ctxMenu.hidden = true;
         ctxMenu.addEventListener('contextmenu', (e) => {
             e.preventDefault();
@@ -1569,6 +1586,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         this._summaryMetaEl = summaryMeta;
         this._badgesEl = badges;
         this._resumeBtnEl = resumeBtn;
+        this._resumePillEl = resumePill;
         this._taskAreaEl = taskArea;
         this._panelEl = panel;
         this._ctxMenuEl = ctxMenu;
@@ -1797,14 +1815,14 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         if (isRunningMain && ((mainTrace && store?.services.stopTrace) || this._state.taskId)) {
             items.push({
                 id: 'stop_generation',
-                label: '停止当前生成',
+                label: t('停止当前生成'),
                 iconPaths: ['M6 6h12v12H6z'],
                 danger: true,
                 onSelect: () => {
                     if (mainTrace && store?.services.stopTrace) {
                         void Promise.resolve(store.services.stopTrace(mainTrace)).then((stopped) => {
                             store.pushToast(
-                                stopped ? '已发送停止信号' : '当前任务已结束或无法停止',
+                                stopped ? t('已发送停止信号') : t('当前任务已结束或无法停止'),
                                 'warning',
                             );
                             void store.refreshTraces().catch(() => {});
@@ -1820,7 +1838,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             const task = activeTasks[0];
             items.push({
                 id: 'cancel_task',
-                label: `取消后台任务：${task.label || '后台任务'}`,
+                label: t('取消后台任务：{label}', { label: task.label || t('后台任务') }),
                 iconPaths: ['M18 6 6 18', 'm6 6 12 12'],
                 danger: true,
                 onSelect: () => this.handleCancelTask(task.taskId),
@@ -1828,7 +1846,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         } else if (activeTasks.length > 1) {
             items.push({
                 id: 'cancel_all_tasks',
-                label: `取消全部后台任务 (${activeTasks.length})`,
+                label: t('取消全部后台任务 ({count})', { count: activeTasks.length }),
                 iconPaths: ['M18 6 6 18', 'm6 6 12 12'],
                 danger: true,
                 onSelect: () => {
@@ -1851,7 +1869,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         if (isRecoverableTrace || isRecoverableCapsule) {
             items.push({
                 id: 'continue_turn',
-                label: '从断点继续',
+                label: t('从断点继续'),
                 iconPaths: ['M6 3 20 12 6 21 6 3'],
                 disabled: this._state.status === 'interrupted' && this._state.canResume === false && !isRecoverableTrace,
                 onSelect: () => {
@@ -1871,7 +1889,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 );
                 items.push({
                     id: 'rollback_retry',
-                    label: '回退并重试',
+                    label: t('回退并重试'),
                     iconPaths: ['M9 14 4 9l5-5', 'M4 9h10.5a5.5 5.5 0 0 1 0 11H11'],
                     disabled: !canRollback,
                     onSelect: () => {
@@ -1887,7 +1905,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             if (mainTrace && store?.services.retryTrace) {
                 items.push({
                     id: 'retry_turn',
-                    label: '从头重试',
+                    label: t('从头重试'),
                     iconPaths: [
                         'M23 4v6h-6',
                         'M1 20v-6h6',
@@ -1906,7 +1924,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         if (store) {
             items.push({
                 id: 'rerun_after_turn',
-                label: '重新运行本楼层后置触发',
+                label: t('重新运行本楼层后置触发'),
                 iconPaths: [
                     'M23 4v6h-6',
                     'M1 20v-6h6',
@@ -1916,7 +1934,9 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 onSelect: () => {
                     void store.rerunAfterTurn(target).catch((err) => {
                         store.pushToast(
-                            `重新运行后置触发失败：${err instanceof Error ? err.message : String(err)}`,
+                            t('重新运行后置触发失败：{error}', {
+                                error: err instanceof Error ? err.message : String(err),
+                            }),
                             'error',
                         );
                     });
@@ -1927,14 +1947,14 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         items.push(
             {
                 id: 'open_logs',
-                label: '查看本楼层运行日志',
+                label: t('查看本楼层运行日志'),
                 iconPaths: ['M4 17 10 11 4 5', 'M12 19h8'],
                 separatorBefore: items.length > 0,
                 onSelect: () => this.handleOpenConsole('logs', target),
             },
             {
                 id: 'open_files',
-                label: '查看本楼层文件与变量',
+                label: t('查看本楼层文件与变量'),
                 iconPaths: [
                     'M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z',
                 ],
@@ -1942,7 +1962,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             },
             {
                 id: 'open_output_diff',
-                label: '查看正文改动对比 (/output.md)',
+                label: t('查看正文改动对比 (/output.md)'),
                 iconPaths: [
                     'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z',
                     'M14 2v6h6',
@@ -1958,18 +1978,22 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             },
             {
                 id: 'open_assistant',
-                label: '打开助手工作台',
+                label: t('打开助手工作台'),
                 iconPaths: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'],
                 onSelect: () => this.handleOpenConsole('assistant', target),
             },
         );
 
         menu.setAttribute('data-theme', this.resolveTheme());
+        menu.setAttribute('aria-label', t('楼层状态胶囊快捷菜单'));
         menu.replaceChildren();
 
         const header = document.createElement('div');
         header.className = 'cap-ctx-header';
-        header.textContent = `#${msgId}#${swId} · 楼层快捷操作`;
+        header.textContent = t('#{messageId}#{swipeId} · 楼层快捷操作', {
+            messageId: msgId,
+            swipeId: swId,
+        });
         menu.appendChild(header);
 
         for (const item of items) {
@@ -2242,7 +2266,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            this.resolveStore()?.pushToast(`恢复生成失败：${msg}`, 'error');
+            this.resolveStore()?.pushToast(t('恢复生成失败：{error}', { error: msg }), 'error');
         } finally {
             this._resumePending = false;
             if (this._resumeBtnEl) {
@@ -2340,12 +2364,20 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             status === 'interrupted' && this._state.errorMessage?.trim()
                 ? ` (${this._state.errorMessage.trim()})`
                 : '';
+        this._openBtnEl.setAttribute('aria-label', t('打开 ST-Agentic 控制台查看生成日志'));
         this._openBtnEl.title = `#${this._state.messageId}#${this._state.swipeId} · ${main}${meta ? ` · ${meta}` : ''}${detailSuffix}`;
 
         // Dedicated resume action button when interrupted
         const showResume = status === 'interrupted' && this._state.canResume !== false;
         this._resumeBtnEl.hidden = !showResume;
         this._resumeBtnEl.disabled = this._resumePending;
+        this._resumeBtnEl.setAttribute('aria-label', t('恢复生成 /output.md'));
+        this._resumeBtnEl.title = t('从中断点继续生成 /output.md');
+        if (this._resumePillEl) {
+            this._resumePillEl.textContent = t('↻ 恢复');
+        }
+        this._panelEl.setAttribute('aria-label', t('后台任务列表'));
+        this._ctxMenuEl?.setAttribute('aria-label', t('楼层状态胶囊快捷菜单'));
 
         // Quick badges (optional)
         this._badgesEl.replaceChildren();
@@ -2426,7 +2458,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         const timer = document.createElement('span');
         timer.className = 'cap-task-timer';
         if (task.state === 'queued') {
-            timer.textContent = '排队';
+            timer.textContent = t('排队');
         } else {
             timer.dataset.startedAt = String(task.startedAt);
             timer.textContent = formatElapsed(task.startedAt);
@@ -2435,14 +2467,14 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     }
 
     private buildCancelButton(task: BackgroundTaskStatus): HTMLButtonElement {
-        const label = task.label || '后台任务';
+        const label = task.label || t('后台任务');
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'cap-cancel-btn';
         cancelBtn.setAttribute('data-task-id', task.taskId);
         cancelBtn.dataset.focusKey = `cancel:${task.taskId}`;
-        cancelBtn.setAttribute('aria-label', `取消后台任务 ${label}`);
-        cancelBtn.title = '仅中止该后台任务';
+        cancelBtn.setAttribute('aria-label', t('取消后台任务 {label}', { label }));
+        cancelBtn.title = t('仅中止该后台任务');
 
         const cancelPill = document.createElement('span');
         cancelPill.className = 'cap-cancel-pill';
@@ -2458,7 +2490,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     }
 
     private buildSingleTaskChip(task: BackgroundTaskStatus): HTMLDivElement {
-        const label = task.label || '后台任务';
+        const label = task.label || t('后台任务');
         const group = document.createElement('div');
         group.className = 'cap-task-group';
         group.title = task.currentStep ? `${label}: ${task.currentStep}` : label;
@@ -2486,19 +2518,21 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         toggle.setAttribute('aria-controls', TASK_PANEL_ID);
         toggle.setAttribute(
             'aria-label',
-            `${tasks.length} 个后台任务运行中，${expanded ? '收起' : '展开'}列表`,
+            expanded
+                ? t('{count} 个后台任务运行中，收起列表', { count: tasks.length })
+                : t('{count} 个后台任务运行中，展开列表', { count: tasks.length }),
         );
-        toggle.title = tasks.map((t) => t.label || '后台任务').join('\n');
+        toggle.title = tasks.map((task) => task.label || t('后台任务')).join('\n');
 
         const chip = document.createElement('span');
         chip.className = 'cap-task-group';
 
-        const running = tasks.filter((t) => t.state === 'running');
+        const running = tasks.filter((task) => task.state === 'running');
         const lead = running[0] ?? tasks[0];
 
         const text = document.createElement('span');
         text.className = 'cap-task-text';
-        text.textContent = `${tasks.length} 个后台任务`;
+        text.textContent = t('{count} 个后台任务', { count: tasks.length });
 
         const timerSource =
             running.length > 0
@@ -2519,7 +2553,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     }
 
     private buildPanelItem(task: BackgroundTaskStatus): HTMLDivElement {
-        const label = task.label || '后台任务';
+        const label = task.label || t('后台任务');
         const item = document.createElement('div');
         item.className = 'cap-panel-item';
         item.setAttribute('role', 'listitem');

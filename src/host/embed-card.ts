@@ -8,7 +8,6 @@ import {
 } from '@st/script.js';
 import { eventSource, event_types } from '@st/scripts/events.js';
 import { saveMetadataDebounced } from '@st/scripts/extensions.js';
-import { translate } from '@st/scripts/i18n.js';
 import { power_user } from '@st/scripts/power-user.js';
 import { accountStorage } from '@st/scripts/util/AccountStorage.js';
 import type { HostBridge, WriteChatMessageOptions } from '@/core/bridge';
@@ -45,6 +44,7 @@ import type {
     SwipeDataSnapshot,
 } from '@/core/types';
 import { hashText } from '@/core/utils';
+import { getLocale, subscribeLocale, t } from '@/ui/i18n';
 import {
     type AppStore,
     type EmbeddedCardStatus,
@@ -98,45 +98,33 @@ const DROPDOWN_DEDUP_WINDOW_MS = 50;
 const CARD_MENU_OPTIONS: ReadonlyArray<{
     id: AgenticCardMenuId;
     i18nKey: string;
-    fallbackLabel: string;
+    getLabel: () => string;
 }> = [
     {
         id: AGENTIC_CARD_MENU_IDS.LINK_PRESET,
         i18nKey: 'Link Preset to Card',
-        fallbackLabel: 'Link Preset to Card',
+        getLabel: () => t('关联预设到角色卡'),
     },
     {
         id: AGENTIC_CARD_MENU_IDS.IMPORT_PRESET,
         i18nKey: 'Import Card Preset',
-        fallbackLabel: 'Import Card Preset',
+        getLabel: () => t('导入角色卡预设'),
     },
     {
         id: AGENTIC_CARD_MENU_IDS.LINK_FILES,
         i18nKey: 'Link Files to Card',
-        fallbackLabel: 'Link Files to Card',
+        getLabel: () => t('关联文件到角色卡'),
     },
     {
         id: AGENTIC_CARD_MENU_IDS.IMPORT_FILES,
         i18nKey: 'Import Card Files',
-        fallbackLabel: 'Import Card Files',
+        getLabel: () => t('导入角色卡文件'),
     },
 ];
 
 let boundOptions: EmbedCardSetupOptions = {};
 let activeTeardown: (() => void) | null = null;
 let lastHandledDropdownAction: { id: string; timestamp: number } | null = null;
-
-function tr(fallbackText: string, i18nKey: string): string {
-    try {
-        const translated = translate(fallbackText, i18nKey);
-        if (typeof translated === 'string' && translated.trim().length > 0) {
-            return translated;
-        }
-    } catch {
-        // Fallback silently when ST i18n has not initialized.
-    }
-    return fallbackText;
-}
 
 function getActiveStore(overrideStore?: AppStore): AppStore {
     return overrideStore ?? boundOptions.store ?? getDefaultAppStore();
@@ -529,7 +517,7 @@ export async function getEmbeddedCardStatus(chid?: number): Promise<EmbeddedCard
     const resolved = resolveCharacter(chid);
     if (!resolved) {
         return {
-            characterName: tr('未选择角色', 'No character selected'),
+            characterName: t('未选择角色'),
             hasPresets: false,
             hasFiles: false,
             fromLegacy: false,
@@ -560,7 +548,7 @@ export async function embedPresetToCard(
 ): Promise<string> {
     const resolved = resolveCharacter(chid);
     if (!resolved) {
-        throw new Error(tr('当前未选择角色卡，无法写入嵌入预设。', 'No active character selected.'));
+        throw new Error(t('当前未选择角色卡，无法写入嵌入预设。'));
     }
 
     const store = getActiveStore(options.store);
@@ -568,7 +556,7 @@ export async function embedPresetToCard(
     if (typeof presetOrId === 'string') {
         const found = store.getSnapshot().settings.presets[presetOrId];
         if (!found) {
-            throw new Error(`Preset "${presetOrId}" not found.`);
+            throw new Error(t('未找到预设「{presetId}」。', { presetId: presetOrId }));
         }
         rawPresets = [found];
     } else if (Array.isArray(presetOrId)) {
@@ -578,7 +566,7 @@ export async function embedPresetToCard(
     }
 
     if (rawPresets.length === 0) {
-        throw new Error(tr('请至少选择一个预设进行嵌入。', 'At least one preset is required.'));
+        throw new Error(t('请至少选择一个预设进行嵌入。'));
     }
 
     // Double-sanitize via exportPreset + normalizePreset so secrets (`apiKey`) can never leak into PNG cards.
@@ -596,12 +584,10 @@ export async function embedPresetToCard(
     saveCharacterDebounced();
 
     const presetNames = sanitizedPresets.map((p) => p.name).join(', ');
-    return tr(
-        `已将预设「${presetNames}」写入角色卡三处镜像 (${EMBED_KEY_AGENTIC_PRESETS})`,
-        'agentic_embed_preset_saved',
-    )
-        .replace('${0}', () => presetNames)
-        .replace('${1}', () => EMBED_KEY_AGENTIC_PRESETS);
+    return t('已将预设「{names}」写入角色卡三处镜像 ({key})', {
+        names: presetNames,
+        key: EMBED_KEY_AGENTIC_PRESETS,
+    });
 }
 
 /**
@@ -614,7 +600,7 @@ export async function embedFilesToCard(
 ): Promise<string> {
     const resolved = resolveCharacter(chid);
     if (!resolved) {
-        throw new Error(tr('当前未选择角色卡，无法写入嵌入文件。', 'No active character selected.'));
+        throw new Error(t('当前未选择角色卡，无法写入嵌入文件。'));
     }
 
     const payload = createEmbeddedFilesPayload(files, DEFAULT_FILE_MAP_SIZE_LIMIT);
@@ -626,12 +612,10 @@ export async function embedFilesToCard(
     saveCharacterDebounced();
 
     const fileCount = Object.keys(payload.files).length;
-    return tr(
-        `已将 ${fileCount} 个文件写入角色卡三处镜像 (${EMBED_KEY_AGENTIC_FILES})`,
-        'agentic_embed_files_saved',
-    )
-        .replace('${0}', () => String(fileCount))
-        .replace('${1}', () => EMBED_KEY_AGENTIC_FILES);
+    return t('已将 {count} 个文件写入角色卡三处镜像 ({key})', {
+        count: fileCount,
+        key: EMBED_KEY_AGENTIC_FILES,
+    });
 }
 
 /**
@@ -645,7 +629,7 @@ export async function importEmbeddedFromCard(
 ): Promise<ImportEmbeddedCardResult> {
     const resolved = resolveCharacter(chid);
     if (!resolved) {
-        throw new Error(tr('当前未选择角色卡，无法导入嵌入数据。', 'No active character selected.'));
+        throw new Error(t('当前未选择角色卡，无法导入嵌入数据。'));
     }
 
     const store = getActiveStore(options.store);
@@ -660,10 +644,7 @@ export async function importEmbeddedFromCard(
         return {
             presetsImported: 0,
             filesImported: 0,
-            message: tr(
-                '当前角色卡未包含可导入的嵌入预设或文件。',
-                'No embedded presets or files found on this character card.',
-            ),
+            message: t('当前角色卡未包含可导入的嵌入预设或文件。'),
         };
     }
 
@@ -734,8 +715,15 @@ export async function importEmbeddedFromCard(
     }
 
     const charLabel = resolved.character.name || resolved.character.avatar || `#${resolved.chid}`;
-    const legacyTag = migration.fromLegacy ? '（已自动迁移旧版 cg_embed_*）' : '';
-    const message = `已从角色卡「${charLabel}」导入 ${presetsImported} 套预设与 ${filesImported} 个工作区文件${legacyTag}`;
+    const message = migration.fromLegacy
+        ? t(
+            '已从角色卡「{charName}」导入 {presets} 套预设与 {files} 个工作区文件（已自动迁移旧版 cg_embed_*）',
+            { charName: charLabel, presets: presetsImported, files: filesImported },
+        )
+        : t(
+            '已从角色卡「{charName}」导入 {presets} 套预设与 {files} 个工作区文件',
+            { charName: charLabel, presets: presetsImported, files: filesImported },
+        );
 
     const shouldIncludeReport =
         migration.fromLegacy
@@ -773,7 +761,7 @@ async function openLinkPresetFlow(): Promise<void> {
     const store = getActiveStore();
     const resolved = resolveCharacter();
     if (!resolved) {
-        store.pushToast(tr('请先打开一张角色卡。', 'No active character selected.'), 'warning');
+        store.pushToast(t('请先打开一张角色卡。'), 'warning');
         return;
     }
 
@@ -781,19 +769,23 @@ async function openLinkPresetFlow(): Promise<void> {
     const status = await getEmbeddedCardStatus(resolved.chid);
     const charName = status.characterName;
     const existingNote = status.hasPresets
-        ? `\n\n当前角色卡已包含 ${status.presetCount} 套内嵌预设${status.fromLegacy ? '（来自旧版 cg_embed_presets，写入后将升级为 agentic_embed_presets）' : ''}，确认后将更新为当前预设。`
+        ? status.fromLegacy
+            ? `\n\n${t('当前角色卡已包含 {count} 套内嵌预设（来自旧版 cg_embed_presets，写入后将升级为 agentic_embed_presets），确认后将更新为当前预设。', { count: status.presetCount })}`
+            : `\n\n${t('当前角色卡已包含 {count} 套内嵌预设，确认后将更新为当前预设。', { count: status.presetCount })}`
         : '';
 
     store.openConsole();
     store.openModal({
         kind: 'confirm',
-        title: tr('关联预设到角色卡', 'Link Preset to Card'),
+        title: t('关联预设到角色卡'),
         message:
-            `将当前预设「${activePreset.name}」嵌入角色卡「${charName}」？\n`
-            + `写入时将自动通过 exportPreset/normalizePreset 剥离 API Key，并同步更新角色卡三处数据镜像。`
+            t(
+                '将当前预设「{presetName}」嵌入角色卡「{charName}」？\n写入时将自动通过 exportPreset/normalizePreset 剥离 API Key，并同步更新角色卡三处数据镜像。',
+                { presetName: activePreset.name, charName },
+            )
             + existingNote,
-        confirmLabel: tr('确认嵌入', 'Embed Preset'),
-        cancelLabel: tr('取消', 'Cancel'),
+        confirmLabel: t('确认嵌入'),
+        cancelLabel: t('取消'),
         onConfirm: async () => {
             const msg = await embedPresetToCard(activePreset, resolved.chid, { store });
             store.pushToast(msg, 'success');
@@ -805,7 +797,7 @@ async function openImportPresetFlow(): Promise<void> {
     const store = getActiveStore();
     const resolved = resolveCharacter();
     if (!resolved) {
-        store.pushToast(tr('请先打开一张角色卡。', 'No active character selected.'), 'warning');
+        store.pushToast(t('请先打开一张角色卡。'), 'warning');
         return;
     }
 
@@ -815,24 +807,27 @@ async function openImportPresetFlow(): Promise<void> {
     if (!status.hasPresets) {
         store.openModal({
             kind: 'info',
-            title: tr('导入角色卡预设', 'Import Card Preset'),
-            message: tr('该角色卡尚未嵌入任何预设。', 'No linked presets'),
+            title: t('导入角色卡预设'),
+            message: t('该角色卡尚未嵌入任何预设。'),
         });
         return;
     }
 
     const legacyHint = status.fromLegacy
-        ? '\n检测到旧版 cg_embed_presets 数据，导入时将自动无损迁移至 ST-Agentic 格式并生成迁移报告。'
+        ? `\n${t('检测到旧版 cg_embed_presets 数据，导入时将自动无损迁移至 ST-Agentic 格式并生成迁移报告。')}`
         : '';
 
     store.openModal({
         kind: 'confirm',
-        title: tr('导入角色卡预设', 'Import Card Preset'),
+        title: t('导入角色卡预设'),
         message:
-            `角色卡「${status.characterName}」内嵌了 ${status.presetCount} 套预设。是否立即导入并设为当前预设？`
+            t('角色卡「{charName}」内嵌了 {count} 套预设。是否立即导入并设为当前预设？', {
+                charName: status.characterName,
+                count: status.presetCount,
+            })
             + legacyHint,
-        confirmLabel: tr('立即导入', 'Import'),
-        cancelLabel: tr('取消', 'Cancel'),
+        confirmLabel: t('立即导入'),
+        cancelLabel: t('取消'),
         onConfirm: async () => {
             const res = await importEmbeddedFromCard(resolved.chid, {
                 presetsOnly: true,
@@ -841,7 +836,7 @@ async function openImportPresetFlow(): Promise<void> {
             store.pushToast(res.message, 'success');
             showMigrationReportSoon(
                 store,
-                tr('角色卡预设迁移报告', 'Character Card Migration Report'),
+                t('角色卡预设迁移报告'),
                 res,
             );
         },
@@ -854,7 +849,7 @@ async function openLinkFilesFlow(): Promise<void> {
     const dataStore = getActiveDataStore(undefined, bridge);
     const resolved = resolveCharacter();
     if (!resolved) {
-        store.pushToast(tr('请先打开一张角色卡。', 'No active character selected.'), 'warning');
+        store.pushToast(t('请先打开一张角色卡。'), 'warning');
         return;
     }
 
@@ -886,11 +881,8 @@ async function openLinkFilesFlow(): Promise<void> {
     if (entries.length === 0) {
         store.openModal({
             kind: 'info',
-            title: tr('关联文件到角色卡', 'Link Files to Card'),
-            message: tr(
-                '当前对话工作区、当前预设及角色卡中均没有可嵌入的文件。',
-                'No files available to embed.',
-            ),
+            title: t('关联文件到角色卡'),
+            message: t('当前对话工作区、当前预设及角色卡中均没有可嵌入的文件。'),
         });
         return;
     }
@@ -901,14 +893,19 @@ async function openLinkFilesFlow(): Promise<void> {
             .sort(([, a], [, b]) => b.length - a.length)
             .slice(0, 3)
             .map(([name, content]) => `${name} (${formatByteSize(content.length)})`)
-            .join('、');
-        const msg =
-            `待嵌入文件总体积 ${formatByteSize(totalBytes)} 超出角色卡 PNG 安全上限 `
-            + `(${Math.floor(DEFAULT_FILE_MAP_SIZE_LIMIT / 1024)} KB)。最大文件：${largest}。`;
+            .join(getLocale() === 'en' ? ', ' : '、');
+        const msg = t(
+            '待嵌入文件总体积 {totalSize} 超出角色卡 PNG 安全上限 ({limitKb} KB)。最大文件：{largest}。',
+            {
+                totalSize: formatByteSize(totalBytes),
+                limitKb: Math.floor(DEFAULT_FILE_MAP_SIZE_LIMIT / 1024),
+                largest,
+            },
+        );
         store.pushToast(msg, 'error');
         store.openModal({
             kind: 'info',
-            title: tr('文件体积超限', 'Files Size Limit Exceeded'),
+            title: t('文件体积超限'),
             message: msg,
         });
         return;
@@ -918,17 +915,23 @@ async function openLinkFilesFlow(): Promise<void> {
         .slice(0, 8)
         .map(([name, content]) => `• ${name} (${formatByteSize(content.length)})`)
         .join('\n');
-    const overflowNote = entries.length > 8 ? `\n… 共 ${entries.length} 个文件` : '';
+    const overflowNote = entries.length > 8
+        ? `\n${t('… 共 {count} 个文件', { count: entries.length })}`
+        : '';
 
     store.openModal({
         kind: 'confirm',
-        title: tr('关联文件到角色卡', 'Link Files to Card'),
+        title: t('关联文件到角色卡'),
         message:
-            `将以下 ${entries.length} 个文件（总计 ${formatByteSize(totalBytes)}）写入角色卡「${resolved.character.name}」？\n\n`
+            `${t('将以下 {count} 个文件（总计 {totalSize}）写入角色卡「{charName}」？', {
+                count: entries.length,
+                totalSize: formatByteSize(totalBytes),
+                charName: resolved.character.name,
+            })}\n\n`
             + previewList
             + overflowNote,
-        confirmLabel: tr('确认写入', 'Embed Files'),
-        cancelLabel: tr('取消', 'Cancel'),
+        confirmLabel: t('确认写入'),
+        cancelLabel: t('取消'),
         onConfirm: async () => {
             const msg = await embedFilesToCard(normalized, resolved.chid);
             store.pushToast(msg, 'success');
@@ -942,7 +945,7 @@ async function openImportFilesFlow(): Promise<void> {
     const dataStore = getActiveDataStore(undefined, bridge);
     const resolved = resolveCharacter();
     if (!resolved) {
-        store.pushToast(tr('请先打开一张角色卡。', 'No active character selected.'), 'warning');
+        store.pushToast(t('请先打开一张角色卡。'), 'warning');
         return;
     }
 
@@ -954,8 +957,8 @@ async function openImportFilesFlow(): Promise<void> {
     if (names.length === 0) {
         store.openModal({
             kind: 'info',
-            title: tr('导入角色卡文件', 'Import Card Files'),
-            message: tr('该角色卡尚未嵌入任何工作区文件。', 'No linked files'),
+            title: t('导入角色卡文件'),
+            message: t('该角色卡尚未嵌入任何工作区文件。'),
         });
         return;
     }
@@ -963,19 +966,22 @@ async function openImportFilesFlow(): Promise<void> {
     const existingWorkspace = collectWorkspaceFileMap(dataStore, bridge);
     const conflicts = names.filter((name) => existingWorkspace.has(name));
     const conflictNote = conflicts.length > 0
-        ? `\n\n注意：以下 ${conflicts.length} 个同名文件已存在于当前对话工作区，确认导入将覆盖它们：\n${conflicts.slice(0, 6).map((n) => `• ${n}`).join('\n')}`
+        ? `\n\n${t('注意：以下 {count} 个同名文件已存在于当前对话工作区，确认导入将覆盖它们：', { count: conflicts.length })}\n${conflicts.slice(0, 6).map((n) => `• ${n}`).join('\n')}`
         : '';
 
     store.openModal({
         kind: 'confirm',
-        title: tr('导入角色卡文件', 'Import Card Files'),
+        title: t('导入角色卡文件'),
         message:
-            `角色卡「${resolved.character.name}」携带 ${names.length} 个工作区初始文件：\n`
+            `${t('角色卡「{charName}」携带 {count} 个工作区初始文件：', {
+                charName: resolved.character.name,
+                count: names.length,
+            })}\n`
             + `${names.slice(0, 8).map((n) => `• ${n}`).join('\n')}`
-            + (names.length > 8 ? `\n… 等共 ${names.length} 个文件` : '')
+            + (names.length > 8 ? `\n${t('… 等共 {count} 个文件', { count: names.length })}` : '')
             + conflictNote,
-        confirmLabel: tr('导入到工作区', 'Import Files'),
-        cancelLabel: tr('取消', 'Cancel'),
+        confirmLabel: t('导入到工作区'),
+        cancelLabel: t('取消'),
         onConfirm: async () => {
             const res = await importEmbeddedFromCard(resolved.chid, {
                 filesOnly: true,
@@ -1028,14 +1034,15 @@ function injectDropdownOptions(): HTMLSelectElement | null {
     }
 
     for (const item of CARD_MENU_OPTIONS) {
-        if (!select.querySelector(`#${item.id}`)) {
-            const option = document.createElement('option');
+        let option = select.querySelector<HTMLOptionElement>(`#${item.id}`);
+        if (!option) {
+            option = document.createElement('option');
             option.id = item.id;
             option.value = item.id;
             option.setAttribute('data-i18n', item.i18nKey);
-            option.textContent = tr(item.fallbackLabel, item.i18nKey);
             select.appendChild(option);
         }
+        option.textContent = item.getLabel();
     }
 
     return select;
@@ -1070,33 +1077,40 @@ async function promptEmbeddedDataForCharacter(chid?: number | string): Promise<v
 
     writeAccountStorageItem(checkKey, 'true');
 
-    const parts: string[] = [];
-    if (status.hasPresets) {
-        parts.push(`${status.presetCount} 套预设`);
-    }
-    if (status.hasFiles) {
-        parts.push(`${status.fileCount} 个工作区初始文件`);
-    }
+    const summaryLine =
+        status.hasPresets && status.hasFiles
+            ? t('角色卡「{charName}」携带了 {presets} 套预设与 {files} 个工作区初始文件。是否立即导入？', {
+                charName: status.characterName,
+                presets: status.presetCount,
+                files: status.fileCount,
+            })
+            : status.hasPresets
+                ? t('角色卡「{charName}」携带了 {presets} 套预设。是否立即导入？', {
+                    charName: status.characterName,
+                    presets: status.presetCount,
+                })
+                : t('角色卡「{charName}」携带了 {files} 个工作区初始文件。是否立即导入？', {
+                    charName: status.characterName,
+                    files: status.fileCount,
+                });
     const legacyNotice = status.fromLegacy
-        ? '\n检测到旧版 ST-CustomGeneration (cg_embed_*) 数据，将自动无损迁移至 ST-Agentic。'
+        ? `\n${t('检测到旧版 ST-CustomGeneration (cg_embed_*) 数据，将自动无损迁移至 ST-Agentic。')}`
         : '';
+    const laterHint = `\n\n${t('如需稍后导入，可在角色面板「更多...」下拉菜单中选择「导入角色卡预设 / 导入角色卡文件」。')}`;
 
     store.openConsole();
     store.openModal({
         kind: 'confirm',
-        title: tr('发现角色卡嵌入数据', 'Embedded Card Data Detected'),
-        message:
-            `角色卡「${status.characterName}」携带了 ${parts.join(' 与 ')}。是否立即导入？`
-            + legacyNotice
-            + '\n\n如需稍后导入，可在角色面板「更多...」下拉菜单中选择「导入角色卡预设 / 导入角色卡文件」。',
-        confirmLabel: status.fromLegacy ? tr('导入并迁移', 'Import & Migrate') : tr('立即导入', 'Import'),
-        cancelLabel: tr('稍后再说', 'Later'),
+        title: t('发现角色卡嵌入数据'),
+        message: summaryLine + legacyNotice + laterHint,
+        confirmLabel: status.fromLegacy ? t('导入并迁移') : t('立即导入'),
+        cancelLabel: t('稍后再说'),
         onConfirm: async () => {
             const res = await importEmbeddedFromCard(resolved.chid, { store });
             store.pushToast(res.message, 'success');
             showMigrationReportSoon(
                 store,
-                tr('角色卡嵌入迁移报告', 'Character Card Migration Report'),
+                t('角色卡嵌入迁移报告'),
                 res,
             );
         },
@@ -1150,6 +1164,12 @@ export function setupEmbedCard(options: EmbedCardSetupOptions = {}): () => void 
         }
     };
 
+    const unsubscribeLocale = subscribeLocale(() => {
+        if (!disposed) {
+            injectDropdownOptions();
+        }
+    });
+
     const onEditorOpened = (chid?: number | string) => {
         if (disposed) {
             return;
@@ -1184,6 +1204,7 @@ export function setupEmbedCard(options: EmbedCardSetupOptions = {}): () => void 
         }
         disposed = true;
         clearPendingPromptTimer();
+        unsubscribeLocale();
         boundSelect?.removeEventListener('change', onSelectChange);
         boundSelect = null;
         eventSource.removeListener(event_types.CHARACTER_EDITOR_OPENED, onEditorOpened);

@@ -141,6 +141,7 @@ import {
     placeAgenticCapsule,
     registerAgenticCapsuleElement,
 } from '@/ui/capsule';
+import { resolveAgenticLocale, setLocale, t } from '@/ui/i18n';
 import { registerSessionViews } from '@/ui/session';
 import { mountAgenticAppShell } from '@/ui/shell';
 import { registerSideGenView } from '@/ui/sidegen';
@@ -163,6 +164,7 @@ import { registerStudioViews } from '@/ui/studio';
 import { chat, saveMetadata, saveSettingsDebounced } from '@st/script.js';
 import { event_types, eventSource } from '@st/scripts/events.js';
 import { extension_settings } from '@st/scripts/extensions.js';
+import * as stI18n from '@st/scripts/i18n.js';
 
 const AGENTIC_VERSION = '0.1.0';
 const LEGACY_EXTENSION_SETTINGS_KEY = 'CustomGeneration';
@@ -292,9 +294,41 @@ function resolveValidTarget(candidate?: MessageTarget | null): MessageTarget {
     return { messageId: lastIndex, swipeId };
 }
 
+function detectHostLocaleRaw(): string | null {
+    try {
+        const getCurrentLocale = (stI18n as { getCurrentLocale?: unknown }).getCurrentLocale;
+        if (typeof getCurrentLocale === 'function') {
+            const raw = (getCurrentLocale as () => unknown)();
+            if (typeof raw === 'string' && raw.trim()) {
+                return raw;
+            }
+        }
+    } catch {
+        // Ignore ST i18n lookup errors during early boot or isolated tests.
+    }
+    try {
+        if (typeof document !== 'undefined' && document.documentElement?.lang?.trim()) {
+            return document.documentElement.lang;
+        }
+    } catch {
+        // Ignore DOM access errors.
+    }
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const stored = localStorage.getItem('language');
+            if (stored && stored.trim()) {
+                return stored;
+            }
+        }
+    } catch {
+        // Ignore storage errors in restricted contexts.
+    }
+    return null;
+}
+
 function formatLayerLabel(messageId: number, swipeId: number, isBase = false): string {
     if (isBase || messageId < 0) {
-        return 'Base 层 (全局默认)';
+        return t('Base 层 (全局默认)');
     }
     return `L${messageId}#${swipeId}`;
 }
@@ -660,7 +694,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             layerLabel:
                 varsRow && varsRow.messageId >= 0
                     ? formatLayerLabel(varsRow.messageId, varsRow.swipeId, false)
-                    : '初始变量 ([InitVar] / chat)',
+                    : t('初始变量 ([InitVar] / chat)'),
             source: varsEntry?.source ?? 'initvar',
             content: varsContent,
             baseContent: baseVarsContent,
@@ -680,7 +714,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             path: '/chat/variables.json',
             key: CHAT_VARIABLES_DOC_KEY,
             target,
-            layerLabel: '聊天变量 (ST chat_metadata.variables)',
+            layerLabel: t('聊天变量 (ST chat_metadata.variables)'),
             source: 'st-chat',
             content: chatVarsContent,
             baseContent: '{}',
@@ -700,7 +734,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             path: '/global/variables.json',
             key: GLOBAL_VARIABLES_DOC_KEY,
             target,
-            layerLabel: '全局变量 (ST extension_settings.variables.global)',
+            layerLabel: t('全局变量 (ST extension_settings.variables.global)'),
             source: 'st-global',
             content: globalVarsContent,
             baseContent: '{}',
@@ -733,7 +767,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                         ? { messageId: row.messageId, swipeId: row.swipeId }
                         : target,
                 layerLabel: inBase
-                    ? (isSpec ? '聊天规范层 (全分支)' : '聊天基底层 (全分支)')
+                    ? (isSpec ? t('聊天规范层 (全分支)') : t('聊天基底层 (全分支)'))
                     : formatLayerLabel(row.messageId, row.swipeId, false),
                 source: row.entry.source,
                 content: row.entry.content,
@@ -757,7 +791,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 path: `/preset/${cleanKey}`,
                 key: cleanKey,
                 target,
-                layerLabel: '预设参考 (/preset/*)',
+                layerLabel: t('预设参考 (/preset/*)'),
                 source: 'preset',
                 content,
                 baseContent: content,
@@ -786,7 +820,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     path: `/global/${cleanKey}`,
                     key: cleanKey,
                     target,
-                    layerLabel: '全局规范 (/global/*)',
+                    layerLabel: t('全局规范 (/global/*)'),
                     source: 'global',
                     content,
                     baseContent: content,
@@ -997,7 +1031,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
         });
         if (options?.triggerIds?.length && handles.length === 0) {
             throw new Error(
-                '未找到可运行的后置触发器规则（请确认规则处于 after_turn 阶段且所在世界书已激活）',
+                t('未找到可运行的后置触发器规则（请确认规则处于 after_turn 阶段且所在世界书已激活）'),
             );
         }
         await settleAfterTurnHandles(target, handles, prevRunIds);
@@ -1104,9 +1138,9 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     target,
                     layerLabel:
                         variablePath === '/global/variables.json'
-                            ? '全局变量 (ST extension_settings.variables.global)'
+                            ? t('全局变量 (ST extension_settings.variables.global)')
                             : variablePath === '/chat/variables.json'
-                                ? '聊天变量 (ST chat_metadata.variables)'
+                                ? t('聊天变量 (ST chat_metadata.variables)')
                                 : formatLayerLabel(target.messageId, target.swipeId),
                     source: 'ui-edit',
                     content: input.content,
@@ -1135,7 +1169,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     path: normalizedPath,
                     key: normalizedPath.slice('/chat/'.length),
                     target,
-                    layerLabel: '当前聊天设置 (/chat/*)',
+                    layerLabel: t('当前聊天设置 (/chat/*)'),
                     source: 'ui-edit',
                     content: input.content,
                     overridden: input.content.trim().length > 0,
@@ -1164,7 +1198,9 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 );
                 if (currentTotal + relName.length + input.content.length > DEFAULT_FILE_MAP_SIZE_LIMIT) {
                     throw new Error(
-                        `预设文件总大小超出 ${Math.floor(DEFAULT_FILE_MAP_SIZE_LIMIT / 1024)} KB 上限`,
+                        t('预设文件总大小超出 {limitKb} KB 上限', {
+                            limitKb: Math.floor(DEFAULT_FILE_MAP_SIZE_LIMIT / 1024),
+                        }),
                     );
                 }
 
@@ -1204,7 +1240,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     path: `/preset/${relName}`,
                     key: relName,
                     target,
-                    layerLabel: '预设参考 (/preset/*)',
+                    layerLabel: t('预设参考 (/preset/*)'),
                     source: 'preset',
                     content: input.content,
                     baseContent: input.content,
@@ -1221,7 +1257,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                         : (input.key || normalizedPath)
                 ).replace(/^\/+/, '');
                 if (!relKey) {
-                    throw new Error('全局文件路径不能为空');
+                    throw new Error(t('全局文件路径不能为空'));
                 }
                 await vfs.writeFile(`/global/${relKey}`, input.content, { source: 'ui-edit' });
                 const refreshed = await listFilesAndOverrides(target);
@@ -1239,7 +1275,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     path: `/global/${relKey}`,
                     key: relKey,
                     target,
-                    layerLabel: '全局规范 (/global/*)',
+                    layerLabel: t('全局规范 (/global/*)'),
                     source: 'global',
                     content: input.content,
                     baseContent: input.content,
@@ -1292,7 +1328,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
 
                     if (await isWorldInfoRenderedOnlyOverride(cleanBody, matchedEntry, target)) {
                         throw new Error(
-                            '写入内容仅与原书宏/EJS求值结果一致，未包含实际修改；若需恢复原书请点击“恢复原书”。',
+                            t('写入内容仅与原书宏/EJS求值结果一致，未包含实际修改；若需恢复原书请点击“恢复原书”。'),
                         );
                     }
 
@@ -1376,7 +1412,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 key: cleanKey,
                 target,
                 layerLabel: isBaseScope
-                    ? (isSpec ? '聊天规范层 (全分支)' : '聊天基底层 (全分支)')
+                    ? (isSpec ? t('聊天规范层 (全分支)') : t('聊天基底层 (全分支)'))
                     : formatLayerLabel(target.messageId, target.swipeId),
                 source: 'ui-edit',
                 content: input.content,
@@ -1541,7 +1577,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     ) {
                         statuses.push({
                             agentId: `assistant:${session.id}`,
-                            agentName: `助手 · ${session.title}`,
+                            agentName: t('助手 · {title}', { title: session.title }),
                             currentTokens: tokenStatus.currentTokens,
                             lowWatermark: tokenStatus.lowWatermark,
                             highWatermark: tokenStatus.highWatermark,
@@ -1564,7 +1600,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 const updatedStatus = assistantRunner.getSessionTokenStatus(sessionId);
                 return {
                     agentId,
-                    agentName: session ? `助手 · ${session.title}` : agentId,
+                    agentName: session ? t('助手 · {title}', { title: session.title }) : agentId,
                     currentTokens: updatedStatus?.currentTokens ?? 0,
                     lowWatermark: updatedStatus?.lowWatermark ?? 12_000,
                     highWatermark: updatedStatus?.highWatermark ?? 24_000,
@@ -2024,7 +2060,9 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     settings: nextSettings,
                     preset: importedPreset,
                     report: migrated.report,
-                    message: `已迁移导入 CustomGeneration 配置（预设 ${Object.keys(migrated.settings.presets).length} 个）`,
+                    message: t('已迁移导入 CustomGeneration 配置（预设 {count} 个）', {
+                        count: Object.keys(migrated.settings.presets).length,
+                    }),
                 };
             }
 
@@ -2059,7 +2097,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     settings: nextSettings,
                     preset: primaryPreset,
                     connection: imported.connection,
-                    message: `已导入预设：${primaryPreset?.name ?? 'Preset'}`,
+                    message: t('已导入预设：{name}', { name: primaryPreset?.name ?? 'Preset' }),
                 };
             }
 
@@ -2070,7 +2108,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 return {
                     settings: nextSettings,
                     preset: resolveActivePreset(nextSettings),
-                    message: '已导入完整 Agentic 配置。',
+                    message: t('已导入完整 Agentic 配置。'),
                 };
             }
 
@@ -2094,7 +2132,9 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 });
                 return {
                     settings: nextSettings,
-                    message: `已导入 ${Object.keys(imported.connections).length} 条 API 连接配置。`,
+                    message: t('已导入 {count} 条 API 连接配置。', {
+                        count: Object.keys(imported.connections).length,
+                    }),
                 };
             }
 
@@ -2124,7 +2164,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 return {
                     settings: nextSettings,
                     preset: presetCopy,
-                    message: `已导入 ST-Agentic 提示词预设：${presetCopy.name}`,
+                    message: t('已导入 ST-Agentic 提示词预设：{name}', { name: presetCopy.name }),
                 };
             }
 
@@ -2145,11 +2185,15 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     settings: nextSettings,
                     preset: imported.preset,
                     report: imported.report,
-                    message: `已导入 SillyTavern OpenAI 预设：${imported.preset.name}`,
+                    message: t('已导入 SillyTavern OpenAI 预设：{name}', {
+                        name: imported.preset.name,
+                    }),
                 };
             }
 
-            throw new Error('无法识别的 JSON 格式：请提供 Agentic 预设/设置、Connections 或 SillyTavern OpenAI 预设。');
+            throw new Error(
+                t('无法识别的 JSON 格式：请提供 Agentic 预设/设置、Connections 或 SillyTavern OpenAI 预设。'),
+            );
         },
 
         async exportPresetJson(presetId: string, includeConnection = false): Promise<string> {
@@ -2207,7 +2251,10 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 return {
                     ok: true,
                     latencyMs,
-                    message: `连接成功 (${latencyMs}ms · ${connection.model})`,
+                    message: t('连接成功 ({latencyMs}ms · {model})', {
+                        latencyMs,
+                        model: connection.model,
+                    }),
                     cacheSupport,
                 };
             } catch (error) {
@@ -2216,7 +2263,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 return {
                     ok: false,
                     latencyMs,
-                    message: `连接失败 (${latencyMs}ms)：${msg}`,
+                    message: t('连接失败 ({latencyMs}ms)：{error}', { latencyMs, error: msg }),
                 };
             } finally {
                 clearTimeout(timer);
@@ -2240,8 +2287,11 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     models,
                     message:
                         models.length > 0
-                            ? `已获取 ${models.length} 个可用模型 (${latencyMs}ms)`
-                            : `接口连接正常，但返回了 0 个模型 (${latencyMs}ms)`,
+                            ? t('已获取 {count} 个可用模型 ({latencyMs}ms)', {
+                                count: models.length,
+                                latencyMs,
+                            })
+                            : t('接口连接正常，但返回了 0 个模型 ({latencyMs}ms)', { latencyMs }),
                 };
             } catch (error) {
                 const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
@@ -2250,7 +2300,10 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                     ok: false,
                     latencyMs,
                     models: [],
-                    message: `获取模型列表失败 (${latencyMs}ms)：${msg}`,
+                    message: t('获取模型列表失败 ({latencyMs}ms)：{error}', {
+                        latencyMs,
+                        error: msg,
+                    }),
                 };
             } finally {
                 clearTimeout(timer);
@@ -2508,6 +2561,9 @@ function setupHostUiContainers(appStore: AppStore): HostMountController {
 if (typeof jQuery === 'function') {
 jQuery(async () => {
     try {
+        // Initialize UI locale strictly from SillyTavern's active locale BEFORE mounting any host menus/capsules/shell.
+        setLocale(resolveAgenticLocale(detectHostLocaleRaw()));
+
         await initXxHash();
 
         const runtimeRefs: {
@@ -3055,7 +3111,9 @@ jQuery(async () => {
 
         if (initial.migrationReport) {
             appStore.pushToast(
-                `已自动从 CustomGeneration 迁移配置（预设 ${Object.keys(currentSettings.presets).length} 个）。`,
+                t('已自动从 CustomGeneration 迁移配置（预设 {count} 个）。', {
+                    count: Object.keys(currentSettings.presets).length,
+                }),
                 'primary',
                 4200,
             );

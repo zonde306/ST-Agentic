@@ -1,6 +1,7 @@
 import { render } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { MessageTarget, RunMode } from '@/core/types';
+import { subscribeLocale, t, useI18n } from '@/ui/i18n';
 import {
     type AppStore,
     type AppStoreState,
@@ -33,26 +34,28 @@ function useWidgetStoreSlice<T>(
     return selected;
 }
 
-const RUN_MODE_META: Record<
+function getRunModeMeta(): Record<
     RunMode,
     { label: string; shortLabel: string; desc: string }
-> = {
-    off: {
-        label: '已关闭',
-        shortLabel: '关闭',
-        desc: '扩展完全休眠：走酒馆原生生成，不拦截也不触发后台 Agent。',
-    },
-    companion: {
-        label: '伴生模式',
-        shortLabel: '伴生',
-        desc: '主回复走 ST 原生管线；保留后台触发、世界书覆写与状态胶囊。',
-    },
-    takeover: {
-        label: '完全接管',
-        shortLabel: '接管',
-        desc: 'ST-Agentic 全链路接管单聊：三层 KV Cache、VFS 工具与 0ms 流式上屏。',
-    },
-};
+> {
+    return {
+        off: {
+            label: t('已关闭'),
+            shortLabel: t('关闭'),
+            desc: t('扩展完全休眠：走酒馆原生生成，不拦截也不触发后台 Agent。'),
+        },
+        companion: {
+            label: t('伴生模式'),
+            shortLabel: t('伴生'),
+            desc: t('主回复走 ST 原生管线；保留后台触发、世界书覆写与状态胶囊。'),
+        },
+        takeover: {
+            label: t('完全接管'),
+            shortLabel: t('接管'),
+            desc: t('ST-Agentic 全链路接管单聊：三层 KV Cache、VFS 工具与 0ms 流式上屏。'),
+        },
+    };
+}
 
 const EXTENSIONS_CARD_STYLES = `
 .agentic_settings .ag-ext-content {
@@ -113,13 +116,15 @@ export function ExtensionsSettingsCard({
     store: propStore,
     className,
 }: ExtensionsSettingsCardProps) {
+    const { locale } = useI18n();
     const store = propStore ?? getDefaultAppStore();
     const runMode = useWidgetStoreSlice(store, (s) => s.runMode);
     const currentPresetId = useWidgetStoreSlice(store, (s) => s.settings.currentPresetId);
     const presets = useWidgetStoreSlice(store, (s) => s.settings.presets);
 
     const presetList = useMemo(() => Object.values(presets), [presets]);
-    const modeMeta = RUN_MODE_META[runMode];
+    const runModeMetaMap = useMemo(() => getRunModeMeta(), [locale]);
+    const modeMeta = runModeMetaMap[runMode];
 
     return (
         <div
@@ -142,11 +147,11 @@ export function ExtensionsSettingsCard({
 
                 <div class="inline-drawer-content">
                     <div class="ag-ext-content">
-                        <label>运行模式</label>
+                        <label>{t('运行模式')}</label>
                         <div
                             class="flex-container flexGap5 ag-ext-modes"
                             role="group"
-                            aria-label="ST-Agentic 运行模式"
+                            aria-label={t('ST-Agentic 运行模式')}
                         >
                             {(['off', 'companion', 'takeover'] as const).map((mode) => {
                                 const active = runMode === mode;
@@ -167,7 +172,7 @@ export function ExtensionsSettingsCard({
                                             }
                                         }}
                                     >
-                                        {RUN_MODE_META[mode].shortLabel}
+                                        {runModeMetaMap[mode].shortLabel}
                                     </div>
                                 );
                             })}
@@ -175,7 +180,7 @@ export function ExtensionsSettingsCard({
 
                         <small class="ag-ext-desc">{modeMeta.desc}</small>
 
-                        <label for="agentic_ext_preset_select">当前预设</label>
+                        <label for="agentic_ext_preset_select">{t('当前预设')}</label>
                         <select
                             id="agentic_ext_preset_select"
                             class="text_pole ag-ext-select"
@@ -204,7 +209,7 @@ export function ExtensionsSettingsCard({
                             }}
                         >
                             <i class="fa-solid fa-sliders" aria-hidden="true" />
-                            <span>打开控制台</span>
+                            <span>{t('打开控制台')}</span>
                         </div>
                     </div>
                 </div>
@@ -245,30 +250,29 @@ export interface ExtensionsMenuOptions {
     onAction?: (action: ExtensionsMenuActionId) => void;
 }
 
-/**
- * Pure DOM helper building SillyTavern `#extensionsMenu` wand menu items
- * matching native `.list-group-item` / `fa-solid` / `.extensionsMenuExtensionButton` markup:
- * - `打开 Agentic 助手` -> opens console directly on `'assistant'`
- * - `重新运行后置触发` -> calls `services.rerunAfterTurn()` via `store.rerunAfterTurn()`
- */
-export function buildExtensionsMenuItems(
+interface BuiltMenuItem {
+    row: HTMLElement;
+    updateLabels: () => void;
+}
+
+function buildExtensionsMenuItemEntries(
     store: AppStore = getDefaultAppStore(),
     options: ExtensionsMenuOptions = {},
-): HTMLElement[] {
+): BuiltMenuItem[] {
     const specs: Array<{
         id: string;
         action: ExtensionsMenuActionId;
         iconClass: string;
-        label: string;
-        title: string;
+        getLabel: () => string;
+        getTitle: () => string;
         run: () => void;
     }> = [
         {
             id: 'agentic_menu_assistant',
             action: 'assistant',
             iconClass: 'fa-robot',
-            label: '打开 Agentic 助手',
-            title: '打开 ST-Agentic 独立助手工作台（4 档权限模式 · 0 占用主线上下文）',
+            getLabel: () => t('打开 Agentic 助手'),
+            getTitle: () => t('打开 ST-Agentic 独立助手工作台（4 档权限模式 · 0 占用主线上下文）'),
             run: () => {
                 const target = options.target ?? store.getSnapshot().activeTarget;
                 store.openConsole('assistant', {
@@ -282,12 +286,12 @@ export function buildExtensionsMenuItems(
             id: 'agentic_menu_rerun_after',
             action: 'rerun_after_turn',
             iconClass: 'fa-rotate-right',
-            label: '重新运行后置触发',
-            title: '对当前楼层重新运行 after_turn 后台触发器',
+            getLabel: () => t('重新运行后置触发'),
+            getTitle: () => t('对当前楼层重新运行 after_turn 后台触发器'),
             run: () => {
                 void store.rerunAfterTurn(options.target).catch((error) => {
                     const msg = error instanceof Error ? error.message : String(error);
-                    store.pushToast(`重新运行后置触发失败：${msg}`, 'error');
+                    store.pushToast(t('重新运行后置触发失败：{error}', { error: msg }), 'error');
                 });
                 options.onAction?.('rerun_after_turn');
             },
@@ -301,13 +305,17 @@ export function buildExtensionsMenuItems(
         row.setAttribute('data-agentic-menu-item', spec.action);
         row.setAttribute('role', 'listitem');
         row.tabIndex = 0;
-        row.title = spec.title;
 
         const iconBox = document.createElement('div');
         iconBox.className = `fa-fw fa-solid ${spec.iconClass} extensionsMenuExtensionButton`;
 
         const labelSpan = document.createElement('span');
-        labelSpan.textContent = spec.label;
+
+        const updateLabels = () => {
+            row.title = spec.getTitle();
+            labelSpan.textContent = spec.getLabel();
+        };
+        updateLabels();
 
         row.append(iconBox, labelSpan);
         row.addEventListener('click', () => {
@@ -320,8 +328,21 @@ export function buildExtensionsMenuItems(
             }
         });
 
-        return row;
+        return { row, updateLabels };
     });
+}
+
+/**
+ * Pure DOM helper building SillyTavern `#extensionsMenu` wand menu items
+ * matching native `.list-group-item` / `fa-solid` / `.extensionsMenuExtensionButton` markup:
+ * - `打开 Agentic 助手` -> opens console directly on `'assistant'`
+ * - `重新运行后置触发` -> calls `services.rerunAfterTurn()` via `store.rerunAfterTurn()`
+ */
+export function buildExtensionsMenuItems(
+    store: AppStore = getDefaultAppStore(),
+    options: ExtensionsMenuOptions = {},
+): HTMLElement[] {
+    return buildExtensionsMenuItemEntries(store, options).map((entry) => entry.row);
 }
 
 /**
@@ -337,10 +358,15 @@ export function mountExtensionsMenuItems(
         .querySelectorAll('[data-agentic-menu-item]')
         .forEach((existing) => existing.remove());
 
-    const items = buildExtensionsMenuItems(store, options);
-    items.forEach((item) => container.appendChild(item));
+    const entries = buildExtensionsMenuItemEntries(store, options);
+    entries.forEach((entry) => container.appendChild(entry.row));
+
+    const unsubscribeLocale = subscribeLocale(() => {
+        entries.forEach((entry) => entry.updateLabels());
+    });
 
     return () => {
-        items.forEach((item) => item.remove());
+        unsubscribeLocale();
+        entries.forEach((entry) => entry.row.remove());
     };
 }
