@@ -49,6 +49,7 @@ import {
     IconPlus,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import {
     type ConsoleViewProps,
     useAppStore,
@@ -62,11 +63,11 @@ import {
     useDraftString,
 } from './studio-helpers';
 
-const DEFAULT_SAMPLE_TEXT = `<think>
-用户正在调查井沿刻痕，应先读取银莲花设定。
-</think>
-夜风穿过竹梢，石井边缘浮现半枚银莲花印记。
-<!-- status: {"hp":84,"location":"听竹小筑"} -->`;
+function getDefaultSampleText(): string {
+    return t(
+        '<think>\n用户正在调查井沿刻痕，应先读取银莲花设定。\n</think>\n夜风穿过竹梢，石井边缘浮现半枚银莲花印记。\n<!-- status: {"hp":84,"location":"听竹小筑"} -->',
+    );
+}
 
 interface HighlightSegment {
     text: string;
@@ -124,11 +125,13 @@ function collectHighlightSegments(
 
 const ALL_REGEX_STAGES: readonly RegexStage[] = ['display', 'ingest', 'lore_read', 'compact'];
 
-const REGEX_SCOPE_OPTIONS: ReadonlyArray<{ value: RegexScope; label: string }> = [
-    { value: 'main', label: '主线对话 (main)' },
-    { value: 'workbench', label: '工作台(助手) (workbench)' },
-    { value: 'sidegen', label: '支线对话 (sidegen)' },
-];
+function getRegexScopeOptions(): ReadonlyArray<{ value: RegexScope; label: string }> {
+    return [
+        { value: 'main', label: t('主线对话 (main)') },
+        { value: 'workbench', label: t('工作台(助手) (workbench)') },
+        { value: 'sidegen', label: t('支线对话 (sidegen)') },
+    ];
+}
 
 function getRuleScope(rule: RegexRule): RegexScope {
     const raw = rule.scope;
@@ -140,12 +143,12 @@ function getRuleScope(rule: RegexRule): RegexScope {
 
 function scopeShortLabel(scope: RegexScope): string {
     if (scope === 'workbench') {
-        return '工作台(助手)';
+        return t('工作台(助手)');
     }
     if (scope === 'sidegen') {
-        return '支线对话';
+        return t('支线对话');
     }
-    return '主线对话';
+    return t('主线对话');
 }
 
 interface RegexStageMeta {
@@ -156,36 +159,38 @@ interface RegexStageMeta {
     tone: BadgeTone;
 }
 
-const REGEX_STAGE_META: Record<RegexStage, RegexStageMeta> = {
-    display: {
-        value: 'display',
-        label: '展示清洗',
-        shortLabel: '展示清洗',
-        description: '仅在界面展示时替换，不改写发给 AI 的持久历史',
-        tone: 'success',
-    },
-    ingest: {
-        value: 'ingest',
-        label: '入库清洗',
-        shortLabel: '入库清洗',
-        description: '消息进入上下文轨时清洗一次并固化，保持缓存命中',
-        tone: 'primary',
-    },
-    lore_read: {
-        value: 'lore_read',
-        label: '世界书读取清洗',
-        shortLabel: '世界书读取',
-        description: '读取世界书条目并完成模板求值后执行清洗',
-        tone: 'warning',
-    },
-    compact: {
-        value: 'compact',
-        label: '历史归档过滤',
-        shortLabel: '历史归档过滤',
-        description: '高水位分块归档至历史记录及生成摘要前过滤冗余内容',
-        tone: 'neutral',
-    },
-};
+function getRegexStageMeta(): Record<RegexStage, RegexStageMeta> {
+    return {
+        display: {
+            value: 'display',
+            label: t('展示清洗'),
+            shortLabel: t('展示清洗'),
+            description: t('仅在界面展示时替换，不改写发给 AI 的持久历史'),
+            tone: 'success',
+        },
+        ingest: {
+            value: 'ingest',
+            label: t('入库清洗'),
+            shortLabel: t('入库清洗'),
+            description: t('消息进入上下文轨时清洗一次并固化，保持缓存命中'),
+            tone: 'primary',
+        },
+        lore_read: {
+            value: 'lore_read',
+            label: t('世界书读取清洗'),
+            shortLabel: t('世界书读取'),
+            description: t('读取世界书条目并完成模板求值后执行清洗'),
+            tone: 'warning',
+        },
+        compact: {
+            value: 'compact',
+            label: t('历史归档过滤'),
+            shortLabel: t('历史归档过滤'),
+            description: t('高水位分块归档至历史记录及生成摘要前过滤冗余内容'),
+            tone: 'neutral',
+        },
+    };
+}
 
 function getRuleStages(rule: Pick<RegexRule, 'stage' | 'stages'>): RegexStage[] {
     if (Array.isArray(rule.stages) && rule.stages.length > 0) {
@@ -203,25 +208,25 @@ function getRuleStages(rule: Pick<RegexRule, 'stage' | 'stages'>): RegexStage[] 
 }
 
 function stageTone(stage: RegexStage): BadgeTone {
-    return REGEX_STAGE_META[stage]?.tone ?? 'neutral';
+    return getRegexStageMeta()[stage]?.tone ?? 'neutral';
 }
 
 function stageLabel(stage: RegexStage): string {
-    return REGEX_STAGE_META[stage]?.label ?? stage;
+    return getRegexStageMeta()[stage]?.label ?? stage;
 }
 
 function stageShortLabel(stage: RegexStage): string {
-    return REGEX_STAGE_META[stage]?.shortLabel ?? stage;
+    return getRegexStageMeta()[stage]?.shortLabel ?? stage;
 }
 
 function senderLabel(sender: RegexSender): string {
     if (sender === 'user') {
-        return '用户消息';
+        return t('用户消息');
     }
     if (sender === 'lore') {
-        return '世界书';
+        return t('世界书');
     }
-    return '助手回复';
+    return t('助手回复');
 }
 
 interface RegexLiveComparisonProps {
@@ -243,6 +248,7 @@ function RegexLiveComparison({
     sender,
     previewMode,
 }: RegexLiveComparisonProps) {
+    useI18n();
     const compiled = useMemo(() => compileRegexPattern(rule.pattern), [rule.pattern]);
     const singleResult = useMemo(
         () => testRegexRule({ pattern: rule.pattern, replace: rule.replace }, sampleText),
@@ -293,40 +299,55 @@ function RegexLiveComparison({
         <div class="ag-stack-v">
             <div class="ag-row-wrap">
                 {!singleResult.valid ? (
-                    <Badge tone="error">语法错误：{singleResult.error}</Badge>
+                    <Badge tone="error">
+                        {t('语法错误：{error}', { error: singleResult.error ?? '' })}
+                    </Badge>
                 ) : (
                     <Badge tone={singleResult.matched ? 'success' : 'neutral'}>
                         {singleResult.matched
-                            ? `命中 ${highlights.matchCount} 处`
-                            : '未命中样本'}
+                            ? t('命中 {count} 处', { count: highlights.matchCount })
+                            : t('未命中样本')}
                     </Badge>
                 )}
                 <Badge tone={wouldRunInPipeline ? 'primary' : 'warning'}>
                     {wouldRunInPipeline
                         ? previewStage === 'lore_read'
-                            ? `当前「${previewStageName} · ${previewSenderName}」生效`
-                            : `当前「${previewStageName} · ${previewScopeName} · ${previewSenderName}」生效`
+                            ? t('当前「{stage} · {sender}」生效', {
+                                stage: previewStageName,
+                                sender: previewSenderName,
+                            })
+                            : t('当前「{stage} · {scope} · {sender}」生效', {
+                                stage: previewStageName,
+                                scope: previewScopeName,
+                                sender: previewSenderName,
+                            })
                         : !matchesSelectedStage
-                            ? `当前规则未勾选「${previewStageName}」阶段`
+                            ? t('当前规则未勾选「{stage}」阶段', { stage: previewStageName })
                             : !matchesSelectedScope
-                                ? `当前规则生效场景为「${scopeShortLabel(ruleScope)}」，不在「${previewScopeName}」触发`
-                                : `当前「${previewStageName} · ${previewSenderName}」不触发（受启用或来源开关过滤）`}
+                                ? t('当前规则生效场景为「{ruleScope}」，不在「{previewScope}」触发', {
+                                    ruleScope: scopeShortLabel(ruleScope),
+                                    previewScope: previewScopeName,
+                                })
+                                : t('当前「{stage} · {sender}」不触发（受启用或来源开关过滤）', {
+                                    stage: previewStageName,
+                                    sender: previewSenderName,
+                                })}
                 </Badge>
                 {compiled.ok && compiled.isLiteral ? (
-                    <Badge tone="neutral">纯文本字面匹配</Badge>
+                    <Badge tone="neutral">{t('纯文本字面匹配')}</Badge>
                 ) : null}
             </div>
 
             {!singleResult.valid && singleResult.error ? (
                 <div class="ag-banner ag-banner-error">
-                    正则语法错误：{singleResult.error}
+                    {t('正则语法错误：{error}', { error: singleResult.error })}
                 </div>
             ) : null}
 
             <div class="ag-grid-2">
                 <div style={{ minWidth: 0 }}>
                     <div class="ag-field-label" style={{ marginBottom: '6px' }}>
-                        样本命中高亮
+                        {t('样本命中高亮')}
                     </div>
                     <pre class="ag-pre" style={{ minHeight: '110px' }}>
                         {highlights.segments.map((seg, idx) =>
@@ -354,9 +375,12 @@ function RegexLiveComparison({
                     <div class="ag-field-label" style={{ marginBottom: '6px' }}>
                         {previewMode === 'stage_pipeline'
                             ? previewStage === 'lore_read'
-                                ? `阶段管线串联输出（${previewStageName}）`
-                                : `阶段管线串联输出（${previewStageName}） · ${previewScopeName}`
-                            : '单条规则替换后输出'}
+                                ? t('阶段管线串联输出（{stage}）', { stage: previewStageName })
+                                : t('阶段管线串联输出（{stage}） · {scope}', {
+                                    stage: previewStageName,
+                                    scope: previewScopeName,
+                                })
+                            : t('单条规则替换后输出')}
                     </div>
                     <pre
                         class="ag-pre"
@@ -419,6 +443,7 @@ function RegexRuleListItem({
  * JSON import/export and a focus-preserving live sample replacement comparison pane.
  */
 export function RegexView(props: Partial<ConsoleViewProps> = {}) {
+    const { locale } = useI18n();
     const ctxStore = useAppStoreInstance();
     const detectedMobile = useIsMobileViewport();
     const store = props.store ?? ctxStore;
@@ -435,7 +460,13 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
     const [searchOpen, setSearchOpen] = useState(false);
 
     // Live test state kept local so typing in pattern/replace/sample never remounts inputs.
-    const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_TEXT);
+    const [sampleText, setSampleText] = useState(() => getDefaultSampleText());
+    const sampleDirtyRef = useRef(false);
+    useEffect(() => {
+        if (!sampleDirtyRef.current) {
+            setSampleText(getDefaultSampleText());
+        }
+    }, [locale]);
     const [previewStage, setPreviewStage] = useState<RegexStage>(() => {
         const firstRule = activePreset.regexRules[0];
         return firstRule ? getRuleStages(firstRule)[0] : 'display';
@@ -537,7 +568,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         );
         const created: RegexRule = {
             id,
-            name: `新正则规则 ${activePreset.regexRules.length + 1}`,
+            name: t('新正则规则 {index}', { index: activePreset.regexRules.length + 1 }),
             pattern: '/<!--([\\s\\S]*?)-->/g',
             replace: '',
             stage: 'display',
@@ -554,15 +585,15 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         if (isMobile) {
             setDetailOpen(true);
         }
-        store.pushToast(`已添加正则规则：${created.name}`, 'success');
+        store.pushToast(t('已添加正则规则：{name}', { name: created.name }), 'success');
     };
 
     const handleDeleteRule = (rule: RegexRule) => {
         store.openModal({
             kind: 'confirm',
-            title: '删除正则规则确认',
-            message: `确定删除正则规则「${rule.name}」吗？`,
-            confirmLabel: '确认删除',
+            title: t('删除正则规则确认'),
+            message: t('确定删除正则规则「{name}」吗？', { name: rule.name }),
+            confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: () => {
                 mutatePreset((preset) => ({
@@ -570,7 +601,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                     regexRules: preset.regexRules.filter((r) => r.id !== rule.id),
                 }));
                 setDetailOpen(false);
-                store.pushToast(`已删除正则规则：${rule.name}`, 'warning');
+                store.pushToast(t('已删除正则规则：{name}', { name: rule.name }), 'warning');
             },
         });
     };
@@ -580,13 +611,13 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         if (copyOnly) {
             const ok = await copyTextToClipboard(json);
             store.pushToast(
-                ok ? '已复制正则规则列表 JSON' : '剪贴板不可用',
+                ok ? t('已复制正则规则列表 JSON') : t('剪贴板不可用'),
                 ok ? 'success' : 'warning',
             );
         } else {
             const safeName = (activePreset.name || 'preset').replace(/[^\w.-]+/g, '_');
             downloadTextFile(`${safeName}_regex_rules.json`, json);
-            store.pushToast('已导出正则规则 JSON 文件', 'success');
+            store.pushToast(t('已导出正则规则 JSON 文件'), 'success');
         }
     };
 
@@ -604,7 +635,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
             } else if (isPlainRecord(parsed) && isPlainRecord(parsed.preset) && Array.isArray(parsed.preset.regexRules)) {
                 rawArray = parsed.preset.regexRules;
             } else {
-                throw new Error('需要 RegexRule 数组或包含 regexRules 字段的 JSON 对象');
+                throw new Error(t('需要 RegexRule 数组或包含 regexRules 字段的 JSON 对象'));
             }
 
             const existingIds =
@@ -618,7 +649,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                     const normalized = normalizeRegexRule(
                         item,
                         `regex_${idx + 1}`,
-                        `导入正则 ${idx + 1}`,
+                        t('导入正则 {index}', { index: idx + 1 }),
                     );
                     const uniqueId = usedIds.has(normalized.id)
                         ? allocateUniqueId(normalized.id, usedIds, 'regex')
@@ -631,7 +662,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                 });
 
             if (imported.length === 0) {
-                throw new Error('未在 JSON 中找到有效的正则规则对象');
+                throw new Error(t('未在 JSON 中找到有效的正则规则对象'));
             }
 
             mutatePreset((preset) => ({
@@ -644,7 +675,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
             setSelectedRuleId(imported[0].id);
             setImportModalOpen(false);
             setImportJsonText('');
-            store.pushToast(`成功导入 ${imported.length} 条正则规则`, 'success');
+            store.pushToast(t('成功导入 {count} 条正则规则', { count: imported.length }), 'success');
         } catch (error) {
             setImportError(error instanceof Error ? error.message : String(error));
         }
@@ -691,19 +722,27 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         }
     };
 
+    const regexScopeOptions = useMemo(() => getRegexScopeOptions(), [locale]);
+    const regexStageMeta = useMemo(() => getRegexStageMeta(), [locale]);
+    const listSep = t('、');
+    const semiSep = t('；');
+
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px' }}>
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                    正则规则 ({searchQuery.trim()
-                        ? `${filteredRegexItems.length}/${activePreset.regexRules.length}`
-                        : activePreset.regexRules.length})
+                    {searchQuery.trim()
+                        ? t('正则规则 ({shown}/{total})', {
+                            shown: filteredRegexItems.length,
+                            total: activePreset.regexRules.length,
+                        })
+                        : t('正则规则 ({count})', { count: activePreset.regexRules.length })}
                 </span>
                 <div class="ag-row" style={{ gap: '6px' }}>
                     <SearchToggleButton
                         expanded={searchOpen || searchQuery.length > 0}
                         hasQuery={searchQuery.length > 0}
-                        ariaLabel="搜索正则规则"
+                        ariaLabel={t('搜索正则规则')}
                         onToggle={handleToggleSearch}
                     />
                     <Button
@@ -712,7 +751,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         icon={<IconPlus size={14} />}
                         onClick={handleAddRule}
                     >
-                        新增规则
+                        {t('新增规则')}
                     </Button>
                 </div>
             </div>
@@ -723,8 +762,8 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                 expanded={searchOpen}
                 onExpandedChange={setSearchOpen}
                 hideToggle
-                ariaLabel="搜索正则规则"
-                placeholder="按名称、查找正则或替换内容搜索..."
+                ariaLabel={t('搜索正则规则')}
+                placeholder={t('按名称、查找正则或替换内容搜索...')}
             />
 
             <div class="ag-row-wrap">
@@ -737,7 +776,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         setImportModalOpen(true);
                     }}
                 >
-                    导入 JSON
+                    {t('导入 JSON')}
                 </Button>
                 <Button
                     size="sm"
@@ -746,7 +785,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                     disabled={activePreset.regexRules.length === 0}
                     onClick={() => void handleExportJson(false)}
                 >
-                    导出
+                    {t('导出')}
                 </Button>
                 <Button
                     size="sm"
@@ -755,20 +794,20 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                     disabled={activePreset.regexRules.length === 0}
                     onClick={() => void handleExportJson(true)}
                 >
-                    复制
+                    {t('复制')}
                 </Button>
             </div>
 
             <div class="ag-list" style={{ padding: 0 }}>
                 {activePreset.regexRules.length === 0 ? (
                     <EmptyState
-                        title="暂无正则规则"
-                        description="点击上方「新增规则」创建展示清洗、入库清洗、世界书读取清洗或历史归档过滤规则。"
+                        title={t('暂无正则规则')}
+                        description={t('点击上方「新增规则」创建展示清洗、入库清洗、世界书读取清洗或历史归档过滤规则。')}
                     />
                 ) : filteredRegexItems.length === 0 ? (
                     <EmptyState
-                        title="没有匹配的正则规则"
-                        description="请尝试更换或清空搜索关键词。"
+                        title={t('没有匹配的正则规则')}
+                        description={t('请尝试更换或清空搜索关键词。')}
                     />
                 ) : (
                     filteredRegexItems.map(({ rule, originalIndex: index }) => {
@@ -792,18 +831,18 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 isMobile={isMobile}
                                 onSelect={selectRule}
                                 getContextMenu={() => ({
-                                    ariaLabel: `正则规则 ${rule.name} 操作菜单`,
+                                    ariaLabel: t('正则规则 {name} 操作菜单', { name: rule.name }),
                                     headerLabel: rule.name,
                                     items: [
                                         {
                                             id: 'edit',
-                                            label: '编辑规则',
+                                            label: t('编辑规则'),
                                             icon: <IconEdit size={15} />,
                                             onSelect: selectRule,
                                         },
                                         {
                                             id: 'toggle-enabled',
-                                            label: rule.enabled ? '停用规则' : '启用规则',
+                                            label: rule.enabled ? t('停用规则') : t('启用规则'),
                                             checked: rule.enabled,
                                             onSelect: () => {
                                                 mutatePreset((preset) => ({
@@ -815,14 +854,16 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                                     ),
                                                 }));
                                                 store.pushToast(
-                                                    `${rule.enabled ? '已停用' : '已启用'}正则规则：${rule.name}`,
+                                                    rule.enabled
+                                                        ? t('已停用正则规则：{name}', { name: rule.name })
+                                                        : t('已启用正则规则：{name}', { name: rule.name }),
                                                     'primary',
                                                 );
                                             },
                                         },
                                         {
                                             id: 'duplicate',
-                                            label: '复制规则',
+                                            label: t('复制规则'),
                                             icon: <IconCopy size={15} />,
                                             onSelect: () => {
                                                 const copyId = allocateUniqueId(
@@ -833,7 +874,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                                 const clone: RegexRule = {
                                                     ...rule,
                                                     id: copyId,
-                                                    name: `${rule.name} (副本)`,
+                                                    name: t('{name} (副本)', { name: rule.name }),
                                                     ...(rule.stages
                                                         ? { stages: [...rule.stages] }
                                                         : {}),
@@ -845,15 +886,15 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                                 });
                                                 setSelectedRuleId(clone.id);
                                                 store.pushToast(
-                                                    `已复制正则规则：${clone.name}`,
+                                                    t('已复制正则规则：{name}', { name: clone.name }),
                                                     'success',
                                                 );
                                             },
                                         },
                                         {
                                             id: 'move-top',
-                                            label: '置顶',
-                                            sectionLabel: '排序',
+                                            label: t('置顶'),
+                                            sectionLabel: t('排序'),
                                             separatorBefore: true,
                                             icon: <IconChevronsUp size={15} />,
                                             disabled: index <= 0,
@@ -869,7 +910,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         },
                                         {
                                             id: 'move-up',
-                                            label: '上移一位',
+                                            label: t('上移一位'),
                                             icon: <IconArrowUp size={15} />,
                                             disabled: index <= 0,
                                             onSelect: () =>
@@ -884,7 +925,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         },
                                         {
                                             id: 'move-down',
-                                            label: '下移一位',
+                                            label: t('下移一位'),
                                             icon: <IconArrowDown size={15} />,
                                             disabled: index >= totalCount - 1,
                                             onSelect: () =>
@@ -899,7 +940,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         },
                                         {
                                             id: 'move-bottom',
-                                            label: '置底',
+                                            label: t('置底'),
                                             icon: <IconChevronsDown size={15} />,
                                             disabled: index >= totalCount - 1,
                                             onSelect: () =>
@@ -914,14 +955,14 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         },
                                         {
                                             id: 'copy-pattern',
-                                            label: '复制正则表达式',
+                                            label: t('复制正则表达式'),
                                             separatorBefore: true,
                                             icon: <IconCopy size={15} />,
                                             disabled: !rule.pattern,
                                             onSelect: () => {
                                                 void copyTextToClipboard(rule.pattern).then((ok) => {
                                                     store.pushToast(
-                                                        ok ? '已复制正则表达式' : '剪贴板不可用',
+                                                        ok ? t('已复制正则表达式') : t('剪贴板不可用'),
                                                         ok ? 'success' : 'warning',
                                                     );
                                                 });
@@ -929,7 +970,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         },
                                         {
                                             id: 'export-single',
-                                            label: '导出单条规则 JSON',
+                                            label: t('导出单条规则 JSON'),
                                             icon: <IconExport size={15} />,
                                             onSelect: () => {
                                                 const safeName = (rule.name || rule.id).replace(
@@ -941,14 +982,14 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                                     JSON.stringify(rule, null, 2),
                                                 );
                                                 store.pushToast(
-                                                    `已导出 ${rule.name}`,
+                                                    t('已导出 {name}', { name: rule.name }),
                                                     'success',
                                                 );
                                             },
                                         },
                                         {
                                             id: 'delete',
-                                            label: '删除规则',
+                                            label: t('删除规则'),
                                             separatorBefore: true,
                                             danger: true,
                                             icon: <IconTrash size={15} />,
@@ -964,7 +1005,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                     <span
                                         class="ag-row-wrap"
                                         style={{ gap: '4px' }}
-                                        title={stages.map((s) => `${stageLabel(s)} (${s})`).join('、')}
+                                        title={stages.map((s) => `${stageLabel(s)} (${s})`).join(listSep)}
                                     >
                                         {getRuleScope(rule) !== 'main' ? (
                                             <Badge tone="primary">
@@ -983,7 +1024,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 </div>
                                 <div class="ag-list-item-meta">
                                     <span class="ag-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {rule.pattern || '(空模式)'}
+                                        {rule.pattern || t('(空模式)')}
                                     </span>
                                 </div>
                             </RegexRuleListItem>
@@ -1014,7 +1055,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         const current = getRuleStages(activeRule);
         const alreadySelected = current.includes(targetStage);
         if (alreadySelected && current.length <= 1) {
-            store.pushToast('每条规则至少需保留一个生效阶段', 'warning');
+            store.pushToast(t('每条规则至少需保留一个生效阶段'), 'warning');
             return;
         }
         const nextStages = alreadySelected
@@ -1062,7 +1103,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             ) : null}
                         </span>
                     }
-                    subtitle="独立正则过滤引擎（按阶段精准清洗，不回改历史前缀以守护缓存命中）"
+                    subtitle={t('独立正则过滤引擎（按阶段精准清洗，不回改历史前缀以守护缓存命中）')}
                     actions={
                         <div class="ag-row-wrap">
                             <ToggleSwitch
@@ -1070,12 +1111,12 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 onChange={(enabled) =>
                                     mutateActiveRule((r) => ({ ...r, enabled }))
                                 }
-                                label={activeRule.enabled ? '已启用' : '已停用'}
+                                label={activeRule.enabled ? t('已启用') : t('已停用')}
                             />
                             <Button
                                 size="sm"
                                 variant="secondary"
-                                ariaLabel="上移正则规则"
+                                ariaLabel={t('上移正则规则')}
                                 disabled={activeIndex <= 0}
                                 icon={<IconArrowUp size={14} />}
                                 onClick={() =>
@@ -1092,7 +1133,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             <Button
                                 size="sm"
                                 variant="secondary"
-                                ariaLabel="下移正则规则"
+                                ariaLabel={t('下移正则规则')}
                                 disabled={
                                     activeIndex < 0
                                     || activeIndex >= activePreset.regexRules.length - 1
@@ -1115,25 +1156,31 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 icon={<IconTrash size={14} />}
                                 onClick={() => handleDeleteRule(activeRule)}
                             >
-                                删除
+                                {t('删除')}
                             </Button>
                         </div>
                     }
                 >
                     <div class="ag-stack-v">
                         <FormField
-                            label="生效阶段（可多选）"
+                            label={t('生效阶段（可多选）')}
                             hint={activeStages
-                                .map((s) => `${stageLabel(s)} (${s})：${REGEX_STAGE_META[s].description}`)
-                                .join('；')}
+                                .map((s) =>
+                                    t('{label} ({stage})：{desc}', {
+                                        label: stageLabel(s),
+                                        stage: s,
+                                        desc: regexStageMeta[s].description,
+                                    }),
+                                )
+                                .join(semiSep)}
                         >
                             <div
                                 class="ag-row-wrap"
                                 role="group"
-                                aria-label="生效阶段选择"
+                                aria-label={t('生效阶段选择')}
                             >
                                 {ALL_REGEX_STAGES.map((stage) => {
-                                    const meta = REGEX_STAGE_META[stage];
+                                    const meta = regexStageMeta[stage];
                                     const selected = activeStages.includes(stage);
                                     return (
                                         <button
@@ -1141,7 +1188,11 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                             type="button"
                                             aria-pressed={selected}
                                             data-regex-stage-toggle={stage}
-                                            title={`${meta.label} (${meta.value})：${meta.description}`}
+                                            title={t('{label} ({stage})：{desc}', {
+                                                label: meta.label,
+                                                stage: meta.value,
+                                                desc: meta.description,
+                                            })}
                                             class={
                                                 selected
                                                     ? 'ag-btn ag-btn-secondary ag-btn-sm ag-btn-active'
@@ -1157,19 +1208,19 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         </FormField>
 
                         <FormField
-                            label="生效场景"
+                            label={t('生效场景')}
                             htmlFor="regex-scope-select"
                             hint={
                                 hasLoreStage && !hasChatStage
-                                    ? '世界书读取清洗 (lore_read) 跨场景生效；若同时勾选展示、入库或归档阶段，则按此处所选对话场景生效'
-                                    : '单选生效场景：默认主线对话，也可切换为工作台(助手)或支线对话'
+                                    ? t('世界书读取清洗 (lore_read) 跨场景生效；若同时勾选展示、入库或归档阶段，则按此处所选对话场景生效')
+                                    : t('单选生效场景：默认主线对话，也可切换为工作台(助手)或支线对话')
                             }
                         >
                             <SelectInput<RegexScope>
                                 id="regex-scope-select"
-                                ariaLabel="生效场景"
+                                ariaLabel={t('生效场景')}
                                 value={activeScope}
-                                options={REGEX_SCOPE_OPTIONS}
+                                options={regexScopeOptions}
                                 onChange={(nextScope) => {
                                     mutateActiveRule((r) => ({ ...r, scope: nextScope }));
                                     setPreviewScope(nextScope);
@@ -1178,7 +1229,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         </FormField>
 
                         <div class="ag-grid-2">
-                            <FormField label="规则名称" required>
+                            <FormField label={t('规则名称')} required>
                                 <TextInput
                                     id="regex-name-input"
                                     value={nameDraft.value}
@@ -1188,8 +1239,8 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="查找正则"
-                                hint="支持 /pattern/gimsuy 语法；不含首尾斜杠则按纯文本字面匹配"
+                                label={t('查找正则')}
+                                hint={t('支持 /pattern/gimsuy 语法；不含首尾斜杠则按纯文本字面匹配')}
                             >
                                 <TextInput
                                     id="regex-pattern-input"
@@ -1203,14 +1254,14 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         </div>
 
                         <FormField
-                            label="替换为"
-                            hint="支持 $1、$2、$<name> 捕获组引用；留空即删除匹配片段"
+                            label={t('替换为')}
+                            hint={t('支持 $1、$2、$<name> 捕获组引用；留空即删除匹配片段')}
                         >
                             <TextInput
                                 id="regex-replace-input"
                                 className="ag-mono"
                                 value={replaceDraft.value}
-                                placeholder="[思考已折叠: $1]"
+                                placeholder={t('[思考已折叠: $1]')}
                                 onInput={replaceDraft.onInput}
                                 onChange={replaceDraft.onChange}
                             />
@@ -1223,24 +1274,28 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                     onChange={(applyToUser) =>
                                         mutateActiveRule((r) => ({ ...r, applyToUser }))
                                     }
-                                    label="作用于用户消息"
-                                    description="applyToUser · 展示、入库或历史归档过滤用户楼层时匹配"
+                                    label={t('作用于用户消息')}
+                                    description={t('applyToUser · 展示、入库或历史归档过滤用户楼层时匹配')}
                                 />
                                 <ToggleSwitch
                                     checked={activeRule.applyToAssistant}
                                     onChange={(applyToAssistant) =>
                                         mutateActiveRule((r) => ({ ...r, applyToAssistant }))
                                     }
-                                    label="作用于助手回复"
-                                    description="applyToAssistant · 展示、入库或历史归档过滤助手回复时匹配"
+                                    label={t('作用于助手回复')}
+                                    description={t('applyToAssistant · 展示、入库或历史归档过滤助手回复时匹配')}
                                 />
                             </div>
                         ) : null}
 
                         {hasLoreStage ? (
                             <div class="ag-banner ag-banner-warning">
-                                <strong>世界书读取清洗</strong>（<span class="ag-mono">lore_read</span>）在读取{' '}
-                                <span class="ag-mono">/lorebooks/*</span> 并完成宏与模板求值后执行，不受用户/助手来源开关限制。
+                                <strong>{t('世界书读取清洗')}</strong>
+                                {t('（')}
+                                <span class="ag-mono">lore_read</span>
+                                {t('）在读取')}{' '}
+                                <span class="ag-mono">/lorebooks/*</span>{' '}
+                                {t('并完成宏与模板求值后执行，不受用户/助手来源开关限制。')}
                             </div>
                         ) : null}
                     </div>
@@ -1248,15 +1303,15 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Focus-Preserving Live Sample Comparison Pane */}
                 <Card
-                    title="实时正则替换对比测试"
-                    subtitle="支持按阶段（含历史归档过滤）和消息来源即时预览单条规则或完整管线效果"
+                    title={t('实时正则替换对比测试')}
+                    subtitle={t('支持按阶段（含历史归档过滤）和消息来源即时预览单条规则或完整管线效果')}
                     actions={
                         <SegmentedControl<'single' | 'stage_pipeline'>
-                            ariaLabel="正则预览模式"
+                            ariaLabel={t('正则预览模式')}
                             value={previewMode}
                             options={[
-                                { value: 'single', label: '单条规则测试' },
-                                { value: 'stage_pipeline', label: '同阶段串联' },
+                                { value: 'single', label: t('单条规则测试') },
+                                { value: 'stage_pipeline', label: t('同阶段串联') },
                             ]}
                             onChange={setPreviewMode}
                         />
@@ -1264,10 +1319,10 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                 >
                     <div class="ag-stack-v">
                         <div class="ag-grid-2">
-                            <FormField label="测试阶段" htmlFor="regex-preview-stage-select">
+                            <FormField label={t('测试阶段')} htmlFor="regex-preview-stage-select">
                                 <SelectInput<RegexStage>
                                     id="regex-preview-stage-select"
-                                    ariaLabel="测试阶段"
+                                    ariaLabel={t('测试阶段')}
                                     value={previewStage}
                                     options={ALL_REGEX_STAGES.map((stage) => ({
                                         value: stage,
@@ -1284,38 +1339,41 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="测试场景" htmlFor="regex-preview-scope-select">
+                            <FormField label={t('测试场景')} htmlFor="regex-preview-scope-select">
                                 <SelectInput<RegexScope>
                                     id="regex-preview-scope-select"
-                                    ariaLabel="测试场景"
+                                    ariaLabel={t('测试场景')}
                                     value={previewScope}
-                                    options={REGEX_SCOPE_OPTIONS}
+                                    options={regexScopeOptions}
                                     onChange={setPreviewScope}
                                 />
                             </FormField>
                         </div>
 
-                        <FormField label="模拟消息来源">
+                        <FormField label={t('模拟消息来源')}>
                             <SegmentedControl<RegexSender>
-                                ariaLabel="模拟消息来源"
+                                ariaLabel={t('模拟消息来源')}
                                 value={sender}
                                 options={[
-                                    { value: 'assistant', label: '助手回复' },
-                                    { value: 'user', label: '用户消息' },
-                                    { value: 'lore', label: '世界书' },
+                                    { value: 'assistant', label: t('助手回复') },
+                                    { value: 'user', label: t('用户消息') },
+                                    { value: 'lore', label: t('世界书') },
                                 ]}
                                 onChange={setSender}
                             />
                         </FormField>
 
-                        <FormField label="测试样本文本">
+                        <FormField label={t('测试样本文本')}>
                             <TextAreaInput
                                 id="regex-sample-input"
                                 className="ag-mono"
                                 rows={4}
                                 value={sampleText}
-                                placeholder="粘贴需要测试的对话、世界书或历史归档片段..."
-                                onInput={setSampleText}
+                                placeholder={t('粘贴需要测试的对话、世界书或历史归档片段...')}
+                                onInput={(val) => {
+                                    sampleDirtyRef.current = true;
+                                    setSampleText(val);
+                                }}
                             />
                         </FormField>
 
@@ -1335,8 +1393,8 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
     ) : (
         <EmptyState
             icon={<IconFilter size={22} />}
-            title="暂无选中正则规则"
-            description="在左侧选择一条规则或点击「新增规则」。"
+            title={t('暂无选中正则规则')}
+            description={t('在左侧选择一条规则或点击「新增规则」。')}
         />
     );
 
@@ -1347,19 +1405,19 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                 detail={detailPane}
                 detailOpen={detailOpen}
                 onDetailOpenChange={setDetailOpen}
-                detailTitle={activeRule?.name ?? '正则清洗规则'}
+                detailTitle={activeRule?.name ?? t('正则清洗规则')}
                 isMobile={isMobile}
-                emptyDetailTitle="请选择左侧正则规则"
+                emptyDetailTitle={t('请选择左侧正则规则')}
             />
 
             <ShadowModal
                 open={importModalOpen}
-                title="导入正则规则 JSON"
+                title={t('导入正则规则 JSON')}
                 maxWidth="580px"
                 onClose={() => setImportModalOpen(false)}
                 footer={
                     <Button variant="secondary" onClick={() => setImportModalOpen(false)}>
-                        关闭
+                        {t('关闭弹窗')}
                     </Button>
                 }
             >
@@ -1371,13 +1429,13 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         style={{ display: 'none' }}
                         onChange={handleFileSelected}
                     />
-                    <FormField label="导入合并方式">
+                    <FormField label={t('导入合并方式')}>
                         <SegmentedControl<'append' | 'replace'>
-                            ariaLabel="正则导入方式"
+                            ariaLabel={t('正则导入方式')}
                             value={importMode}
                             options={[
-                                { value: 'append', label: '追加到当前规则列表' },
-                                { value: 'replace', label: '替换当前规则列表' },
+                                { value: 'append', label: t('追加到当前规则列表') },
+                                { value: 'replace', label: t('替换当前规则列表') },
                             ]}
                             onChange={setImportMode}
                         />
@@ -1389,7 +1447,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             icon={<IconImport size={14} />}
                             onClick={() => fileInputRef.current?.click()}
                         >
-                            选择 JSON 文件
+                            {t('选择 JSON 文件')}
                         </Button>
                         <Button
                             size="sm"
@@ -1397,11 +1455,11 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             disabled={!importJsonText.trim()}
                             onClick={() => runImportRules(importJsonText)}
                         >
-                            导入粘贴内容
+                            {t('导入粘贴内容')}
                         </Button>
                     </div>
                     <CodeEditor
-                        label="粘贴 RegexRule[] JSON"
+                        label={t('粘贴 RegexRule[] JSON')}
                         languageHint="json"
                         rows={7}
                         minHeight="150px"

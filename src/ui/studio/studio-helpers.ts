@@ -1,17 +1,49 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { isPlainRecord } from '@/core/config';
+import { getPromptTriggerDisplay, isPlainRecord } from '@/core/config';
 import type { AgentProfile, PromptBlock, TriggerRule } from '@/core/types';
 import type { BadgeTone } from '@/ui/components';
+import { t } from '@/ui/i18n';
 
-export const PROMPT_PLACEMENT_OPTIONS: ReadonlyArray<{
+export function getPromptPlacementOptions(): ReadonlyArray<{
     value: PromptBlock['placement'];
     label: string;
-}> = [
-    { value: 'prefix', label: 'Layer 0 Prefix (静态前缀缓存)' },
-    { value: 'tail', label: 'Tail (瞬态沉底 · 上下文与工具链夹中间)' },
-    { value: 'floating_tail', label: 'Floating Tail (瞬态沉底 · 兼容别名)' },
-];
+}> {
+    return [
+        { value: 'prefix', label: t('Layer 0 Prefix (静态前缀缓存)') },
+        { value: 'tail', label: t('Tail (瞬态沉底 · 上下文与工具链夹中间)') },
+        { value: 'floating_tail', label: t('Floating Tail (瞬态沉底 · 兼容别名)') },
+    ];
+}
+
+const TRIGGER_RULE_PREFIX = 'trigger_rule:';
+
+/**
+ * Localized wrapper around `@/core/config`'s `getPromptTriggerDisplay`, translating
+ * built-in trigger labels and dynamic `trigger_rule:<id>` prefixes without mutating `src/core/**`.
+ */
+export function getLocalizedPromptTriggerDisplay(
+    trigger: string,
+    presetTriggers?: readonly TriggerRule[],
+): { label: string; shortLabel: string; tone: BadgeTone } {
+    if (trigger.startsWith(TRIGGER_RULE_PREFIX)) {
+        const ruleId = trigger.slice(TRIGGER_RULE_PREFIX.length);
+        const matchedRule = presetTriggers?.find((rule) => rule.id === ruleId);
+        const ruleLabel = matchedRule?.label?.trim() || ruleId;
+        return {
+            label: t('触发器: {label}', { label: ruleLabel }),
+            shortLabel: t('规则:{label}', { label: ruleLabel }),
+            tone: 'warning',
+        };
+    }
+
+    const display = getPromptTriggerDisplay(trigger, presetTriggers);
+    return {
+        ...display,
+        label: t(display.label),
+        shortLabel: t(display.shortLabel),
+    };
+}
 
 /** Map a `PromptBlock['placement']` to its badge tone and short display label. */
 export function getPromptPlacementMeta(placement: PromptBlock['placement']): {
@@ -140,7 +172,7 @@ export function parseYamlTextToRecord(
         }
         return {
             ok: false,
-            error: 'YAML 根节点必须是键值对对象 (key: value)',
+            error: t('YAML 根节点必须是键值对对象 (key: value)'),
         };
     } catch (error) {
         return {

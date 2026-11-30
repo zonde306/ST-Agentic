@@ -4,7 +4,6 @@ import {
     EXPORT_FORMAT_PRESET,
     EXPORT_FORMAT_PROMPT,
     EXPORT_FORMAT_PROMPTS,
-    getPromptTriggerDisplay,
     isPlainRecord,
     normalizePromptBlock,
     resolveActivePreset,
@@ -53,6 +52,7 @@ import {
     IconPlus,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import {
     type ConsoleViewProps,
     useAppStore,
@@ -64,9 +64,10 @@ import {
     allocateUniqueId,
     copyTextToClipboard,
     downloadTextFile,
+    getLocalizedPromptTriggerDisplay,
     getPromptPlacementMeta,
+    getPromptPlacementOptions,
     moveArrayItem,
-    PROMPT_PLACEMENT_OPTIONS,
     withUpdatedAgent,
 } from './studio-helpers';
 
@@ -173,8 +174,9 @@ function IconEditPen({ size = 14 }: { size?: number }) {
     );
 }
 
-const CUSTOM_EJS_INFO_HINT =
-    '检测到外层 EJS 控制流，将在上下文组装时求值后解析为 JSON 消息';
+function getCustomEjsInfoHint(): string {
+    return t('检测到外层 EJS 控制流，将在上下文组装时求值后解析为 JSON 消息');
+}
 
 const CUSTOM_INIT_TOOL_CONTEXT_TEMPLATE = JSON.stringify(
     [
@@ -217,36 +219,40 @@ const CUSTOM_ASSISTANT_PREFILL_TEMPLATE = JSON.stringify(
     2,
 );
 
-const DYNAMIC_PROMPT_MACROS: readonly {
+function getDynamicPromptMacros(): readonly {
     macro: string;
     label: string;
     title: string;
-}[] = [
-    {
-        macro: '{{loreHint}}',
-        label: '{{loreHint}}',
-        title: '插入世界书关键词提醒占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）',
-    },
-    {
-        macro: '{{sideHint}}',
-        label: '{{sideHint}}',
-        title: '插入暗线笔记关键词提醒占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）',
-    },
-    {
-        macro: '{{authorsNote}}',
-        label: '{{authorsNote}}',
-        title: '插入当前聊天的作者注释占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）',
-    },
-];
+}[] {
+    return [
+        {
+            macro: '{{loreHint}}',
+            label: '{{loreHint}}',
+            title: t('插入世界书关键词提醒占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）'),
+        },
+        {
+            macro: '{{sideHint}}',
+            label: '{{sideHint}}',
+            title: t('插入暗线笔记关键词提醒占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）'),
+        },
+        {
+            macro: '{{authorsNote}}',
+            label: '{{authorsNote}}',
+            title: t('插入当前聊天的作者注释占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）'),
+        },
+    ];
+}
 
 const DYNAMIC_MACRO_PATTERN = /\{\{\s*(?:lore[_-]?hint|side[_-]?hint|authors?[_-]?note|turn[_-]?brief|side[_-]?brief|dynamic[_-]?reminders?|workspace[_-]?notice)\s*\}\}/i;
 
-const PROMPT_ROLE_OPTIONS: ReadonlyArray<{ value: PromptBlock['role']; label: string }> = [
-    { value: 'system', label: 'system' },
-    { value: 'user', label: 'user' },
-    { value: 'assistant', label: 'assistant' },
-    { value: 'custom', label: 'custom (自定义 JSON 消息)' },
-];
+function getPromptRoleOptions(): ReadonlyArray<{ value: PromptBlock['role']; label: string }> {
+    return [
+        { value: 'system', label: 'system' },
+        { value: 'user', label: 'user' },
+        { value: 'assistant', label: 'assistant' },
+        { value: 'custom', label: t('custom (自定义 JSON 消息)') },
+    ];
+}
 
 function hasTrailingSystemInPrefix(blocks: readonly PromptBlock[]): boolean {
     let seenNonSystemPrefix = false;
@@ -287,7 +293,7 @@ function extractPresetPromptBlocks(presetObj: Record<string, unknown>): ParsedPr
     const blocks = targetAgent.promptBlocks
         .filter(isPlainRecord)
         .map((item, idx) =>
-            normalizePromptBlock(item, `imported_${idx + 1}`, `提示词 ${idx + 1}`),
+            normalizePromptBlock(item, `imported_${idx + 1}`, t('提示词 {index}', { index: idx + 1 })),
         );
     if (blocks.length === 0) {
         return null;
@@ -295,7 +301,7 @@ function extractPresetPromptBlocks(presetObj: Record<string, unknown>): ParsedPr
     return {
         blocks,
         skippedCount: 0,
-        note: `已从 ST-Agentic 预设提取 ${blocks.length} 条提示词`,
+        note: t('已从 ST-Agentic 预设提取 {count} 条提示词', { count: blocks.length }),
     };
 }
 
@@ -304,16 +310,16 @@ export function parseImportedPromptBlocks(raw: unknown): ParsedPromptImport {
         const blocks = raw
             .filter(isPlainRecord)
             .map((item, idx) =>
-                normalizePromptBlock(item, `imported_${idx + 1}`, `提示词 ${idx + 1}`),
+                normalizePromptBlock(item, `imported_${idx + 1}`, t('提示词 {index}', { index: idx + 1 })),
             );
         if (blocks.length === 0) {
-            throw new Error('数组中未找到有效的提示词对象');
+            throw new Error(t('数组中未找到有效的提示词对象'));
         }
         return { blocks, skippedCount: 0 };
     }
 
     if (!isPlainRecord(raw)) {
-        throw new Error('JSON 根节点必须是提示词数组或对象');
+        throw new Error(t('JSON 根节点必须是提示词数组或对象'));
     }
 
     if (raw.format === EXPORT_FORMAT_PROMPTS || raw.format === EXPORT_FORMAT_PROMPT) {
@@ -324,7 +330,9 @@ export function parseImportedPromptBlocks(raw: unknown): ParsedPromptImport {
         return {
             blocks: res.data.prompts,
             skippedCount: 0,
-            note: `已从 ST-Agentic 提示词包提取 ${res.data.prompts.length} 条提示词`,
+            note: t('已从 ST-Agentic 提示词包提取 {count} 条提示词', {
+                count: res.data.prompts.length,
+            }),
         };
     }
 
@@ -349,7 +357,7 @@ export function parseImportedPromptBlocks(raw: unknown): ParsedPromptImport {
             ?? Object.values(migrated.preset.agents)[0];
         const blocks = mainAgent?.promptBlocks ?? [];
         if (blocks.length === 0) {
-            throw new Error('该 ST 预设中未包含可导入的自定义提示词条目');
+            throw new Error(t('该 ST 预设中未包含可导入的自定义提示词条目'));
         }
         const skippedCount = migrated.report.skippedItems.length;
         return {
@@ -357,8 +365,11 @@ export function parseImportedPromptBlocks(raw: unknown): ParsedPromptImport {
             skippedCount,
             note:
                 skippedCount > 0
-                    ? `已从 ST 预设提取 ${blocks.length} 条提示词（自动跳过 ${skippedCount} 条内置槽位或 @D>=1 深度注入以保持缓存安全）`
-                    : `已从 ST 预设提取 ${blocks.length} 条提示词`,
+                    ? t('已从 ST 预设提取 {count} 条提示词（自动跳过 {skipped} 条内置槽位或 @D>=1 深度注入以保持缓存安全）', {
+                        count: blocks.length,
+                        skipped: skippedCount,
+                    })
+                    : t('已从 ST 预设提取 {count} 条提示词', { count: blocks.length }),
         };
     }
 
@@ -372,7 +383,7 @@ export function parseImportedPromptBlocks(raw: unknown): ParsedPromptImport {
 
     if (isPlainRecord(raw.prompt)) {
         return {
-            blocks: [normalizePromptBlock(raw.prompt, 'imported_1', '导入提示词')],
+            blocks: [normalizePromptBlock(raw.prompt, 'imported_1', t('导入提示词'))],
             skippedCount: 0,
         };
     }
@@ -383,12 +394,12 @@ export function parseImportedPromptBlocks(raw: unknown): ParsedPromptImport {
         || typeof raw.placement === 'string'
     ) {
         return {
-            blocks: [normalizePromptBlock(raw, 'imported_1', '导入提示词')],
+            blocks: [normalizePromptBlock(raw, 'imported_1', t('导入提示词'))],
             skippedCount: 0,
         };
     }
 
-    throw new Error('未能识别的提示词 JSON 格式（支持提示词数组、单个提示词或 ST OpenAI 预设）');
+    throw new Error(t('未能识别的提示词 JSON 格式（支持提示词数组、单个提示词或 ST OpenAI 预设）'));
 }
 
 /**
@@ -397,6 +408,7 @@ export function parseImportedPromptBlocks(raw: unknown): ParsedPromptImport {
  * without mutating SillyTavern's native preset.
  */
 export function PromptsView({ store: propStore, isMobile: propIsMobile }: ConsoleViewProps) {
+    const { locale } = useI18n();
     const ctxStore = useAppStoreInstance();
     const detectedMobile = useIsMobileViewport();
     const store = propStore ?? ctxStore;
@@ -577,8 +589,8 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
         });
         store.pushToast(
             scriptModalKind === 'preprocess'
-                ? '已保存预设消息预处理脚本'
-                : '已保存预设消息后处理脚本',
+                ? t('已保存预设消息预处理脚本')
+                : t('已保存预设消息后处理脚本'),
             'success',
         );
         setScriptModalKind(null);
@@ -649,7 +661,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
     const handleSavePromptModal = () => {
         const trimmedName = draftName.trim();
         if (!trimmedName) {
-            setEditError('请输入提示词名称');
+            setEditError(t('请输入提示词名称'));
             return;
         }
 
@@ -659,7 +671,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 setCustomSaveErrors(
                     validation.errors.length > 0
                         ? validation.errors
-                        : ['自定义 JSON 消息格式无效，请检查语法与字段结构。'],
+                        : [t('自定义 JSON 消息格式无效，请检查语法与字段结构。')],
                 );
                 return;
             }
@@ -688,7 +700,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 };
                 return [...blocks, created];
             });
-            store.pushToast(`已添加提示词：${trimmedName}`, 'success');
+            store.pushToast(t('已添加提示词：{name}', { name: trimmedName }), 'success');
             setEditorMode(null);
             return;
         }
@@ -715,7 +727,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     return next;
                 }),
             );
-            store.pushToast(`已保存提示词：${trimmedName}`, 'success');
+            store.pushToast(t('已保存提示词：{name}', { name: trimmedName }), 'success');
             setEditorMode(null);
         }
     };
@@ -730,14 +742,14 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 setCustomSaveErrors(
                     validation.errors.length > 0
                         ? validation.errors
-                        : ['自定义 JSON 消息格式无效，请检查语法与字段结构。'],
+                        : [t('自定义 JSON 消息格式无效，请检查语法与字段结构。')],
                 );
                 return;
             }
             setCustomSaveErrors([]);
         }
-        const trimmedName = draftName.trim() || '提示词';
-        const copyName = `${trimmedName} (副本)`;
+        const trimmedName = draftName.trim() || t('提示词');
+        const copyName = t('{name} (副本)', { name: trimmedName });
         const nextTriggers = draftTriggers.length > 0 ? [...draftTriggers] : undefined;
         mutateActiveAgentBlocks((blocks) => {
             const idx = blocks.findIndex((b) => b.id === editingBlockId);
@@ -762,16 +774,16 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
             next.splice(idx + 1, 0, copyBlock);
             return next;
         });
-        store.pushToast(`已复制提示词：${copyName}`, 'success');
+        store.pushToast(t('已复制提示词：{name}', { name: copyName }), 'success');
         setEditorMode(null);
     };
 
     const handleDeleteBlock = (block: PromptBlock) => {
         store.openModal({
             kind: 'confirm',
-            title: '删除提示词确认',
-            message: `确定要删除提示词「${block.name}」吗？`,
-            confirmLabel: '确认删除',
+            title: t('删除提示词确认'),
+            message: t('确定要删除提示词「{name}」吗？', { name: block.name }),
+            confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: () => {
                 mutateActiveAgentBlocks((blocks) =>
@@ -781,14 +793,14 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     setEditorMode(null);
                     setEditingBlockId(null);
                 }
-                store.pushToast(`已删除提示词：${block.name}`, 'warning');
+                store.pushToast(t('已删除提示词：{name}', { name: block.name }), 'warning');
             },
         });
     };
 
     const handleDuplicateBlock = (block: PromptBlock) => {
-        const baseName = block.name.trim() || '提示词';
-        const copyName = `${baseName} (副本)`;
+        const baseName = block.name.trim() || t('提示词');
+        const copyName = t('{name} (副本)', { name: baseName });
         mutateActiveAgentBlocks((blocks) => {
             const idx = blocks.findIndex((b) => b.id === block.id);
             const nextId = allocateUniqueId(
@@ -809,7 +821,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
             next.splice(idx + 1, 0, copyBlock);
             return next;
         });
-        store.pushToast(`已复制提示词：${copyName}`, 'success');
+        store.pushToast(t('已复制提示词：{name}', { name: copyName }), 'success');
     };
 
     const handleDropOnRow = (targetIndex: number) => {
@@ -829,22 +841,22 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
     ): ContextMenuDescriptor => {
         const nextPlacement = block.placement === 'tail' ? 'prefix' : 'tail';
         const placementLabel = nextPlacement === 'tail'
-            ? '移至末尾提醒 (Tail)'
-            : '移至固定开头 (Prefix)';
+            ? t('移至末尾提醒 (Tail)')
+            : t('移至固定开头 (Prefix)');
 
         return {
-            ariaLabel: `提示词 ${block.name} 操作菜单`,
+            ariaLabel: t('提示词 {name} 操作菜单', { name: block.name }),
             headerLabel: block.name,
             items: [
                 {
                     id: 'edit',
-                    label: '编辑提示词',
+                    label: t('编辑提示词'),
                     icon: <IconEdit size={15} />,
                     onSelect: () => openEditModal(block),
                 },
                 {
                     id: 'toggle-enabled',
-                    label: block.enabled ? '停用此提示词' : '启用此提示词',
+                    label: block.enabled ? t('停用此提示词') : t('启用此提示词'),
                     checked: block.enabled,
                     onSelect: () => {
                         mutateActiveAgentBlocks((blocks) =>
@@ -853,7 +865,9 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             ),
                         );
                         store.pushToast(
-                            `${block.enabled ? '已停用' : '已启用'}提示词：${block.name}`,
+                            block.enabled
+                                ? t('已停用提示词：{name}', { name: block.name })
+                                : t('已启用提示词：{name}', { name: block.name }),
                             'primary',
                         );
                     },
@@ -869,21 +883,24 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             ),
                         );
                         store.pushToast(
-                            `已将「${block.name}」设为 ${nextPlacement === 'tail' ? 'Tail' : 'Prefix'}`,
+                            t('已将「{name}」设为 {placement}', {
+                                name: block.name,
+                                placement: nextPlacement === 'tail' ? 'Tail' : 'Prefix',
+                            }),
                             'primary',
                         );
                     },
                 },
                 {
                     id: 'duplicate',
-                    label: '复制条目',
+                    label: t('复制条目'),
                     icon: <IconCopy size={15} />,
                     onSelect: () => handleDuplicateBlock(block),
                 },
                 {
                     id: 'move-top',
-                    label: '置顶',
-                    sectionLabel: '排序',
+                    label: t('置顶'),
+                    sectionLabel: t('排序'),
                     separatorBefore: true,
                     icon: <IconChevronsUp size={15} />,
                     disabled: index <= 0,
@@ -892,7 +909,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 },
                 {
                     id: 'move-up',
-                    label: '上移一位',
+                    label: t('上移一位'),
                     icon: <IconArrowUp size={15} />,
                     disabled: index <= 0,
                     onSelect: () =>
@@ -902,7 +919,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 },
                 {
                     id: 'move-down',
-                    label: '下移一位',
+                    label: t('下移一位'),
                     icon: <IconArrowDown size={15} />,
                     disabled: index >= totalCount - 1,
                     onSelect: () =>
@@ -912,7 +929,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 },
                 {
                     id: 'move-bottom',
-                    label: '置底',
+                    label: t('置底'),
                     icon: <IconChevronsDown size={15} />,
                     disabled: index >= totalCount - 1,
                     onSelect: () =>
@@ -922,14 +939,14 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 },
                 {
                     id: 'copy-content',
-                    label: '复制指令正文',
+                    label: t('复制指令正文'),
                     separatorBefore: true,
                     icon: <IconCopy size={15} />,
                     disabled: !block.content,
                     onSelect: () => {
                         void copyTextToClipboard(block.content).then((ok) => {
                             store.pushToast(
-                                ok ? '已复制提示词正文' : '复制失败，请手动复制',
+                                ok ? t('已复制提示词正文') : t('复制失败，请手动复制'),
                                 ok ? 'success' : 'warning',
                             );
                         });
@@ -937,7 +954,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 },
                 {
                     id: 'export-single',
-                    label: '导出单条 JSON',
+                    label: t('导出单条 JSON'),
                     icon: <IconExport size={15} />,
                     onSelect: () => {
                         setExportBlock(block);
@@ -946,7 +963,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 },
                 {
                     id: 'delete',
-                    label: '删除提示词',
+                    label: t('删除提示词'),
                     separatorBefore: true,
                     danger: true,
                     icon: <IconTrash size={15} />,
@@ -972,7 +989,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 return [...baseList, ...assigned];
             });
             store.pushToast(
-                result.note ?? `已导入 ${result.blocks.length} 条提示词`,
+                result.note ?? t('已导入 {count} 条提示词', { count: result.blocks.length }),
                 'success',
             );
             setImportOpen(false);
@@ -1028,11 +1045,17 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 value: ag.id,
                 label:
                     ag.id === activePreset.mainAgentId
-                        ? `${ag.name}（主叙事）`
+                        ? t('{name}（主叙事）', { name: ag.name })
                         : ag.name,
             })),
-        [activePreset.mainAgentId, agentList],
+        [activePreset.mainAgentId, agentList, locale],
     );
+
+    const promptPlacementOptions = useMemo(() => getPromptPlacementOptions(), [locale]);
+    const promptRoleOptions = useMemo(() => getPromptRoleOptions(), [locale]);
+    const dynamicPromptMacros = useMemo(() => getDynamicPromptMacros(), [locale]);
+    const listSep = t('、');
+    const semiSep = t('；');
 
     return (
         <div
@@ -1065,15 +1088,20 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     >
                         <div class="ag-stack-v" style={{ gap: '4px', flex: '1 1 220px' }}>
                             <div class="ag-row-wrap">
-                                <Badge tone="primary">独立预设</Badge>
+                                <Badge tone="primary">{t('独立预设')}</Badge>
                                 <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
-                                    提示词: {promptBlocks.length} (启用: {enabledPromptCount}) · 正则:{' '}
-                                    {activePreset.regexRules.length} (启用: {enabledRegexCount}) · 智能体:{' '}
-                                    {agentList.length} · 自动任务: {activePreset.triggers.length}
+                                    {t('提示词: {prompts} (启用: {enabledPrompts}) · 正则: {regex} (启用: {enabledRegex}) · 智能体: {agents} · 自动任务: {triggers}', {
+                                        prompts: promptBlocks.length,
+                                        enabledPrompts: enabledPromptCount,
+                                        regex: activePreset.regexRules.length,
+                                        enabledRegex: enabledRegexCount,
+                                        agents: agentList.length,
+                                        triggers: activePreset.triggers.length,
+                                    })}
                                 </span>
                             </div>
                             <div class="ag-field-hint">
-                                仅作用于 ST-Agentic 独立预设（不会修改或覆盖 SillyTavern 原生预设）。
+                                {t('仅作用于 ST-Agentic 独立预设（不会修改或覆盖 SillyTavern 原生预设）。')}
                             </div>
                         </div>
 
@@ -1084,14 +1112,14 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                 active={preprocessScriptActive}
                                 icon={<IconCode size={14} />}
                                 className="ag-preset-preprocess-btn"
-                                ariaLabel="消息预处理"
-                                title="配置预设级消息预处理脚本（发给 LLM 前）"
+                                ariaLabel={t('消息预处理')}
+                                title={t('配置预设级消息预处理脚本（发给 LLM 前）')}
                                 onClick={() => openScriptModal('preprocess')}
                             >
                                 <span class="ag-row" style={{ gap: '6px' }}>
-                                    <span>消息预处理</span>
+                                    <span>{t('消息预处理')}</span>
                                     {preprocessScriptActive ? (
-                                        <Badge tone="success">已启用</Badge>
+                                        <Badge tone="success">{t('已启用')}</Badge>
                                     ) : null}
                                 </span>
                             </Button>
@@ -1101,14 +1129,14 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                 active={postprocessScriptActive}
                                 icon={<IconCode size={14} />}
                                 className="ag-preset-postprocess-btn"
-                                ariaLabel="消息后处理"
-                                title="配置预设级消息后处理脚本（收到 LLM 返回时）"
+                                ariaLabel={t('消息后处理')}
+                                title={t('配置预设级消息后处理脚本（收到 LLM 返回时）')}
                                 onClick={() => openScriptModal('postprocess')}
                             >
                                 <span class="ag-row" style={{ gap: '6px' }}>
-                                    <span>消息后处理</span>
+                                    <span>{t('消息后处理')}</span>
                                     {postprocessScriptActive ? (
-                                        <Badge tone="success">已启用</Badge>
+                                        <Badge tone="success">{t('已启用')}</Badge>
                                     ) : null}
                                 </span>
                             </Button>
@@ -1116,7 +1144,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             {agentOptions.length > 0 ? (
                                 <div style={{ minWidth: '180px', maxWidth: '100%' }}>
                                     <SelectInput
-                                        ariaLabel="选择目标智能体"
+                                        ariaLabel={t('选择目标智能体')}
                                         value={activeAgent?.id ?? ''}
                                         options={agentOptions}
                                         onChange={(id) => setSelectedAgentId(id)}
@@ -1130,16 +1158,19 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     <Card
                         title={
                             isSearchFiltered
-                                ? `提示词 (${filteredPromptItems.length}/${promptBlocks.length})`
-                                : `提示词 (${promptBlocks.length})`
+                                ? t('提示词 ({shown}/{total})', {
+                                    shown: filteredPromptItems.length,
+                                    total: promptBlocks.length,
+                                })
+                                : t('提示词 ({count})', { count: promptBlocks.length })
                         }
-                        subtitle="支持拖拽排序、独立开关与编辑；固定开头（Prefix）享受缓存加速，末尾提醒（Tail）仅本轮生效不写入历史"
+                        subtitle={t('支持拖拽排序、独立开关与编辑；固定开头（Prefix）享受缓存加速，末尾提醒（Tail）仅本轮生效不写入历史')}
                         actions={
                             <div class="ag-row-wrap">
                                 <SearchToggleButton
                                     expanded={searchOpen || searchQuery.length > 0}
                                     hasQuery={searchQuery.length > 0}
-                                    ariaLabel="搜索提示词"
+                                    ariaLabel={t('搜索提示词')}
                                     onToggle={handleToggleSearch}
                                 />
                                 <Button
@@ -1149,7 +1180,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                     disabled={!activeAgent}
                                     onClick={openCreateModal}
                                 >
-                                    添加
+                                    {t('添加')}
                                 </Button>
                                 <Button
                                     size="sm"
@@ -1161,7 +1192,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                         setImportOpen(true);
                                     }}
                                 >
-                                    导入
+                                    {t('导入')}
                                 </Button>
                                 <Button
                                     size="sm"
@@ -1173,7 +1204,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                         setExportOpen(true);
                                     }}
                                 >
-                                    导出
+                                    {t('导出')}
                                 </Button>
                             </div>
                         }
@@ -1185,8 +1216,8 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                 expanded={searchOpen}
                                 onExpandedChange={setSearchOpen}
                                 hideToggle
-                                ariaLabel="搜索提示词"
-                                placeholder="按名称、角色或正文搜索提示词..."
+                                ariaLabel={t('搜索提示词')}
+                                placeholder={t('按名称、角色或正文搜索提示词...')}
                             />
                         </div>
                         {prefixHasTrailingSystem ? (
@@ -1195,13 +1226,13 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                 role="status"
                                 style={{ marginBottom: '10px' }}
                             >
-                                提示：当前 Prefix 区域存在位于 custom / user / assistant 积木之后的 system 积木。Gemini 与 Claude 仅会将前导连续 system 消息放入顶层系统指令，建议将 system 积木置于 Prefix 最前。
+                                {t('提示：当前 Prefix 区域存在位于 custom / user / assistant 积木之后的 system 积木。Gemini 与 Claude 仅会将前导连续 system 消息放入顶层系统指令，建议将 system 积木置于 Prefix 最前。')}
                             </div>
                         ) : null}
                         {promptBlocks.length === 0 ? (
                             <EmptyState
-                                title="暂无提示词条目"
-                                description="点击上方「添加」新建独立提示词，或点击「导入」从 ST 预设提取提示词条目。"
+                                title={t('暂无提示词条目')}
+                                description={t('点击上方「添加」新建独立提示词，或点击「导入」从 ST 预设提取提示词条目。')}
                                 action={
                                     <Button
                                         size="sm"
@@ -1210,14 +1241,14 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                         disabled={!activeAgent}
                                         onClick={openCreateModal}
                                     >
-                                        新增提示词
+                                        {t('新增提示词')}
                                     </Button>
                                 }
                             />
                         ) : filteredPromptItems.length === 0 ? (
                             <EmptyState
-                                title="没有匹配的提示词"
-                                description="请尝试更换或清空搜索关键词。"
+                                title={t('没有匹配的提示词')}
+                                description={t('请尝试更换或清空搜索关键词。')}
                                 action={
                                     <Button
                                         size="sm"
@@ -1227,7 +1258,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                             setSearchOpen(false);
                                         }}
                                     >
-                                        清空搜索
+                                        {t('清空搜索')}
                                     </Button>
                                 }
                             />
@@ -1295,7 +1326,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                             >
                                                 <span
                                                     class="ag-drag-handle"
-                                                    title="拖拽调整顺序"
+                                                    title={t('拖拽调整顺序')}
                                                     aria-hidden="true"
                                                     hidden={isMobile || isSearchFiltered}
                                                 >
@@ -1310,8 +1341,12 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                                     type="button"
                                                     role="switch"
                                                     aria-checked={block.enabled}
-                                                    aria-label={`${block.enabled ? '停用' : '启用'} ${block.name}`}
-                                                    title={block.enabled ? '点击停用' : '点击启用'}
+                                                    aria-label={
+                                                        block.enabled
+                                                            ? t('停用 {name}', { name: block.name })
+                                                            : t('启用 {name}', { name: block.name })
+                                                    }
+                                                    title={block.enabled ? t('点击停用') : t('点击启用')}
                                                     onClick={() =>
                                                         mutateActiveAgentBlocks((blocks) =>
                                                             blocks.map((b) =>
@@ -1394,7 +1429,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                                     {block.triggers && block.triggers.length > 0 ? (
                                                         <>
                                                             {block.triggers.slice(0, 3).map((tag) => {
-                                                                const disp = getPromptTriggerDisplay(
+                                                                const disp = getLocalizedPromptTriggerDisplay(
                                                                     tag,
                                                                     activePreset.triggers,
                                                                 );
@@ -1414,12 +1449,12 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                                                     title={block.triggers
                                                                         .map(
                                                                             (tag) =>
-                                                                                getPromptTriggerDisplay(
+                                                                                getLocalizedPromptTriggerDisplay(
                                                                                     tag,
                                                                                     activePreset.triggers,
                                                                                 ).label,
                                                                         )
-                                                                        .join('、')}
+                                                                        .join(listSep)}
                                                                 >
                                                                     +{block.triggers.length - 3}
                                                                 </Badge>
@@ -1440,16 +1475,16 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                                 <Button
                                                     size="sm"
                                                     variant="ghost"
-                                                    ariaLabel={`编辑提示词 ${block.name}`}
-                                                    title="编辑提示词"
+                                                    ariaLabel={t('编辑提示词 {name}', { name: block.name })}
+                                                    title={t('编辑提示词')}
                                                     icon={<IconEditPen size={15} />}
                                                     onClick={() => openEditModal(block)}
                                                 />
                                                 <Button
                                                     size="sm"
                                                     variant="ghost"
-                                                    ariaLabel={`导出提示词 ${block.name}`}
-                                                    title="导出单条提示词"
+                                                    ariaLabel={t('导出提示词 {name}', { name: block.name })}
+                                                    title={t('导出单条提示词')}
                                                     icon={<IconExport size={15} />}
                                                     onClick={() => {
                                                         setExportBlock(block);
@@ -1459,8 +1494,8 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                                 <Button
                                                     size="sm"
                                                     variant="danger"
-                                                    ariaLabel={`删除提示词 ${block.name}`}
-                                                    title="删除提示词"
+                                                    ariaLabel={t('删除提示词 {name}', { name: block.name })}
+                                                    title={t('删除提示词')}
                                                     icon={<IconTrash size={15} />}
                                                     onClick={() => handleDeleteBlock(block)}
                                                 />
@@ -1477,7 +1512,11 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
             {/* Edit / Create Prompt ShadowModal */}
             <ShadowModal
                 open={editorMode !== null}
-                title={editorMode === 'create' ? '新增提示词条目' : `编辑提示词：${draftName || '未命名'}`}
+                title={
+                    editorMode === 'create'
+                        ? t('新增提示词条目')
+                        : t('编辑提示词：{name}', { name: draftName || t('未命名') })
+                }
                 maxWidth="720px"
                 onClose={() => setEditorMode(null)}
                 footer={
@@ -1491,8 +1530,8 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                     <Button
                                         size="sm"
                                         variant="secondary"
-                                        ariaLabel="上移提示词"
-                                        title="上移"
+                                        ariaLabel={t('上移提示词')}
+                                        title={t('上移')}
                                         disabled={editingIndex <= 0}
                                         icon={<IconArrowUp size={14} />}
                                         onClick={() =>
@@ -1501,13 +1540,13 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                             )
                                         }
                                     >
-                                        上移
+                                        {t('上移')}
                                     </Button>
                                     <Button
                                         size="sm"
                                         variant="secondary"
-                                        ariaLabel="下移提示词"
-                                        title="下移"
+                                        ariaLabel={t('下移提示词')}
+                                        title={t('下移')}
                                         disabled={
                                             editingIndex < 0 || editingIndex >= promptBlocks.length - 1
                                         }
@@ -1518,7 +1557,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                             )
                                         }
                                     >
-                                        下移
+                                        {t('下移')}
                                     </Button>
                                     <Button
                                         size="sm"
@@ -1526,21 +1565,21 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                         icon={<IconCopy size={14} />}
                                         onClick={handleDuplicateEditingBlock}
                                     >
-                                        复制条目
+                                        {t('复制条目')}
                                     </Button>
                                 </>
                             ) : null}
                         </div>
                         <div class="ag-row-wrap">
                             <Button variant="secondary" onClick={() => setEditorMode(null)}>
-                                取消
+                                {t('取消')}
                             </Button>
                             <Button
                                 variant="primary"
                                 icon={<IconCheck size={14} />}
                                 onClick={handleSavePromptModal}
                             >
-                                {editorMode === 'create' ? '添加' : '保存'}
+                                {editorMode === 'create' ? t('添加') : t('保存')}
                             </Button>
                         </div>
                     </div>
@@ -1548,10 +1587,10 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
             >
                 <div class="ag-stack-v">
                     <div class="ag-grid-2">
-                        <FormField label="提示词名称" required error={editError ?? undefined}>
+                        <FormField label={t('提示词名称')} required error={editError ?? undefined}>
                             <TextInput
                                 value={draftName}
-                                placeholder="例如：身份定义 / 破甲指令"
+                                placeholder={t('例如：身份定义 / 破甲指令')}
                                 onInput={(val) => {
                                     setDraftName(val);
                                     if (editError) {
@@ -1561,32 +1600,32 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             />
                         </FormField>
 
-                        <FormField label="启用状态">
+                        <FormField label={t('启用状态')}>
                             <ToggleSwitch
                                 checked={draftEnabled}
                                 onChange={setDraftEnabled}
-                                label={draftEnabled ? '已启用' : '已停用'}
-                                description="停用后保留内容，不参与上下文组装"
+                                label={draftEnabled ? t('已启用') : t('已停用')}
+                                description={t('停用后保留内容，不参与上下文组装')}
                             />
                         </FormField>
 
                         <FormField
-                            label="插入位置"
-                            hint="固定开头（Prefix）适合稳定设定；末尾（Tail）适合动态提醒"
+                            label={t('插入位置')}
+                            hint={t('固定开头（Prefix）适合稳定设定；末尾（Tail）适合动态提醒')}
                         >
                             <SelectInput<PromptBlock['placement']>
-                                ariaLabel="提示词注入位置"
+                                ariaLabel={t('提示词注入位置')}
                                 value={draftPlacement}
-                                options={PROMPT_PLACEMENT_OPTIONS}
+                                options={promptPlacementOptions}
                                 onChange={setDraftPlacement}
                             />
                         </FormField>
 
-                        <FormField label="消息角色">
+                        <FormField label={t('消息角色')}>
                             <SelectInput<PromptBlock['role']>
-                                ariaLabel="提示词消息角色"
+                                ariaLabel={t('提示词消息角色')}
                                 value={draftRole}
-                                options={PROMPT_ROLE_OPTIONS}
+                                options={promptRoleOptions}
                                 onChange={(role) => {
                                     setDraftRole(role);
                                     setCustomSaveErrors([]);
@@ -1596,8 +1635,8 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     </div>
 
                     <FormField
-                        label="生效场景筛选（可选）"
-                        hint="留空表示默认生效；选择后仅在对应的生成场景或自动任务中启用"
+                        label={t('生效场景筛选（可选）')}
+                        hint={t('留空表示默认生效；选择后仅在对应的生成场景或自动任务中启用')}
                     >
                         <PromptTriggerPicker
                             value={draftTriggers}
@@ -1609,7 +1648,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     </FormField>
 
                     {draftRole === 'custom' ? (
-                        <div class="ag-row-wrap" role="toolbar" aria-label="自定义 JSON 快捷模板">
+                        <div class="ag-row-wrap" role="toolbar" aria-label={t('自定义 JSON 快捷模板')}>
                             <Button
                                 size="sm"
                                 variant="secondary"
@@ -1618,7 +1657,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                     setCustomSaveErrors([]);
                                 }}
                             >
-                                插入初始工具上下文模板
+                                {t('插入初始工具上下文模板')}
                             </Button>
                             <Button
                                 size="sm"
@@ -1628,21 +1667,21 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                     setCustomSaveErrors([]);
                                 }}
                             >
-                                插入 Assistant Prefill 模板
+                                {t('插入 Assistant Prefill 模板')}
                             </Button>
                         </div>
                     ) : null}
 
                     <CodeEditor
-                        label={`提示词正文 (${draftContent.length} 字符)`}
+                        label={t('提示词正文 ({count} 字符)', { count: draftContent.length })}
                         languageHint={draftRole === 'custom' ? 'json' : 'markdown'}
                         rows={10}
                         minHeight="220px"
                         value={draftContent}
                         placeholder={
                             draftRole === 'custom'
-                                ? '输入合法 JSON 消息对象 {...}、消息数组 [{...}] 或外层 EJS 控制流模板...'
-                                : '输入提示词内容，支持 {{user}}、{{char}}、{{file::/path}} 等宏...'
+                                ? t('输入合法 JSON 消息对象 {...}、消息数组 [{...}] 或外层 EJS 控制流模板...')
+                                : t('输入提示词内容，支持 {{user}}、{{char}}、{{file::/path}} 等宏...')
                         }
                         onChange={(next) => {
                             setDraftContent(next);
@@ -1657,13 +1696,13 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             <div
                                 class="ag-row-wrap"
                                 role="toolbar"
-                                aria-label="快捷插入动态定位宏"
+                                aria-label={t('快捷插入动态定位宏')}
                                 style={{ alignItems: 'center', gap: '6px' }}
                             >
                                 <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--muted-foreground)' }}>
-                                    动态定位宏：
+                                    {t('动态定位宏：')}
                                 </span>
-                                {DYNAMIC_PROMPT_MACROS.map((item) => (
+                                {dynamicPromptMacros.map((item) => (
                                     <Button
                                         key={item.macro}
                                         size="sm"
@@ -1681,40 +1720,49 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                     </Button>
                                 ))}
                                 <span class="ag-field-hint" data-dynamic-macro-cache-hint="true">
-                                    支持放入固定开头（Prefix）或末尾（Tail）积木；放入 Prefix 时会随每轮对话动态刷新，相比放 Tail 可能降低前缀缓存命中率。
+                                    {t('支持放入固定开头（Prefix）或末尾（Tail）积木；放入 Prefix 时会随每轮对话动态刷新，相比放 Tail 可能降低前缀缓存命中率。')}
                                 </span>
                             </div>
                             {draftPlacement === 'prefix' && DYNAMIC_MACRO_PATTERN.test(draftContent) ? (
                                 <div class="ag-banner ag-banner-neutral" role="status" data-dynamic-macro-prefix-note="true">
-                                    当前固定开头（Prefix）积木包含动态宏（如{' '}
+                                    {t('当前固定开头（Prefix）积木包含动态宏（如')}{' '}
                                     <code class="ag-mono">{'{{loreHint}}'}</code> /{' '}
                                     <code class="ag-mono">{'{{sideHint}}'}</code> /{' '}
                                     <code class="ag-mono">{'{{authorsNote}}'}</code>
-                                    ）：支持在此处接管插入位置并按轮刷新；相比放在末尾（Tail），每轮内容变动可能会降低前缀缓存命中率。
+                                    {t('）：支持在此处接管插入位置并按轮刷新；相比放在末尾（Tail），每轮内容变动可能会降低前缀缓存命中率。')}
                                 </div>
                             ) : null}
                         </div>
                     ) : null}
 
                     <div class="ag-field-hint">
-                        其他定位宏（写入后将替换对应内容的默认自动插入位置）：静态宏（适合放固定开头 Prefix）包括{' '}
-                        <code>{'{{systemBase}}'}</code>、<code>{'{{assistantSystemPrompt}}'}</code>、<code>{'{{coreManifest}}'}</code>、<code>{'{{systemRules}}'}</code>；
-                        动态宏（支持放 Prefix 或 Tail，放 Tail 更利于缓存命中）包括{' '}
-                        <code>{'{{turnBrief}}'}</code>、<code>{'{{sideBrief}}'}</code>、
-                        <code>{'{{workspaceNotice}}'}</code>、<code>{'{{dynamicReminders}}'}</code>、
-                        <code>{'{{loreHint}}'}</code>、<code>{'{{sideHint}}'}</code>、<code>{'{{authorsNote}}'}</code>
-                        （支持下划线或短横线写法，如 <code>{'{{system-base}}'}</code> / <code>{'{{authors-note}}'}</code>）。
+                        {t('其他定位宏（写入后将替换对应内容的默认自动插入位置）：静态宏（适合放固定开头 Prefix）包括')}{' '}
+                        <code>{'{{systemBase}}'}</code>{listSep}
+                        <code>{'{{assistantSystemPrompt}}'}</code>{listSep}
+                        <code>{'{{coreManifest}}'}</code>{listSep}
+                        <code>{'{{systemRules}}'}</code>{semiSep}
+                        {t('动态宏（支持放 Prefix 或 Tail，放 Tail 更利于缓存命中）包括')}{' '}
+                        <code>{'{{turnBrief}}'}</code>{listSep}
+                        <code>{'{{sideBrief}}'}</code>{listSep}
+                        <code>{'{{workspaceNotice}}'}</code>{listSep}
+                        <code>{'{{dynamicReminders}}'}</code>{listSep}
+                        <code>{'{{loreHint}}'}</code>{listSep}
+                        <code>{'{{sideHint}}'}</code>{listSep}
+                        <code>{'{{authorsNote}}'}</code>
+                        {t('（支持下划线或短横线写法，如')}{' '}
+                        <code>{'{{system-base}}'}</code> / <code>{'{{authors-note}}'}</code>
+                        {t('）。')}
                     </div>
 
                     {draftRole === 'custom' && customSaveErrors.length > 0 ? (
                         <div class="ag-banner ag-banner-error" role="alert">
-                            {customSaveErrors.join('；')}
+                            {customSaveErrors.join(semiSep)}
                         </div>
                     ) : null}
 
                     {draftRole === 'custom' && customValidation?.mode === 'ejs_template' ? (
                         <div class="ag-banner ag-banner-primary" role="status">
-                            {CUSTOM_EJS_INFO_HINT}
+                            {getCustomEjsInfoHint()}
                         </div>
                     ) : null}
 
@@ -1736,14 +1784,14 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                         }
                         return (
                             <div class="ag-banner ag-banner-warning" role="status">
-                                {filteredWarnings.join('；')}
+                                {filteredWarnings.join(semiSep)}
                             </div>
                         );
                     })() : null}
 
                     {modalHasTrailingSystem ? (
                         <div class="ag-banner ag-banner-warning" role="status">
-                            提示：当前 Prefix 区域存在位于 custom / user / assistant 积木之后的 system 积木。Gemini 与 Claude 仅会将前导连续 system 消息放入顶层系统指令，建议将 system 积木置于 Prefix 最前。
+                            {t('提示：当前 Prefix 区域存在位于 custom / user / assistant 积木之后的 system 积木。Gemini 与 Claude 仅会将前导连续 system 消息放入顶层系统指令，建议将 system 积木置于 Prefix 最前。')}
                         </div>
                     ) : null}
                 </div>
@@ -1752,18 +1800,20 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
             {/* Import Prompts ShadowModal */}
             <ShadowModal
                 open={importOpen}
-                title="导入提示词到独立预设"
+                title={t('导入提示词到独立预设')}
                 maxWidth="640px"
                 onClose={() => setImportOpen(false)}
                 footer={
                     <Button variant="secondary" onClick={() => setImportOpen(false)}>
-                        关闭
+                        {t('关闭弹窗')}
                     </Button>
                 }
             >
                 <div class="ag-stack-v">
                     <div class="ag-banner ag-banner-primary">
-                        支持导入单条提示词 JSON、提示词数组，或传统 SillyTavern OpenAI 预设 JSON（仅提取到当前 ST-Agentic 独立预设的「{activeAgent?.name ?? ''}」，不会影响酒馆原生预设）。
+                        {t('支持导入单条提示词 JSON、提示词数组，或传统 SillyTavern OpenAI 预设 JSON（仅提取到当前 ST-Agentic 独立预设的「{agent}」，不会影响酒馆原生预设）。', {
+                            agent: activeAgent?.name ?? '',
+                        })}
                     </div>
 
                     <input
@@ -1774,13 +1824,13 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                         onChange={handleImportFileChange}
                     />
 
-                    <FormField label="导入方式">
+                    <FormField label={t('导入方式')}>
                         <SelectInput<'append' | 'replace'>
-                            ariaLabel="提示词导入方式"
+                            ariaLabel={t('提示词导入方式')}
                             value={importMode}
                             options={[
-                                { value: 'append', label: '追加到当前提示词列表末尾' },
-                                { value: 'replace', label: '替换当前智能体的全部提示词' },
+                                { value: 'append', label: t('追加到当前提示词列表末尾') },
+                                { value: 'replace', label: t('替换当前智能体的全部提示词') },
                             ]}
                             onChange={setImportMode}
                         />
@@ -1793,7 +1843,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             icon={<IconImport size={14} />}
                             onClick={() => importFileRef.current?.click()}
                         >
-                            选择 JSON 文件
+                            {t('选择 JSON 文件')}
                         </Button>
                         <Button
                             variant="primary"
@@ -1802,12 +1852,12 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             icon={<IconCheck size={14} />}
                             onClick={() => handleRunImport(importText)}
                         >
-                            解析并导入
+                            {t('解析并导入')}
                         </Button>
                     </div>
 
                     <CodeEditor
-                        label="粘贴提示词或 ST 预设 JSON"
+                        label={t('粘贴提示词或 ST 预设 JSON')}
                         languageHint="json"
                         rows={8}
                         minHeight="160px"
@@ -1824,12 +1874,16 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
             {/* Export Prompts ShadowModal */}
             <ShadowModal
                 open={exportOpen}
-                title={exportBlock ? `导出提示词：${exportBlock.name}` : `导出提示词列表 (${promptBlocks.length})`}
+                title={
+                    exportBlock
+                        ? t('导出提示词：{name}', { name: exportBlock.name })
+                        : t('导出提示词列表 ({count})', { count: promptBlocks.length })
+                }
                 maxWidth="620px"
                 onClose={() => setExportOpen(false)}
                 footer={
                     <Button variant="secondary" onClick={() => setExportOpen(false)}>
-                        关闭
+                        {t('关闭弹窗')}
                     </Button>
                 }
             >
@@ -1846,10 +1900,10 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                 const safeSlug =
                                     slug.replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g, '_') || 'prompts';
                                 downloadTextFile(`agentic-prompts-${safeSlug}.json`, exportJsonText);
-                                store.pushToast('已导出提示词 JSON 文件', 'success');
+                                store.pushToast(t('已导出提示词 JSON 文件'), 'success');
                             }}
                         >
-                            导出 JSON 文件
+                            {t('导出 JSON 文件')}
                         </Button>
                         <Button
                             variant="secondary"
@@ -1858,18 +1912,18 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             onClick={() =>
                                 void copyTextToClipboard(exportJsonText).then((ok) => {
                                     store.pushToast(
-                                        ok ? '已复制提示词 JSON 到剪贴板' : '剪贴板不可用，请手动复制',
+                                        ok ? t('已复制提示词 JSON 到剪贴板') : t('剪贴板不可用，请手动复制'),
                                         ok ? 'success' : 'warning',
                                     );
                                 })
                             }
                         >
-                            复制 JSON
+                            {t('复制 JSON')}
                         </Button>
                     </div>
 
                     <CodeEditor
-                        label="JSON 预览"
+                        label={t('JSON 预览')}
                         languageHint="json"
                         readOnly
                         rows={10}
@@ -1886,22 +1940,22 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 open={scriptModalKind !== null}
                 title={
                     scriptModalKind === 'preprocess'
-                        ? '消息预处理脚本（发给 LLM 前）'
-                        : '消息后处理脚本（收到 LLM 返回时）'
+                        ? t('消息预处理脚本（发给 LLM 前）')
+                        : t('消息后处理脚本（收到 LLM 返回时）')
                 }
                 maxWidth="700px"
                 onClose={() => setScriptModalKind(null)}
                 footer={
                     <div class="ag-row-wrap" style={{ justifyContent: 'flex-end' }}>
                         <Button variant="secondary" onClick={() => setScriptModalKind(null)}>
-                            取消
+                            {t('取消')}
                         </Button>
                         <Button
                             variant="primary"
                             icon={<IconCheck size={14} />}
                             onClick={handleSaveScriptModal}
                         >
-                            保存
+                            {t('保存')}
                         </Button>
                     </div>
                 }
@@ -1910,17 +1964,17 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     <ToggleSwitch
                         checked={scriptDraftEnabled}
                         onChange={setScriptDraftEnabled}
-                        label={scriptDraftEnabled ? '已启用脚本' : '已停用脚本'}
+                        label={scriptDraftEnabled ? t('已启用脚本') : t('已停用脚本')}
                         description={
                             scriptModalKind === 'preprocess'
-                                ? '仅修改本次发送给模型的临时消息与请求体，不会破坏持久化历史或 KV 前缀。'
-                                : '在收到模型返回后运行，可改写响应文本/工具调用，或触发自动重试与自我修正。'
+                                ? t('仅修改本次发送给模型的临时消息与请求体，不会破坏持久化历史或 KV 前缀。')
+                                : t('在收到模型返回后运行，可改写响应文本/工具调用，或触发自动重试与自我修正。')
                         }
                     />
 
                     <FormField
-                        label="触发场景过滤（可选）"
-                        hint="默认留空即全部场景生效；勾选后仅在匹配场景中执行此脚本。"
+                        label={t('触发场景过滤（可选）')}
+                        hint={t('默认留空即全部场景生效；勾选后仅在匹配场景中执行此脚本。')}
                     >
                         <PromptTriggerPicker
                             value={scriptDraftTriggers}
@@ -1932,68 +1986,81 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     <details class="ag-round-reasoning">
                         <summary>
                             <IconChevronRight size={12} />
-                            <span>ctx 变量速查提示</span>
+                            <span>{t('ctx 变量速查提示')}</span>
                         </summary>
                         {scriptModalKind === 'preprocess' ? (
                             <div class="ag-stack-v" style={{ gap: '4px', paddingTop: '4px' }}>
                                 <div>
-                                    <code class="ag-mono">ctx.messages</code>：临时消息控制器（
+                                    <code class="ag-mono">ctx.messages</code>
+                                    {t('：临时消息控制器（')}
                                     <code class="ag-mono">list()</code> /{' '}
                                     <code class="ag-mono">set(msgs)</code> /{' '}
                                     <code class="ag-mono">rollbackToolRounds(n)</code> /{' '}
                                     <code class="ag-mono">dropHistoryTurns(n)</code> /{' '}
                                     <code class="ag-mono">replaceContent(sel, fn)</code> /{' '}
-                                    <code class="ag-mono">appendHint(text, role)</code>）
+                                    <code class="ag-mono">appendHint(text, role)</code>
+                                    {t('）')}
                                 </div>
                                 <div>
-                                    <code class="ag-mono">ctx.body</code>：可写请求体浅拷贝（如{' '}
-                                    <code class="ag-mono">ctx.body.temperature = 0.6</code>）
+                                    <code class="ag-mono">ctx.body</code>
+                                    {t('：可写请求体浅拷贝（如')}{' '}
+                                    <code class="ag-mono">ctx.body.temperature = 0.6</code>
+                                    {t('）')}
                                 </div>
                                 <div>
-                                    <code class="ag-mono">ctx.event.data.layers</code>：分层边界索引（
+                                    <code class="ag-mono">ctx.event.data.layers</code>
+                                    {t('：分层边界索引（')}
                                     <code class="ag-mono">layer0End</code> /{' '}
                                     <code class="ag-mono">layer1End</code> /{' '}
                                     <code class="ag-mono">turnStart</code> /{' '}
-                                    <code class="ag-mono">floatingTailStart</code>）
+                                    <code class="ag-mono">floatingTailStart</code>
+                                    {t('）')}
                                 </div>
                                 <div>
-                                    <code class="ag-mono">ctx.vars</code>：读取或写入当前对话变量（
-                                    <code class="ag-mono">await ctx.vars.get(key)</code>）
+                                    <code class="ag-mono">ctx.vars</code>
+                                    {t('：读取或写入当前对话变量（')}
+                                    <code class="ag-mono">await ctx.vars.get(key)</code>
+                                    {t('）')}
                                 </div>
                             </div>
                         ) : (
                             <div class="ag-stack-v" style={{ gap: '4px', paddingTop: '4px' }}>
                                 <div>
-                                    <code class="ag-mono">ctx.output</code>：可写模型返回对象（
+                                    <code class="ag-mono">ctx.output</code>
+                                    {t('：可写模型返回对象（')}
                                     <code class="ag-mono">ctx.output.text</code> /{' '}
                                     <code class="ag-mono">ctx.output.content</code> /{' '}
                                     <code class="ag-mono">ctx.output.reasoningContent</code> /{' '}
-                                    <code class="ag-mono">ctx.output.toolCalls</code>）
+                                    <code class="ag-mono">ctx.output.toolCalls</code>
+                                    {t('）')}
                                 </div>
                                 <div>
-                                    <code class="ag-mono">ctx.control.retry(reason?)</code>：按连接重试策略重新请求本轮
+                                    <code class="ag-mono">ctx.control.retry(reason?)</code>
+                                    {t('：按连接重试策略重新请求本轮')}
                                 </div>
                                 <div>
-                                    <code class="ag-mono">ctx.control.requestFix(message)</code>：附加修正要求进入下一轮自我修正
+                                    <code class="ag-mono">ctx.control.requestFix(message)</code>
+                                    {t('：附加修正要求进入下一轮自我修正')}
                                 </div>
                                 <div>
                                     <code class="ag-mono">ctx.vars</code> /{' '}
-                                    <code class="ag-mono">ctx.event</code>：访问当前变量与本轮元数据
+                                    <code class="ag-mono">ctx.event</code>
+                                    {t('：访问当前变量与本轮元数据')}
                                 </div>
                             </div>
                         )}
                     </details>
 
                     <CodeEditor
-                        label={`脚本代码 (${scriptDraftCode.length} 字符)`}
+                        label={t('脚本代码 ({count} 字符)', { count: scriptDraftCode.length })}
                         languageHint="javascript"
                         rows={10}
                         minHeight="220px"
                         value={scriptDraftCode}
                         placeholder={
                             scriptModalKind === 'preprocess'
-                                ? '// 发给 LLM 前运行（仅修改本次临时请求，不影响持久化历史）\n// ctx.messages.appendHint("请保持客观克制");\n// ctx.body.temperature = 0.7;'
-                                : '// 收到 LLM 返回时运行\n// if (!ctx.output.content?.trim() && !ctx.output.toolCalls?.length) {\n//   ctx.control.retry("empty_output");\n// }'
+                                ? t('// 发给 LLM 前运行（仅修改本次临时请求，不影响持久化历史）\n// ctx.messages.appendHint("请保持客观克制");\n// ctx.body.temperature = 0.7;')
+                                : t('// 收到 LLM 返回时运行\n// if (!ctx.output.content?.trim() && !ctx.output.toolCalls?.length) {\n//   ctx.control.retry("empty_output");\n// }')
                         }
                         onChange={setScriptDraftCode}
                     />

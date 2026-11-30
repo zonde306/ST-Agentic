@@ -46,6 +46,7 @@ import {
     IconTerminal,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import {
     type ConsoleViewProps,
     type DeepLinkState,
@@ -59,15 +60,16 @@ import {
     allocateUniqueId,
     copyTextToClipboard,
     getPromptPlacementMeta,
+    getPromptPlacementOptions,
     moveArrayItem,
-    PROMPT_PLACEMENT_OPTIONS,
     useDraftNumber,
     useDraftString,
     withUpdatedAgent,
 } from './studio-helpers';
 
-const CUSTOM_EJS_INFO_HINT =
-    '检测到外层 EJS 控制流，将在上下文组装时求值后解析为 JSON 消息';
+function getCustomEjsInfoHint(): string {
+    return t('检测到外层 EJS 控制流，将在上下文组装时求值后解析为 JSON 消息');
+}
 
 const CUSTOM_INIT_TOOL_CONTEXT_TEMPLATE = JSON.stringify(
     [
@@ -110,18 +112,22 @@ const CUSTOM_ASSISTANT_PREFILL_TEMPLATE = JSON.stringify(
     2,
 );
 
-const PROMPT_ROLE_OPTIONS: ReadonlyArray<{ value: PromptBlock['role']; label: string }> = [
-    { value: 'system', label: 'system' },
-    { value: 'user', label: 'user' },
-    { value: 'assistant', label: 'assistant' },
-    { value: 'custom', label: 'custom (自定义 JSON 消息)' },
-];
+function getPromptRoleOptions(): ReadonlyArray<{ value: PromptBlock['role']; label: string }> {
+    return [
+        { value: 'system', label: 'system' },
+        { value: 'user', label: 'user' },
+        { value: 'assistant', label: 'assistant' },
+        { value: 'custom', label: t('custom (自定义 JSON 消息)') },
+    ];
+}
 
-const STRICT_TOOL_LOOP_OPTIONS: ReadonlyArray<{ value: StrictToolLoopOverride; label: string }> = [
-    { value: 'inherit', label: '跟随 API 连接设置' },
-    { value: 'on', label: '强制开启' },
-    { value: 'off', label: '强制关闭' },
-];
+function getStrictToolLoopOptions(): ReadonlyArray<{ value: StrictToolLoopOverride; label: string }> {
+    return [
+        { value: 'inherit', label: t('跟随 API 连接设置') },
+        { value: 'on', label: t('强制开启') },
+        { value: 'off', label: t('强制关闭') },
+    ];
+}
 
 function hasTrailingSystemInPrefix(blocks: readonly PromptBlock[]): boolean {
     let seenNonSystemPrefix = false;
@@ -140,22 +146,25 @@ function hasTrailingSystemInPrefix(blocks: readonly PromptBlock[]): boolean {
     return false;
 }
 
-const BUILTIN_TOOL_DESCRIPTIONS: Record<string, string> = {
-    list_dir: '列出目录内的文件清单',
-    glob_files: '按通配符查找文件路径',
-    grep_search: '按关键词或正则搜索文件内容',
-    search_files: '按相关度搜索世界书、笔记与资料',
-    read_file: '读取文件内容（读取时自动解析宏与脚本）',
-    write_file: '写入或覆盖文件（随当前回复分支保存）',
-    edit_file: '局部修改已有文件内容',
-    read_variables: '读取当前变量数据与结构定义',
-    patch_variables: '按字段增量更新变量并做格式校验',
-    search_history: '搜索早期已归档的对话记录 (/history/*)',
-    read_history: '读取早期归档对话或摘要正文',
-    append_reply_view: '在消息显示区域追加内容（不影响缓存）',
-    replace_reply_view: '替换消息显示文本（不改底层记录）',
-    attach_media: '为当前楼层附加图片、音频或视频',
-};
+function getBuiltinToolDescription(name: string): string {
+    const descriptions: Record<string, string> = {
+        list_dir: t('列出目录内的文件清单'),
+        glob_files: t('按通配符查找文件路径'),
+        grep_search: t('按关键词或正则搜索文件内容'),
+        search_files: t('按相关度搜索世界书、笔记与资料'),
+        read_file: t('读取文件内容（读取时自动解析宏与脚本）'),
+        write_file: t('写入或覆盖文件（随当前回复分支保存）'),
+        edit_file: t('局部修改已有文件内容'),
+        read_variables: t('读取当前变量数据与结构定义'),
+        patch_variables: t('按字段增量更新变量并做格式校验'),
+        search_history: t('搜索早期已归档的对话记录 (/history/*)'),
+        read_history: t('读取早期归档对话或摘要正文'),
+        append_reply_view: t('在消息显示区域追加内容（不影响缓存）'),
+        replace_reply_view: t('替换消息显示文本（不改底层记录）'),
+        attach_media: t('为当前楼层附加图片、音频或视频'),
+    };
+    return descriptions[name] ?? t('内置工具');
+}
 
 const MOBILE_DOUBLE_TAP_WINDOW_MS = 320;
 
@@ -226,6 +235,7 @@ function PromptBlockCard({
     onDelete,
     onNotify,
 }: PromptBlockCardProps) {
+    useI18n();
     const resetKey = `${agentId}:${block.id}`;
     const nameDraft = useDraftString(
         resetKey,
@@ -282,31 +292,34 @@ function PromptBlockCard({
     const ctxProps = useContextMenuTrigger((): ContextMenuDescriptor => {
         const nextPlacement = block.placement === 'tail' ? 'prefix' : 'tail';
         return {
-            ariaLabel: `提示词积木 ${block.name} 操作菜单`,
+            ariaLabel: t('提示词积木 {name} 操作菜单', { name: block.name }),
             headerLabel: block.name,
             items: [
                 {
                     id: 'toggle-enabled',
-                    label: block.enabled ? '停用积木' : '启用积木',
+                    label: block.enabled ? t('停用积木') : t('启用积木'),
                     checked: block.enabled,
                     onSelect: () => onUpdate({ enabled: !block.enabled }),
                 },
                 {
                     id: 'toggle-placement',
-                    label: nextPlacement === 'tail' ? '切换为末尾提醒 (Tail)' : '切换为固定开头 (Prefix)',
+                    label:
+                        nextPlacement === 'tail'
+                            ? t('切换为末尾提醒 (Tail)')
+                            : t('切换为固定开头 (Prefix)'),
                     icon: <IconCode size={15} />,
                     onSelect: () => onUpdate({ placement: nextPlacement }),
                 },
                 {
                     id: 'duplicate',
-                    label: '复制积木',
+                    label: t('复制积木'),
                     icon: <IconCopy size={15} />,
                     onSelect: onDuplicate,
                 },
                 {
                     id: 'move-top',
-                    label: '置顶',
-                    sectionLabel: '顺序',
+                    label: t('置顶'),
+                    sectionLabel: t('顺序'),
                     separatorBefore: true,
                     icon: <IconChevronsUp size={15} />,
                     disabled: index <= 0,
@@ -314,40 +327,43 @@ function PromptBlockCard({
                 },
                 {
                     id: 'move-up',
-                    label: '上移一位',
+                    label: t('上移一位'),
                     icon: <IconArrowUp size={15} />,
                     disabled: index <= 0,
                     onSelect: () => onMove(index - 1),
                 },
                 {
                     id: 'move-down',
-                    label: '下移一位',
+                    label: t('下移一位'),
                     icon: <IconArrowDown size={15} />,
                     disabled: index >= total - 1,
                     onSelect: () => onMove(index + 1),
                 },
                 {
                     id: 'move-bottom',
-                    label: '置底',
+                    label: t('置底'),
                     icon: <IconChevronsDown size={15} />,
                     disabled: index >= total - 1,
                     onSelect: () => onMove(total - 1),
                 },
                 {
                     id: 'copy-content',
-                    label: '复制指令正文',
+                    label: t('复制指令正文'),
                     separatorBefore: true,
                     icon: <IconCopy size={15} />,
                     disabled: !contentText,
                     onSelect: () => {
                         void copyTextToClipboard(contentText).then((ok) => {
-                            onNotify(ok ? '已复制积木正文' : '复制失败，请手动复制', ok ? 'success' : 'warning');
+                            onNotify(
+                                ok ? t('已复制积木正文') : t('复制失败，请手动复制'),
+                                ok ? 'success' : 'warning',
+                            );
                         });
                     },
                 },
                 {
                     id: 'delete',
-                    label: '删除积木',
+                    label: t('删除积木'),
                     separatorBefore: true,
                     danger: true,
                     icon: <IconTrash size={15} />,
@@ -358,6 +374,7 @@ function PromptBlockCard({
     });
 
     const placementMeta = getPromptPlacementMeta(block.placement);
+    const semiSep = t('；');
 
     return (
         <div
@@ -408,13 +425,13 @@ function PromptBlockCard({
                     <ToggleSwitch
                         checked={block.enabled}
                         onChange={(checked) => onUpdate({ enabled: checked })}
-                        label={block.enabled ? '启用' : '停用'}
+                        label={block.enabled ? t('启用') : t('停用')}
                     />
                     <Button
                         size="sm"
                         variant="secondary"
-                        ariaLabel="上移积木"
-                        title="上移"
+                        ariaLabel={t('上移积木')}
+                        title={t('上移')}
                         disabled={index === 0}
                         icon={<IconArrowUp size={14} />}
                         onClick={() => onMove(index - 1)}
@@ -422,8 +439,8 @@ function PromptBlockCard({
                     <Button
                         size="sm"
                         variant="secondary"
-                        ariaLabel="下移积木"
-                        title="下移"
+                        ariaLabel={t('下移积木')}
+                        title={t('下移')}
                         disabled={index >= total - 1}
                         icon={<IconArrowDown size={14} />}
                         onClick={() => onMove(index + 1)}
@@ -431,8 +448,8 @@ function PromptBlockCard({
                     <Button
                         size="sm"
                         variant="danger"
-                        ariaLabel="删除积木"
-                        title="删除积木"
+                        ariaLabel={t('删除积木')}
+                        title={t('删除积木')}
                         icon={<IconTrash size={14} />}
                         onClick={onDelete}
                     />
@@ -442,22 +459,22 @@ function PromptBlockCard({
             {isExpanded ? (
                 <div class="ag-prompt-block-body">
                     <div class="ag-grid-2">
-                        <FormField label="积木名称">
+                        <FormField label={t('积木名称')}>
                             <TextInput
-                                ariaLabel={`积木 ${index + 1} 名称`}
+                                ariaLabel={t('积木 {index} 名称', { index: index + 1 })}
                                 value={nameDraft.value}
                                 onInput={nameDraft.onInput}
                                 onChange={nameDraft.onChange}
                             />
                         </FormField>
 
-                        <FormField label="排列序号">
+                        <FormField label={t('排列序号')}>
                             <TextInput
                                 type="number"
                                 min={1}
                                 max={Math.max(1, total)}
                                 step={1}
-                                ariaLabel={`积木 ${block.name} 序号`}
+                                ariaLabel={t('积木 {name} 序号', { name: block.name })}
                                 value={orderDraft.value}
                                 onInput={orderDraft.onInput}
                                 onChange={orderDraft.onChange}
@@ -466,20 +483,23 @@ function PromptBlockCard({
                     </div>
 
                     <div class="ag-grid-2">
-                        <FormField label="插入位置" hint="固定开头（Prefix）适合稳定设定；末尾（Tail）适合动态提醒">
+                        <FormField
+                            label={t('插入位置')}
+                            hint={t('固定开头（Prefix）适合稳定设定；末尾（Tail）适合动态提醒')}
+                        >
                             <SelectInput<PromptBlock['placement']>
-                                ariaLabel="积木位置"
+                                ariaLabel={t('积木位置')}
                                 value={block.placement}
-                                options={PROMPT_PLACEMENT_OPTIONS}
+                                options={getPromptPlacementOptions()}
                                 onChange={(placement) => onUpdate({ placement })}
                             />
                         </FormField>
 
-                        <FormField label="消息角色">
+                        <FormField label={t('消息角色')}>
                             <SelectInput<PromptBlock['role']>
-                                ariaLabel="积木角色"
+                                ariaLabel={t('积木角色')}
                                 value={block.role}
-                                options={PROMPT_ROLE_OPTIONS}
+                                options={getPromptRoleOptions()}
                                 onChange={(role) => {
                                     if (role !== 'custom' && contentText !== lastCommittedContentRef.current) {
                                         lastCommittedContentRef.current = contentText;
@@ -492,7 +512,7 @@ function PromptBlockCard({
                         </FormField>
                     </div>
 
-                    <FormField label="生效场景筛选（可选）">
+                    <FormField label={t('生效场景筛选（可选）')}>
                         <PromptTriggerPicker
                             value={block.triggers ?? []}
                             onChange={(triggers) =>
@@ -505,32 +525,32 @@ function PromptBlockCard({
                     </FormField>
 
                     {block.role === 'custom' ? (
-                        <div class="ag-row-wrap" role="toolbar" aria-label="自定义 JSON 快捷模板">
+                        <div class="ag-row-wrap" role="toolbar" aria-label={t('自定义 JSON 快捷模板')}>
                             <Button
                                 size="sm"
                                 variant="secondary"
                                 onClick={() => handleContentChange(CUSTOM_INIT_TOOL_CONTEXT_TEMPLATE)}
                             >
-                                插入初始工具上下文模板
+                                {t('插入初始工具上下文模板')}
                             </Button>
                             <Button
                                 size="sm"
                                 variant="secondary"
                                 onClick={() => handleContentChange(CUSTOM_ASSISTANT_PREFILL_TEMPLATE)}
                             >
-                                插入 Assistant Prefill 模板
+                                {t('插入 Assistant Prefill 模板')}
                             </Button>
                         </div>
                     ) : null}
 
                     <CodeEditor
-                        label="积木指令正文"
+                        label={t('积木指令正文')}
                         languageHint={block.role === 'custom' ? 'json' : 'markdown'}
                         rows={4}
                         minHeight="110px"
                         placeholder={
                             block.role === 'custom'
-                                ? '输入合法 JSON 消息对象 {...}、消息数组 [{...}] 或外层 EJS 控制流模板...'
+                                ? t('输入合法 JSON 消息对象 {...}、消息数组 [{...}] 或外层 EJS 控制流模板...')
                                 : undefined
                         }
                         value={contentText}
@@ -539,13 +559,13 @@ function PromptBlockCard({
 
                     {block.role === 'custom' && customValidation && !customValidation.valid ? (
                         <div class="ag-banner ag-banner-error" role="alert">
-                            {customValidation.errors.join('；')}
+                            {customValidation.errors.join(semiSep)}
                         </div>
                     ) : null}
 
                     {block.role === 'custom' && customValidation?.mode === 'ejs_template' ? (
                         <div class="ag-banner ag-banner-primary" role="status">
-                            {CUSTOM_EJS_INFO_HINT}
+                            {getCustomEjsInfoHint()}
                         </div>
                     ) : null}
 
@@ -567,7 +587,7 @@ function PromptBlockCard({
                         }
                         return (
                             <div class="ag-banner ag-banner-warning" role="status">
-                                {filteredWarnings.join('；')}
+                                {filteredWarnings.join(semiSep)}
                             </div>
                         );
                     })() : null}
@@ -592,6 +612,7 @@ function GlobPatternListEditor({
     presets,
     onChange,
 }: GlobPatternListEditorProps) {
+    useI18n();
     const [newPattern, setNewPattern] = useState('');
 
     const addPattern = (raw: string) => {
@@ -623,18 +644,18 @@ function GlobPatternListEditor({
                     <div style={{ fontSize: '13px', fontWeight: 600 }}>{label}</div>
                     <div class="ag-field-hint">{hint}</div>
                 </div>
-                <Badge tone="neutral">{patterns.length} 条</Badge>
+                <Badge tone="neutral">{t('{count} 条', { count: patterns.length })}</Badge>
             </div>
 
             {patterns.length === 0 ? (
-                <div class="ag-field-hint">当前列表为空（禁止任何对应路径访问）。</div>
+                <div class="ag-field-hint">{t('当前列表为空（禁止任何对应路径访问）。')}</div>
             ) : (
                 <div class="ag-stack-v">
                     {patterns.map((pattern, idx) => (
                         <div key={idx} class="ag-row">
                             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
                                 <TextInput
-                                    ariaLabel={`${label} 规则 ${idx + 1}`}
+                                    ariaLabel={t('{label} 规则 {index}', { label, index: idx + 1 })}
                                     className="ag-mono"
                                     value={pattern}
                                     onInput={(val) => {
@@ -657,7 +678,7 @@ function GlobPatternListEditor({
                             <Button
                                 size="sm"
                                 variant="danger"
-                                ariaLabel={`删除规则 ${pattern}`}
+                                ariaLabel={t('删除规则 {pattern}', { pattern })}
                                 icon={<IconTrash size={14} />}
                                 onClick={() => onChange(patterns.filter((_, i) => i !== idx))}
                             />
@@ -669,10 +690,10 @@ function GlobPatternListEditor({
             <div class="ag-row">
                 <div style={{ flex: '1 1 auto', minWidth: 0 }}>
                     <TextInput
-                        ariaLabel={`新增${label}`}
+                        ariaLabel={t('新增{label}', { label })}
                         className="ag-mono"
                         value={newPattern}
-                        placeholder="例如 /lorebooks/**"
+                        placeholder={t('例如 /lorebooks/**')}
                         onInput={setNewPattern}
                     />
                 </div>
@@ -686,7 +707,7 @@ function GlobPatternListEditor({
                         setNewPattern('');
                     }}
                 >
-                    添加
+                    {t('添加')}
                 </Button>
             </div>
 
@@ -728,6 +749,7 @@ function AgentListItem({
     onDblClick,
     getContextMenu,
 }: AgentListItemProps) {
+    useI18n();
     const ctxProps = useContextMenuTrigger(getContextMenu);
     return (
         <button
@@ -746,7 +768,7 @@ function AgentListItem({
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                 <span class="ag-list-item-title">{agent.name}</span>
                 <div class="ag-row-wrap">
-                    {isMain ? <Badge tone="success">主叙事</Badge> : null}
+                    {isMain ? <Badge tone="success">{t('主叙事')}</Badge> : null}
                     <Badge
                         tone={
                             agent.sessionMode === 'persistent'
@@ -755,7 +777,7 @@ function AgentListItem({
                         }
                         title={`sessionMode: ${agent.sessionMode}`}
                     >
-                        {agent.sessionMode === 'persistent' ? '连续记忆' : '单次调用'}
+                        {agent.sessionMode === 'persistent' ? t('连续记忆') : t('单次调用')}
                     </Badge>
                 </div>
             </div>
@@ -763,7 +785,10 @@ function AgentListItem({
                 <span class="ag-mono">{agent.id}</span>
                 <span class="ag-log-run-steps-hint">
                     <span>
-                        {agent.promptBlocks.length} 积木 · {agent.enabledTools.length} 工具
+                        {t('{blocks} 积木 · {tools} 工具', {
+                            blocks: agent.promptBlocks.length,
+                            tools: agent.enabledTools.length,
+                        })}
                     </span>
                     {hasBlocks ? (
                         <span
@@ -786,6 +811,7 @@ function AgentListItem({
  * tool permissions checklist, VFS read/write Glob rules, and watermark thresholds.
  */
 export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
+    const { locale } = useI18n();
     const ctxStore = useAppStoreInstance();
     const detectedMobile = useIsMobileViewport();
     const store = props.store ?? ctxStore;
@@ -978,53 +1004,53 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
     const connectionOptions = useMemo(
         () => [
-            { value: 'inherit', label: '跟随当前主连接' },
+            { value: 'inherit', label: t('跟随当前主连接') },
             ...Object.values(settings.connections).map((conn) => ({
                 value: conn.id,
-                label: `${conn.name} (${conn.model || '未填模型'})`,
+                label: `${conn.name} (${conn.model || t('未填模型')})`,
             })),
         ],
-        [settings.connections],
+        [settings.connections, locale],
     );
 
     const allKnownTools = useMemo(() => {
-        const customNames = activePreset.customTools.map((t) => ({
-            name: t.name,
-            desc: t.description || (t.kind === 'slash_bridge' ? '斜杠命令工具' : '自定义 JS 工具'),
-            badge: t.kind === 'slash_bridge' ? '斜杠' : 'JS工具',
+        const customNames = activePreset.customTools.map((tool) => ({
+            name: tool.name,
+            desc: tool.description || (tool.kind === 'slash_bridge' ? t('斜杠命令工具') : t('自定义 JS 工具')),
+            badge: tool.kind === 'slash_bridge' ? t('斜杠') : t('JS工具'),
         }));
         const builtinList = BUILTIN_TOOL_NAMES.map((name) => ({
             name,
-            desc: BUILTIN_TOOL_DESCRIPTIONS[name] ?? '内置工具',
-            badge: '内置',
+            desc: getBuiltinToolDescription(name),
+            badge: t('内置'),
         }));
         const knownSet = new Set<string>([
-            ...builtinList.map((t) => t.name),
-            ...customNames.map((t) => t.name),
+            ...builtinList.map((tool) => tool.name),
+            ...customNames.map((tool) => tool.name),
         ]);
         const extraList = (activeAgent?.enabledTools ?? [])
             .filter((name) => !knownSet.has(name))
             .map((name) => ({
                 name,
-                desc: '外部 / 世界书 @@tool 或 @@agent 工具',
-                badge: '扩展',
+                desc: t('外部 / 世界书 @@tool 或 @@agent 工具'),
+                badge: t('扩展'),
             }));
 
         return [...builtinList, ...customNames, ...extraList];
-    }, [activeAgent?.enabledTools, activePreset.customTools]);
+    }, [activeAgent?.enabledTools, activePreset.customTools, locale]);
 
     const handleCreateAgent = () => {
         const id = allocateUniqueId('agent', Object.keys(activePreset.agents), 'agent');
         const created = createDefaultMainAgent({
             id,
-            name: `伴生智能体 ${agentList.length + 1}`,
+            name: t('伴生智能体 {index}', { index: agentList.length + 1 }),
             connectionId: 'inherit',
             sessionMode: 'ephemeral',
             ephemeralWindowSize: 6,
             promptBlocks: [
                 {
                     id: allocateUniqueId('block', [], 'block'),
-                    name: '智能体职责指令',
+                    name: t('智能体职责指令'),
                     role: 'system',
                     placement: 'prefix',
                     content: '请结合挂载的 /lorebooks/ 与 /state/variables.json 完成指派任务。',
@@ -1045,7 +1071,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         if (isMobile) {
             setDetailOpen(true);
         }
-        store.pushToast(`已创建智能体：${created.name}`, 'success');
+        store.pushToast(t('已创建智能体：{name}', { name: created.name }), 'success');
     };
 
     const duplicateAgent = (targetAgent: AgentProfile) => {
@@ -1057,7 +1083,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         const clone: AgentProfile = {
             ...targetAgent,
             id,
-            name: `${targetAgent.name} (副本)`,
+            name: t('{name} (副本)', { name: targetAgent.name }),
             promptBlocks: targetAgent.promptBlocks.map((b) => ({
                 ...b,
                 ...(b.triggers ? { triggers: [...b.triggers] } : {}),
@@ -1077,19 +1103,22 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
             },
         }));
         setSelectedAgentId(clone.id);
-        store.pushToast(`已复制智能体：${clone.name}`, 'success');
+        store.pushToast(t('已复制智能体：{name}', { name: clone.name }), 'success');
     };
 
     const deleteAgent = (targetAgent: AgentProfile) => {
         if (targetAgent.id === activePreset.mainAgentId) {
-            store.pushToast('主叙事智能体不可直接删除，请先将其他智能体设为主智能体', 'warning');
+            store.pushToast(t('主叙事智能体不可直接删除，请先将其他智能体设为主智能体'), 'warning');
             return;
         }
         store.openModal({
             kind: 'confirm',
-            title: '删除智能体确认',
-            message: `确定从预设「${activePreset.name}」中删除智能体「${targetAgent.name}」吗？`,
-            confirmLabel: '确认删除',
+            title: t('删除智能体确认'),
+            message: t('确定从预设「{preset}」中删除智能体「{agent}」吗？', {
+                preset: activePreset.name,
+                agent: targetAgent.name,
+            }),
+            confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: () => {
                 mutatePreset((preset) => {
@@ -1104,7 +1133,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                     setSelectedAgentId(activePreset.mainAgentId);
                     setDetailOpen(false);
                 }
-                store.pushToast(`已删除智能体：${targetAgent.name}`, 'warning');
+                store.pushToast(t('已删除智能体：{name}', { name: targetAgent.name }), 'warning');
             },
         });
     };
@@ -1263,7 +1292,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         );
         const newBlock: PromptBlock = {
             id,
-            name: `新指令积木 ${activeAgent.promptBlocks.length + 1}`,
+            name: t('新指令积木 {index}', { index: activeAgent.promptBlocks.length + 1 }),
             role: 'system',
             placement: 'prefix',
             content: '',
@@ -1315,13 +1344,18 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         <div class="ag-stack-v" style={{ padding: '10px' }}>
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                    智能体档案 ({searchQuery.trim() ? `${filteredAgents.length}/${agentList.length}` : agentList.length})
+                    {searchQuery.trim()
+                        ? t('智能体档案 ({shown}/{total})', {
+                            shown: filteredAgents.length,
+                            total: agentList.length,
+                        })
+                        : t('智能体档案 ({count})', { count: agentList.length })}
                 </span>
                 <div class="ag-row" style={{ gap: '6px' }}>
                     <SearchToggleButton
                         expanded={searchOpen || searchQuery.length > 0}
                         hasQuery={searchQuery.length > 0}
-                        ariaLabel="搜索智能体"
+                        ariaLabel={t('搜索智能体')}
                         onToggle={handleToggleSearch}
                     />
                     <Button
@@ -1330,7 +1364,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                         icon={<IconPlus size={14} />}
                         onClick={handleCreateAgent}
                     >
-                        新增智能体
+                        {t('新增智能体')}
                     </Button>
                 </div>
             </div>
@@ -1341,15 +1375,15 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                 expanded={searchOpen}
                 onExpandedChange={setSearchOpen}
                 hideToggle
-                ariaLabel="搜索智能体"
-                placeholder="按名称、ID、职责、工具或积木名搜索..."
+                ariaLabel={t('搜索智能体')}
+                placeholder={t('按名称、ID、职责、工具或积木名搜索...')}
             />
 
             {filteredAgents.length === 0 ? (
                 <EmptyState
                     icon={<IconBot size={20} />}
-                    title="没有匹配的智能体"
-                    description="请尝试更换或清空搜索关键词。"
+                    title={t('没有匹配的智能体')}
+                    description={t('请尝试更换或清空搜索关键词。')}
                 />
             ) : (
             <div class="ag-list" style={{ padding: 0, gap: '8px' }}>
@@ -1375,12 +1409,12 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                 onSelect={() => handleClickAgentItem(agent)}
                                 onDblClick={() => handleDblClickAgentItem(agent)}
                                 getContextMenu={() => ({
-                                    ariaLabel: `智能体 ${agent.name} 操作菜单`,
+                                    ariaLabel: t('智能体 {name} 操作菜单', { name: agent.name }),
                                     headerLabel: agent.name,
                                     items: [
                                         {
                                             id: 'edit',
-                                            label: '编辑智能体',
+                                            label: t('编辑智能体'),
                                             icon: <IconEdit size={15} />,
                                             onSelect: () => {
                                                 openAgentDetailTop(agent.id);
@@ -1388,7 +1422,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                         },
                                         {
                                             id: 'set-main',
-                                            label: '设为主叙事智能体',
+                                            label: t('设为主叙事智能体'),
                                             icon: <IconStar size={15} />,
                                             checked: isMain,
                                             disabled: isMain,
@@ -1398,7 +1432,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                                     mainAgentId: agent.id,
                                                 }));
                                                 store.pushToast(
-                                                    `已将「${agent.name}」设为主智能体`,
+                                                    t('已将「{name}」设为主智能体', { name: agent.name }),
                                                     'success',
                                                 );
                                             },
@@ -1407,8 +1441,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             id: 'toggle-mode',
                                             label:
                                                 agent.sessionMode === 'persistent'
-                                                    ? '切换为单次调用 (Ephemeral)'
-                                                    : '切换为连续记忆 (Persistent)',
+                                                    ? t('切换为单次调用 (Ephemeral)')
+                                                    : t('切换为连续记忆 (Persistent)'),
                                             icon: <IconBot size={15} />,
                                             onSelect: () => {
                                                 mutatePreset((preset) => ({
@@ -1426,14 +1460,17 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                                     })),
                                                 }));
                                                 store.pushToast(
-                                                    `已将「${agent.name}」设为 ${nextMode === 'persistent' ? '连续记忆' : '单次调用'}`,
+                                                    t('已将「{name}」设为 {mode}', {
+                                                        name: agent.name,
+                                                        mode: nextMode === 'persistent' ? t('连续记忆') : t('单次调用'),
+                                                    }),
                                                     'primary',
                                                 );
                                             },
                                         },
                                         {
                                             id: 'duplicate',
-                                            label: '复制智能体',
+                                            label: t('复制智能体'),
                                             icon: <IconCopy size={15} />,
                                             onSelect: () => duplicateAgent(agent),
                                         },
@@ -1442,7 +1479,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             ? [
                                                   {
                                                       id: 'compact',
-                                                      label: '立即归档旧历史',
+                                                      label: t('立即归档旧历史'),
                                                       separatorBefore: true,
                                                       icon: <IconLayers size={15} />,
                                                       onSelect: () => {
@@ -1450,13 +1487,17 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                                               .compactAgentContext?.(agent.id)
                                                               .then(() => {
                                                                   store.pushToast(
-                                                                      `已触发「${agent.name}」历史压缩`,
+                                                                      t('已触发「{name}」历史压缩', {
+                                                                          name: agent.name,
+                                                                      }),
                                                                       'success',
                                                                   );
                                                               })
                                                               .catch((err: unknown) => {
                                                                   store.pushToast(
-                                                                      `压缩失败：${err instanceof Error ? err.message : String(err)}`,
+                                                                      t('压缩失败：{error}', {
+                                                                          error: err instanceof Error ? err.message : String(err),
+                                                                      }),
                                                                       'error',
                                                                   );
                                                               });
@@ -1466,7 +1507,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             : []),
                                         {
                                             id: 'view-logs',
-                                            label: '在运行日志中查看',
+                                            label: t('在运行日志中查看'),
                                             separatorBefore:
                                                 agent.sessionMode !== 'persistent' ||
                                                 !store.services.compactAgentContext,
@@ -1476,7 +1517,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                         },
                                         {
                                             id: 'delete',
-                                            label: '删除智能体',
+                                            label: t('删除智能体'),
                                             separatorBefore: true,
                                             danger: true,
                                             disabled: isMain,
@@ -1520,7 +1561,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                                         {placementMeta.label}
                                                     </Badge>
                                                     {!block.enabled ? (
-                                                        <Badge tone="neutral">停用</Badge>
+                                                        <Badge tone="neutral">{t('停用')}</Badge>
                                                     ) : null}
                                                 </span>
                                             </button>
@@ -1556,14 +1597,14 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                         <span class="ag-row-wrap">
                             <span>{activeAgent.name}</span>
                             {activeAgent.id === activePreset.mainAgentId ? (
-                                <Badge tone="success">主叙事智能体</Badge>
+                                <Badge tone="success">{t('主叙事智能体')}</Badge>
                             ) : null}
                             <Badge tone="neutral" className="ag-mono">
                                 {activeAgent.id}
                             </Badge>
                         </span>
                     }
-                    subtitle="配置模型连接、记忆模式、提示词积木、可用工具与文件读写范围"
+                    subtitle={t('配置模型连接、记忆模式、提示词积木、可用工具与文件读写范围')}
                     actions={
                         <div class="ag-row-wrap">
                             {activeAgent.id !== activePreset.mainAgentId ? (
@@ -1575,10 +1616,13 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             ...preset,
                                             mainAgentId: activeAgent.id,
                                         }));
-                                        store.pushToast(`已将「${activeAgent.name}」设为主智能体`, 'success');
+                                        store.pushToast(
+                                            t('已将「{name}」设为主智能体', { name: activeAgent.name }),
+                                            'success',
+                                        );
                                     }}
                                 >
-                                    设为主智能体
+                                    {t('设为主智能体')}
                                 </Button>
                             ) : null}
                             <Button
@@ -1587,7 +1631,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                 icon={<IconCopy size={14} />}
                                 onClick={handleDuplicateAgent}
                             >
-                                复制
+                                {t('复制')}
                             </Button>
                             <Button
                                 size="sm"
@@ -1596,14 +1640,14 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                 disabled={activeAgent.id === activePreset.mainAgentId}
                                 onClick={handleDeleteAgent}
                             >
-                                删除
+                                {t('删除')}
                             </Button>
                         </div>
                     }
                 >
                     <div class="ag-stack-v">
                         <div class="ag-grid-2">
-                            <FormField label="智能体名称" required>
+                            <FormField label={t('智能体名称')} required>
                                 <TextInput
                                     value={nameDraft.value}
                                     onInput={nameDraft.onInput}
@@ -1611,7 +1655,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="使用的 API 连接">
+                            <FormField label={t('使用的 API 连接')}>
                                 <SelectInput
                                     value={activeAgent.connectionId}
                                     options={connectionOptions}
@@ -1622,14 +1666,14 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="记忆模式"
-                                hint="sessionMode · 连续记忆保留多轮上下文并享受缓存；单次调用每次仅看最近几轮"
+                                label={t('记忆模式')}
+                                hint={t('sessionMode · 连续记忆保留多轮上下文并享受缓存；单次调用每次仅看最近几轮')}
                             >
                                 <SelectInput<SessionMode>
                                     value={activeAgent.sessionMode}
                                     options={[
-                                        { value: 'persistent', label: '连续记忆（保留多轮上下文与缓存）' },
-                                        { value: 'ephemeral', label: '单次调用（每次仅附带最近几轮）' },
+                                        { value: 'persistent', label: t('连续记忆（保留多轮上下文与缓存）') },
+                                        { value: 'ephemeral', label: t('单次调用（每次仅附带最近几轮）') },
                                     ]}
                                     onChange={(sessionMode) =>
                                         mutateActiveAgent((ag) => ({
@@ -1648,8 +1692,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="单轮最多调用工具次数"
-                                hint="maxToolRounds · 0 表示不限制（默认），设为正整数可限制单轮步数"
+                                label={t('单轮最多调用工具次数')}
+                                hint={t('maxToolRounds · 0 表示不限制（默认），设为正整数可限制单轮步数')}
                             >
                                 <TextInput
                                     type="number"
@@ -1663,13 +1707,13 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="强约束工具闭环"
-                                hint="strictToolLoop · 覆盖当前连接的设置，防止模型跳过工具或中途停止"
+                                label={t('强约束工具闭环')}
+                                hint={t('strictToolLoop · 覆盖当前连接的设置，防止模型跳过工具或中途停止')}
                             >
                                 <SelectInput<StrictToolLoopOverride>
-                                    ariaLabel="强约束工具闭环"
+                                    ariaLabel={t('强约束工具闭环')}
                                     value={activeAgent.strictToolLoop ?? 'inherit'}
-                                    options={STRICT_TOOL_LOOP_OPTIONS}
+                                    options={getStrictToolLoopOptions()}
                                     onChange={(strictToolLoop) =>
                                         mutateActiveAgent((ag) => ({ ...ag, strictToolLoop }))
                                     }
@@ -1678,8 +1722,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                             {activeAgent.sessionMode === 'ephemeral' ? (
                                 <FormField
-                                    label="附带最近对话轮数"
-                                    hint="ephemeralWindowSize · 仅在单次调用模式下生效"
+                                    label={t('附带最近对话轮数')}
+                                    hint={t('ephemeralWindowSize · 仅在单次调用模式下生效')}
                                 >
                                     <TextInput
                                         type="number"
@@ -1694,8 +1738,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             ) : (
                                 <>
                                     <FormField
-                                        label="自动归档字数上限"
-                                        hint="High Watermark (Tokens) · 对话达到此长度时自动将早期消息归档"
+                                        label={t('自动归档字数上限')}
+                                        hint={t('High Watermark (Tokens) · 对话达到此长度时自动将早期消息归档')}
                                     >
                                         <TextInput
                                             type="number"
@@ -1708,8 +1752,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                         />
                                     </FormField>
                                     <FormField
-                                        label="归档后保留字数"
-                                        hint="Low Watermark (Tokens) · 每次归档后保留的最近对话长度（不能高于上限）"
+                                        label={t('归档后保留字数')}
+                                        hint={t('Low Watermark (Tokens) · 每次归档后保留的最近对话长度（不能高于上限）')}
                                     >
                                         <TextInput
                                             type="number"
@@ -1725,10 +1769,13 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             )}
                         </div>
 
-                        <FormField label="职责说明（可选）" hint="供主智能体或 @@agent 调用时了解该智能体的用途">
+                        <FormField
+                            label={t('职责说明（可选）')}
+                            hint={t('供主智能体或 @@agent 调用时了解该智能体的用途')}
+                        >
                             <TextInput
                                 value={descDraft.value}
-                                placeholder="例如：负责考据角色过往设定与世界观细节"
+                                placeholder={t('例如：负责考据角色过往设定与世界观细节')}
                                 onInput={descDraft.onInput}
                                 onChange={descDraft.onChange}
                             />
@@ -1738,8 +1785,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Prompt Blocks Editor */}
                 <Card
-                    title={`提示词积木 (${activeAgent.promptBlocks.length})`}
-                    subtitle="支持固定开头（Prefix，保持缓存命中）或末尾提醒（Tail，仅本轮生效不写入历史）"
+                    title={t('提示词积木 ({count})', { count: activeAgent.promptBlocks.length })}
+                    subtitle={t('支持固定开头（Prefix，保持缓存命中）或末尾提醒（Tail，仅本轮生效不写入历史）')}
                     actions={
                         <div class="ag-row-wrap">
                             {activeAgent.promptBlocks.length > 0 ? (
@@ -1750,7 +1797,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                         disabled={allActiveBlocksExpanded}
                                         onClick={() => handleExpandAllBlocks(activeAgent)}
                                     >
-                                        全部展开
+                                        {t('全部展开')}
                                     </Button>
                                     <Button
                                         size="sm"
@@ -1758,7 +1805,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                         disabled={expandedBlocksForActiveCount === 0}
                                         onClick={() => handleCollapseAllBlocks(activeAgent)}
                                     >
-                                        全部折叠
+                                        {t('全部折叠')}
                                     </Button>
                                 </>
                             ) : null}
@@ -1768,7 +1815,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                 icon={<IconPlus size={14} />}
                                 onClick={handleAddBlock}
                             >
-                                新增积木
+                                {t('新增积木')}
                             </Button>
                         </div>
                     }
@@ -1779,13 +1826,13 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             role="status"
                             style={{ marginBottom: '10px' }}
                         >
-                            提示：当前 Prefix 区域存在位于 custom / user / assistant 积木之后的 system 积木。Gemini 与 Claude 仅会将前导连续 system 消息放入顶层系统指令，建议将 system 积木置于 Prefix 最前。
+                            {t('提示：当前 Prefix 区域存在位于 custom / user / assistant 积木之后的 system 积木。Gemini 与 Claude 仅会将前导连续 system 消息放入顶层系统指令，建议将 system 积木置于 Prefix 最前。')}
                         </div>
                     ) : null}
                     {activeAgent.promptBlocks.length === 0 ? (
                         <EmptyState
-                            title="暂无提示词积木"
-                            description="点击上方「新增积木」添加静态 Prefix 指令或尾部 Tail 提醒。"
+                            title={t('暂无提示词积木')}
+                            description={t('点击上方「新增积木」添加静态 Prefix 指令或尾部 Tail 提醒。')}
                         />
                     ) : (
                         <div class="ag-stack-v">
@@ -1845,7 +1892,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                                 const copyBlock: PromptBlock = {
                                                     ...block,
                                                     id: copyId,
-                                                    name: `${block.name} (副本)`,
+                                                    name: t('{name} (副本)', { name: block.name }),
                                                     ...(block.triggers
                                                         ? { triggers: [...block.triggers] }
                                                         : {}),
@@ -1877,8 +1924,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Enabled Tools Checklist */}
                 <Card
-                    title={`可用工具清单 (${activeAgent.enabledTools.length})`}
-                    subtitle="勾选允许该智能体调用的内置工具、自定义工具与斜杠命令"
+                    title={t('可用工具清单 ({count})', { count: activeAgent.enabledTools.length })}
+                    subtitle={t('勾选允许该智能体调用的内置工具、自定义工具与斜杠命令')}
                     actions={
                         <div class="ag-row-wrap">
                             <Button
@@ -1903,7 +1950,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                     }))
                                 }
                             >
-                                全选只读检索工具
+                                {t('全选只读检索工具')}
                             </Button>
                             <Button
                                 size="sm"
@@ -1912,7 +1959,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                     mutateActiveAgent((ag) => ({ ...ag, enabledTools: [] }))
                                 }
                             >
-                                清空
+                                {t('清空')}
                             </Button>
                         </div>
                     }
@@ -1950,10 +1997,10 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                         <div class="ag-row">
                             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
                                 <TextInput
-                                    ariaLabel="添加自定义或世界书工具名"
+                                    ariaLabel={t('添加自定义或世界书工具名')}
                                     className="ag-mono"
                                     value={extraToolName}
-                                    placeholder="添加世界书 @@tool / @@agent 名称，例如 archivist"
+                                    placeholder={t('添加世界书 @@tool / @@agent 名称，例如 archivist')}
                                     onInput={setExtraToolName}
                                 />
                             </div>
@@ -1973,7 +2020,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                     setExtraToolName('');
                                 }}
                             >
-                                添加工具
+                                {t('添加工具')}
                             </Button>
                         </div>
                     </div>
@@ -1981,13 +2028,13 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* VFS Glob Permissions */}
                 <Card
-                    title="文件读写范围限制"
-                    subtitle="限制智能体能访问哪些虚拟文件路径；角色卡、人设、预设文件、历史归档和技能目录始终只读"
+                    title={t('文件读写范围限制')}
+                    subtitle={t('限制智能体能访问哪些虚拟文件路径；角色卡、人设、预设文件、历史归档和技能目录始终只读')}
                 >
                     <div class="ag-grid-2">
                         <GlobPatternListEditor
-                            label="可读路径白名单"
-                            hint="read · 例：/** 允许读全部，或 /lorebooks/**, /state/variables.json"
+                            label={t('可读路径白名单')}
+                            hint={t('read · 例：/** 允许读全部，或 /lorebooks/**, /state/variables.json')}
                             patterns={activeAgent.permissions.read}
                             presets={['/**', '/lorebooks/**', '/character/**', '/state/variables.json', '/history/**']}
                             onChange={(read) =>
@@ -1998,8 +2045,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             }
                         />
                         <GlobPatternListEditor
-                            label="可写路径白名单"
-                            hint="write · 例：/memory/**, /scratch/**, /state/variables.json, /lorebooks/**"
+                            label={t('可写路径白名单')}
+                            hint={t('write · 例：/memory/**, /scratch/**, /state/variables.json, /lorebooks/**')}
                             patterns={activeAgent.permissions.write}
                             presets={['/memory/**', '/scratch/**', '/state/variables.json', '/lorebooks/**']}
                             onChange={(write) =>
@@ -2016,7 +2063,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
     ) : (
         <EmptyState
             icon={<IconBot size={22} />}
-            title="请选择或创建智能体"
+            title={t('请选择或创建智能体')}
         />
     );
 
@@ -2041,9 +2088,9 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                     detail={detailPane}
                     detailOpen={detailOpen}
                     onDetailOpenChange={setDetailOpen}
-                    detailTitle={activeAgent?.name ?? '智能体配置'}
+                    detailTitle={activeAgent?.name ?? t('智能体配置')}
                     isMobile={isMobile}
-                    emptyDetailTitle="请选择左侧智能体档案"
+                    emptyDetailTitle={t('请选择左侧智能体档案')}
                 />
             </div>
         </div>

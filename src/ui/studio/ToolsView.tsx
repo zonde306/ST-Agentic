@@ -46,6 +46,7 @@ import {
     IconTrash,
     IconWrench,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import {
     type ConsoleViewProps,
     type ToolTestResult,
@@ -83,12 +84,20 @@ const DEFAULT_JS_TOOL_TEMPLATE = `export default defineTool({
   },
 });`;
 
-const SCRIPT_PHASE_LABELS: Record<PipelinePhase, string> = {
-    before_turn: '1. 生成回复前',
-    main_turn: '2. 生成主回复时',
-    after_turn: '3. 生成回复后',
-    maintenance: '4. 历史过长整理时',
-};
+function getScriptPhaseLabel(phase: PipelinePhase): string {
+    switch (phase) {
+        case 'before_turn':
+            return t('1. 生成回复前');
+        case 'main_turn':
+            return t('2. 生成主回复时');
+        case 'after_turn':
+            return t('3. 生成回复后');
+        case 'maintenance':
+            return t('4. 历史过长整理时');
+        default:
+            return phase;
+    }
+}
 
 type ToolSelection =
     | { kind: 'custom'; id: string }
@@ -117,6 +126,7 @@ function SlashParamRow({
     onMove,
     onDelete,
 }: SlashParamRowProps) {
+    useI18n();
     const resetKey = `${toolId}:param:${index}`;
     const nameDraft = useDraftString(
         resetKey,
@@ -150,17 +160,17 @@ function SlashParamRow({
             }}
         >
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
-                <Badge tone="primary">参数 #{index + 1}</Badge>
+                <Badge tone="primary">{t('参数 #{index}', { index: index + 1 })}</Badge>
                 <div class="ag-row-wrap">
                     <ToggleSwitch
                         checked={param.required !== false}
                         onChange={(required) => onUpdate({ required })}
-                        label="必填"
+                        label={t('必填')}
                     />
                     <Button
                         size="sm"
                         variant="secondary"
-                        ariaLabel="上移参数"
+                        ariaLabel={t('上移参数')}
                         disabled={index === 0}
                         icon={<IconArrowUp size={14} />}
                         onClick={() => onMove(index - 1)}
@@ -168,7 +178,7 @@ function SlashParamRow({
                     <Button
                         size="sm"
                         variant="secondary"
-                        ariaLabel="下移参数"
+                        ariaLabel={t('下移参数')}
                         disabled={index >= total - 1}
                         icon={<IconArrowDown size={14} />}
                         onClick={() => onMove(index + 1)}
@@ -176,7 +186,7 @@ function SlashParamRow({
                     <Button
                         size="sm"
                         variant="danger"
-                        ariaLabel="删除参数"
+                        ariaLabel={t('删除参数')}
                         icon={<IconTrash size={14} />}
                         onClick={onDelete}
                     />
@@ -184,41 +194,41 @@ function SlashParamRow({
             </div>
 
             <div class="ag-grid-2">
-                <FormField label="参数名称" hint="在斜杠命令中用 {{名称}} 引用" required>
+                <FormField label={t('参数名称')} hint={t('在斜杠命令中用 {{名称}} 引用')} required>
                     <TextInput
                         className="ag-mono"
                         value={nameDraft.value}
-                        placeholder="例如 prompt"
+                        placeholder={t('例如 prompt')}
                         onInput={nameDraft.onInput}
                         onChange={nameDraft.onChange}
                     />
                 </FormField>
 
-                <FormField label="参数类型">
+                <FormField label={t('参数类型')}>
                     <SelectInput<SlashToolParamType>
                         value={param.type}
                         options={[
-                            { value: 'string', label: '文本 (string)' },
-                            { value: 'number', label: '数字 (number)' },
-                            { value: 'boolean', label: '开关 (boolean)' },
-                            { value: 'enum', label: '下拉选项 (enum)' },
+                            { value: 'string', label: t('文本 (string)') },
+                            { value: 'number', label: t('数字 (number)') },
+                            { value: 'boolean', label: t('开关 (boolean)') },
+                            { value: 'enum', label: t('下拉选项 (enum)') },
                         ]}
                         onChange={(type) => onUpdate({ type })}
                     />
                 </FormField>
             </div>
 
-            <FormField label="参数说明（给 AI 看）">
+            <FormField label={t('参数说明（给 AI 看）')}>
                 <TextInput
                     value={descDraft.value}
-                    placeholder="描述该参数用途"
+                    placeholder={t('描述该参数用途')}
                     onInput={descDraft.onInput}
                     onChange={descDraft.onChange}
                 />
             </FormField>
 
             {param.type === 'enum' ? (
-                <FormField label="枚举候选值（逗号分隔）">
+                <FormField label={t('枚举候选值（逗号分隔）')}>
                     <TextInput
                         className="ag-mono"
                         value={enumDraft.value}
@@ -291,6 +301,7 @@ function ToolListItemButton({
  * `@@script` editors, scanned WI `@@tool`/`@@script` entries, and live sandbox test runner.
  */
 export function ToolsView(props: Partial<ConsoleViewProps> = {}) {
+    useI18n();
     const ctxStore = useAppStoreInstance();
     const detectedMobile = useIsMobileViewport();
     const store = props.store ?? ctxStore;
@@ -483,14 +494,14 @@ export function ToolsView(props: Partial<ConsoleViewProps> = {}) {
                     id,
                     name,
                     kind: 'slash_bridge',
-                    description: '执行酒馆斜杠命令并返回结果',
+                    description: t('执行酒馆斜杠命令并返回结果'),
                     enabled: true,
                     commandTemplate: '/echo {{text}}',
                     params: [
                         {
                             name: 'text',
                             type: 'string',
-                            description: '要发送的文本参数',
+                            description: t('要发送的文本参数'),
                             required: true,
                         },
                     ],
@@ -499,7 +510,7 @@ export function ToolsView(props: Partial<ConsoleViewProps> = {}) {
                     id,
                     name,
                     kind: 'js',
-                    description: '自定义 JS defineTool 工具',
+                    description: t('自定义 JS defineTool 工具'),
                     enabled: true,
                     allowNetwork: true,
                     code: DEFAULT_JS_TOOL_TEMPLATE.replace('custom_helper', name),
@@ -515,18 +526,18 @@ export function ToolsView(props: Partial<ConsoleViewProps> = {}) {
         if (isMobile) {
             setDetailOpen(true);
         }
-        store.pushToast(`已新增自定义工具：${created.name}`, 'success');
+        store.pushToast(t('已新增自定义工具：{name}', { name: created.name }), 'success');
     };
 
     const handleAddScriptRule = () => {
         const id = allocateUniqueId(
             'script_rule',
-            activePreset.triggers.map((t) => t.id),
+            activePreset.triggers.map((rule) => rule.id),
             'script',
         );
         const created: TriggerRule = {
             id,
-            label: `@@script 脚本 ${scriptRules.length + 1}`,
+            label: t('@@script 脚本 {index}', { index: scriptRules.length + 1 }),
             source: 'preset',
             phase: 'after_turn',
             order: 1,
@@ -535,7 +546,7 @@ export function ToolsView(props: Partial<ConsoleViewProps> = {}) {
             kind: 'script',
             decorator: '@@script',
             condition: { type: 'always' },
-            instructionTemplate: '确定性 JS 脚本任务（0 Token 消耗）',
+            instructionTemplate: t('确定性 JS 脚本任务（0 Token 消耗）'),
             scriptCode: `// 可用 ctx.fs / ctx.vars / ctx.message / ctx.st / ctx.target / ctx.signal
 const prev = (await ctx.vars.get('turnCount')) ?? 0;
 await ctx.vars.patch({ turnCount: Number(prev) + 1 });
@@ -552,7 +563,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
         if (isMobile) {
             setDetailOpen(true);
         }
-        store.pushToast(`已新增脚本规则：${created.label}`, 'success');
+        store.pushToast(t('已新增脚本规则：{label}', { label: created.label }), 'success');
     };
 
     const runQuickSandboxTest = async (
@@ -568,7 +579,9 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
             const result = await store.services.testToolInSandbox(payload, argsJson, activeTarget);
             setTestResult(result);
             store.pushToast(
-                result.ok ? `「${label}」沙箱测试通过` : `「${label}」沙箱测试返回错误`,
+                result.ok
+                    ? t('「{label}」沙箱测试通过', { label })
+                    : t('「{label}」沙箱测试返回错误', { label }),
                 result.ok ? 'success' : 'error',
             );
         } catch (error) {
@@ -580,7 +593,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 error: msg,
                 target: activeTarget,
             });
-            store.pushToast(`测试执行异常：${msg}`, 'error');
+            store.pushToast(t('测试执行异常：{error}', { error: msg }), 'error');
         } finally {
             setTesting(false);
         }
@@ -589,7 +602,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
     const toggleMainAgentTool = (toolName: string) => {
         const mainAgent = activePreset.agents[activePreset.mainAgentId];
         if (!mainAgent) {
-            store.pushToast('当前预设缺少主智能体', 'warning');
+            store.pushToast(t('当前预设缺少主智能体'), 'warning');
             return;
         }
         const enabledNow = mainAgent.enabledTools.includes(toolName);
@@ -603,7 +616,9 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
             })),
         }));
         store.pushToast(
-            `${enabledNow ? '已为主智能体停用' : '已为主智能体启用'}工具 ${toolName}`,
+            enabledNow
+                ? t('已为主智能体停用工具 {name}', { name: toolName })
+                : t('已为主智能体启用工具 {name}', { name: toolName }),
             'primary',
         );
     };
@@ -611,12 +626,12 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
     const handleDuplicateCustomTool = (tool: CustomToolConfig) => {
         const nextId = allocateUniqueId(
             `${tool.id}_copy`,
-            activePreset.customTools.map((t) => t.id),
+            activePreset.customTools.map((item) => item.id),
             'tool_copy',
         );
         const nextName = allocateUniqueId(
             `${tool.name}_copy`,
-            activePreset.customTools.map((t) => t.name),
+            activePreset.customTools.map((item) => item.name),
             'tool_copy',
         );
         const clone: CustomToolConfig = {
@@ -632,19 +647,19 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
         setSelection({ kind: 'custom', id: clone.id });
         setTestArgsJson(buildSampleArgsForCustomTool(clone));
         setTestResult(null);
-        store.pushToast(`已复制工具：${clone.name}`, 'success');
+        store.pushToast(t('已复制工具：{name}', { name: clone.name }), 'success');
     };
 
     const handleDuplicateScriptRule = (rule: TriggerRule) => {
         const nextId = allocateUniqueId(
             `${rule.id}_copy`,
-            activePreset.triggers.map((t) => t.id),
+            activePreset.triggers.map((item) => item.id),
             'script_copy',
         );
         const clone: TriggerRule = {
             ...rule,
             id: nextId,
-            label: `${rule.label} (副本)`,
+            label: t('{name} (副本)', { name: rule.label }),
             source: 'preset',
             ...(rule.events ? { events: [...rule.events] } : {}),
         };
@@ -653,25 +668,25 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
             triggers: [...preset.triggers, clone],
         }));
         setSelection({ kind: 'script', triggerId: clone.id });
-        store.pushToast(`已复制脚本：${clone.label}`, 'success');
+        store.pushToast(t('已复制脚本：{label}', { label: clone.label }), 'success');
     };
 
     const handleImportWiTool = (item: ClassifiedLoreEntry) => {
         const nextId = allocateUniqueId(
             `wi_${item.slug}`,
-            activePreset.customTools.map((t) => t.id),
+            activePreset.customTools.map((tool) => tool.id),
             'wi_tool',
         );
         const nextName = allocateUniqueId(
             item.slug,
-            activePreset.customTools.map((t) => t.name),
+            activePreset.customTools.map((tool) => tool.name),
             'wi_tool',
         );
         const created: CustomToolConfig = {
             id: nextId,
             name: nextName,
             kind: 'js',
-            description: item.entry.comment || `导入自世界书 ${item.vfsPath}`,
+            description: item.entry.comment || t('导入自世界书 {path}', { path: item.vfsPath }),
             enabled: true,
             allowNetwork: true,
             code: item.cleanContent || DEFAULT_JS_TOOL_TEMPLATE,
@@ -686,24 +701,24 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
         if (isMobile) {
             setDetailOpen(true);
         }
-        store.pushToast(`已导入为预设工具：${created.name}`, 'success');
+        store.pushToast(t('已导入为预设工具：{name}', { name: created.name }), 'success');
     };
 
     const handleDeleteCustomTool = (tool: CustomToolConfig) => {
         store.openModal({
             kind: 'confirm',
-            title: '删除工具确认',
-            message: `确定删除自定义工具「${tool.name}」吗？`,
-            confirmLabel: '确认删除',
+            title: t('删除工具确认'),
+            message: t('确定删除自定义工具「{name}」吗？', { name: tool.name }),
+            confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: () => {
                 mutatePreset((preset) => ({
                     ...preset,
-                    customTools: preset.customTools.filter((t) => t.id !== tool.id),
+                    customTools: preset.customTools.filter((item) => item.id !== tool.id),
                 }));
                 setSelection(null);
                 setDetailOpen(false);
-                store.pushToast(`已删除工具：${tool.name}`, 'warning');
+                store.pushToast(t('已删除工具：{name}', { name: tool.name }), 'warning');
             },
         });
     };
@@ -711,18 +726,18 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
     const handleDeleteScriptRule = (rule: TriggerRule) => {
         store.openModal({
             kind: 'confirm',
-            title: '删除脚本确认',
-            message: `确定删除脚本规则「${rule.label}」吗？`,
-            confirmLabel: '确认删除',
+            title: t('删除脚本确认'),
+            message: t('确定删除脚本规则「{label}」吗？', { label: rule.label }),
+            confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: () => {
                 mutatePreset((preset) => ({
                     ...preset,
-                    triggers: preset.triggers.filter((t) => t.id !== rule.id),
+                    triggers: preset.triggers.filter((item) => item.id !== rule.id),
                 }));
                 setSelection(null);
                 setDetailOpen(false);
-                store.pushToast(`已删除脚本：${rule.label}`, 'warning');
+                store.pushToast(t('已删除脚本：{label}', { label: rule.label }), 'warning');
             },
         });
     };
@@ -759,7 +774,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
             );
             setTestResult(result);
             store.pushToast(
-                result.ok ? '沙箱模拟调用测试通过' : '沙箱模拟调用返回错误',
+                result.ok ? t('沙箱模拟调用测试通过') : t('沙箱模拟调用返回错误'),
                 result.ok ? 'success' : 'error',
             );
         } catch (error) {
@@ -771,7 +786,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 error: msg,
                 target: activeTarget,
             });
-            store.pushToast(`测试执行异常：${msg}`, 'error');
+            store.pushToast(t('测试执行异常：{error}', { error: msg }), 'error');
         } finally {
             setTesting(false);
         }
@@ -894,13 +909,13 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
             <div class="ag-row" style={{ justifyContent: 'space-between', gap: '6px' }}>
                 <div style={{ minWidth: 0, flex: '1 1 auto' }}>
                     <SegmentedControl<ToolFilterKind>
-                        ariaLabel="工具分类筛选"
+                        ariaLabel={t('工具分类筛选')}
                         value={filterKind}
                         options={[
-                            { value: 'all', label: '全部' },
-                            { value: 'custom', label: '自定义' },
-                            { value: 'script', label: '脚本' },
-                            { value: 'builtin', label: '内置工具' },
+                            { value: 'all', label: t('全部') },
+                            { value: 'custom', label: t('自定义') },
+                            { value: 'script', label: t('脚本') },
+                            { value: 'builtin', label: t('内置工具') },
                         ]}
                         onChange={setFilterKind}
                     />
@@ -908,7 +923,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 <SearchToggleButton
                     expanded={searchOpen || searchQuery.length > 0}
                     hasQuery={searchQuery.length > 0}
-                    ariaLabel="搜索工具与脚本"
+                    ariaLabel={t('搜索工具与脚本')}
                     onToggle={handleToggleSearch}
                 />
             </div>
@@ -919,8 +934,8 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 expanded={searchOpen}
                 onExpandedChange={setSearchOpen}
                 hideToggle
-                ariaLabel="搜索工具与脚本"
-                placeholder="按工具名、脚本、世界书 @@tool 或说明搜索..."
+                ariaLabel={t('搜索工具与脚本')}
+                placeholder={t('按工具名、脚本、世界书 @@tool 或说明搜索...')}
             />
 
             <div class="ag-row-wrap">
@@ -930,7 +945,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     icon={<IconPlus size={14} />}
                     onClick={() => handleAddCustomTool('js')}
                 >
-                    JS 工具
+                    {t('JS 工具')}
                 </Button>
                 <Button
                     size="sm"
@@ -938,7 +953,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     icon={<IconPlus size={14} />}
                     onClick={() => handleAddCustomTool('slash_bridge')}
                 >
-                    斜杠命令
+                    {t('斜杠命令')}
                 </Button>
                 <Button
                     size="sm"
@@ -946,7 +961,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     icon={<IconPlus size={14} />}
                     onClick={handleAddScriptRule}
                 >
-                    自动化脚本
+                    {t('自动化脚本')}
                 </Button>
                 <Button
                     size="sm"
@@ -954,15 +969,15 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                     icon={<IconRefresh size={14} />}
                     onClick={() => void refreshWiTools()}
                 >
-                    刷新世界书
+                    {t('刷新世界书')}
                 </Button>
             </div>
 
             {trimmedToolsSearch && !hasVisibleSearchMatch ? (
                 <EmptyState
                     icon={<IconWrench size={20} />}
-                    title="没有匹配的工具或脚本"
-                    description="请尝试更换或清空搜索关键词。"
+                    title={t('没有匹配的工具或脚本')}
+                    description={t('请尝试更换或清空搜索关键词。')}
                 />
             ) : null}
 
@@ -970,7 +985,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
             && (!trimmedToolsSearch || filteredCustomTools.length > 0) ? (
                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                        自定义工具 ({filteredCustomTools.length})
+                        {t('自定义工具 ({count})', { count: filteredCustomTools.length })}
                     </div>
                     {filteredCustomTools.map((tool) => {
                         const selected =
@@ -1001,33 +1016,33 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 style={{ opacity: tool.enabled ? 1 : 0.6 }}
                                 onClick={selectCustom}
                                 getContextMenu={() => ({
-                                    ariaLabel: `自定义工具 ${tool.name} 操作菜单`,
+                                    ariaLabel: t('自定义工具 {name} 操作菜单', { name: tool.name }),
                                     headerLabel: tool.name,
                                     items: [
                                         {
                                             id: 'edit',
-                                            label: '编辑工具',
+                                            label: t('编辑工具'),
                                             icon: <IconEdit size={15} />,
                                             onSelect: selectCustom,
                                         },
                                         {
                                             id: 'toggle-main-agent',
                                             label: enabledOnMain
-                                                ? '为主智能体停用此工具'
-                                                : '为主智能体启用此工具',
+                                                ? t('为主智能体停用此工具')
+                                                : t('为主智能体启用此工具'),
                                             checked: enabledOnMain,
                                             disabled: !mainAgent,
                                             onSelect: () => toggleMainAgentTool(tool.name),
                                         },
                                         {
                                             id: 'duplicate',
-                                            label: '复制工具',
+                                            label: t('复制工具'),
                                             icon: <IconCopy size={15} />,
                                             onSelect: () => handleDuplicateCustomTool(tool),
                                         },
                                         {
                                             id: 'sandbox-test',
-                                            label: '沙箱快速测试 ({})',
+                                            label: t('沙箱快速测试 ({})'),
                                             separatorBefore: true,
                                             icon: <IconPlay size={15} />,
                                             disabled: testing,
@@ -1044,14 +1059,14 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                             id: 'copy-code',
                                             label:
                                                 tool.kind === 'slash_bridge'
-                                                    ? '复制斜杠命令模板'
-                                                    : '复制工具代码',
+                                                    ? t('复制斜杠命令模板')
+                                                    : t('复制工具代码'),
                                             icon: <IconCode size={15} />,
                                             disabled: !sourceText,
                                             onSelect: () => {
                                                 void copyTextToClipboard(sourceText).then((ok) => {
                                                     store.pushToast(
-                                                        ok ? '已复制工具源码' : '复制失败，请手动复制',
+                                                        ok ? t('已复制工具源码') : t('复制失败，请手动复制'),
                                                         ok ? 'success' : 'warning',
                                                     );
                                                 });
@@ -1059,7 +1074,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         },
                                         {
                                             id: 'delete',
-                                            label: '删除工具',
+                                            label: t('删除工具'),
                                             separatorBefore: true,
                                             danger: true,
                                             icon: <IconTrash size={15} />,
@@ -1071,11 +1086,11 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title ag-mono">{tool.name}</span>
                                     <Badge tone={tool.kind === 'slash_bridge' ? 'warning' : 'primary'}>
-                                        {tool.kind === 'slash_bridge' ? '斜杠命令' : 'JS 工具'}
+                                        {tool.kind === 'slash_bridge' ? t('斜杠命令') : t('JS 工具')}
                                     </Badge>
                                 </div>
                                 <div class="ag-list-item-meta">
-                                    <span>{tool.description || '无描述'}</span>
+                                    <span>{tool.description || t('无描述')}</span>
                                 </div>
                             </ToolListItemButton>
                         );
@@ -1089,7 +1104,9 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 || filteredWiToolEntries.length > 0) ? (
                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                        自动化脚本与世界书工具 ({filteredScriptRules.length + filteredWiToolEntries.length})
+                        {t('自动化脚本与世界书工具 ({count})', {
+                            count: filteredScriptRules.length + filteredWiToolEntries.length,
+                        })}
                     </div>
                     {filteredScriptRules.map((rule) => {
                         const selected =
@@ -1115,18 +1132,18 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 style={{ opacity: rule.enabled ? 1 : 0.6 }}
                                 onClick={selectScript}
                                 getContextMenu={() => ({
-                                    ariaLabel: `脚本 ${rule.label} 操作菜单`,
+                                    ariaLabel: t('脚本 {label} 操作菜单', { label: rule.label }),
                                     headerLabel: rule.label,
                                     items: [
                                         {
                                             id: 'edit',
-                                            label: '编辑脚本',
+                                            label: t('编辑脚本'),
                                             icon: <IconEdit size={15} />,
                                             onSelect: selectScript,
                                         },
                                         {
                                             id: 'toggle-enabled',
-                                            label: rule.enabled ? '停用脚本' : '启用脚本',
+                                            label: rule.enabled ? t('停用脚本') : t('启用脚本'),
                                             checked: rule.enabled,
                                             onSelect: () => {
                                                 mutatePreset((preset) => ({
@@ -1134,31 +1151,33 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                                     triggers: withUpdatedTrigger(
                                                         preset.triggers,
                                                         rule.id,
-                                                        (t) => ({ ...t, enabled: !t.enabled }),
+                                                        (item) => ({ ...item, enabled: !item.enabled }),
                                                     ),
                                                 }));
                                                 store.pushToast(
-                                                    `${rule.enabled ? '已停用' : '已启用'}脚本：${rule.label}`,
+                                                    rule.enabled
+                                                        ? t('已停用脚本：{label}', { label: rule.label })
+                                                        : t('已启用脚本：{label}', { label: rule.label }),
                                                     'primary',
                                                 );
                                             },
                                         },
                                         {
                                             id: 'duplicate',
-                                            label: '复制脚本',
+                                            label: t('复制脚本'),
                                             icon: <IconCopy size={15} />,
                                             onSelect: () => handleDuplicateScriptRule(rule),
                                         },
                                         {
                                             id: 'copy-script',
-                                            label: '复制脚本源码',
+                                            label: t('复制脚本源码'),
                                             separatorBefore: true,
                                             icon: <IconCode size={15} />,
                                             disabled: !scriptCode,
                                             onSelect: () => {
                                                 void copyTextToClipboard(scriptCode).then((ok) => {
                                                     store.pushToast(
-                                                        ok ? '已复制脚本源码' : '复制失败，请手动复制',
+                                                        ok ? t('已复制脚本源码') : t('复制失败，请手动复制'),
                                                         ok ? 'success' : 'warning',
                                                     );
                                                 });
@@ -1166,7 +1185,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         },
                                         {
                                             id: 'delete',
-                                            label: '删除脚本',
+                                            label: t('删除脚本'),
                                             separatorBefore: true,
                                             danger: true,
                                             icon: <IconTrash size={15} />,
@@ -1177,10 +1196,10 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title">{rule.label}</span>
-                                    <Badge tone="success">脚本</Badge>
+                                    <Badge tone="success">{t('脚本')}</Badge>
                                 </div>
                                 <div class="ag-list-item-meta">
-                                    <span>{SCRIPT_PHASE_LABELS[rule.phase] ?? rule.phase}</span>
+                                    <span>{getScriptPhaseLabel(rule.phase)}</span>
                                     <span>#{rule.order}</span>
                                 </div>
                             </ToolListItemButton>
@@ -1197,6 +1216,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 setDetailOpen(true);
                             }
                         };
+                        const wiEntryName = item.entry.comment || item.slug;
                         return (
                             <ToolListItemButton
                                 key={item.vfsPath}
@@ -1208,31 +1228,31 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 }
                                 onClick={selectWiTool}
                                 getContextMenu={() => ({
-                                    ariaLabel: `世界书工具 ${item.entry.comment || item.slug} 操作菜单`,
-                                    headerLabel: item.entry.comment || item.slug,
+                                    ariaLabel: t('世界书工具 {name} 操作菜单', { name: wiEntryName }),
+                                    headerLabel: wiEntryName,
                                     items: [
                                         {
                                             id: 'view',
-                                            label: '查看源码与测试',
+                                            label: t('查看源码与测试'),
                                             icon: <IconEdit size={15} />,
                                             onSelect: selectWiTool,
                                         },
                                         {
                                             id: 'import-custom',
-                                            label: '导入为预设自定义工具',
+                                            label: t('导入为预设自定义工具'),
                                             icon: <IconPlus size={15} />,
                                             onSelect: () => handleImportWiTool(item),
                                         },
                                         {
                                             id: 'copy-code',
-                                            label: '复制源码',
+                                            label: t('复制源码'),
                                             separatorBefore: true,
                                             icon: <IconCode size={15} />,
                                             disabled: !item.cleanContent,
                                             onSelect: () => {
                                                 void copyTextToClipboard(item.cleanContent).then((ok) => {
                                                     store.pushToast(
-                                                        ok ? '已复制世界书工具源码' : '复制失败，请手动复制',
+                                                        ok ? t('已复制世界书工具源码') : t('复制失败，请手动复制'),
                                                         ok ? 'success' : 'warning',
                                                     );
                                                 });
@@ -1240,7 +1260,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         },
                                         {
                                             id: 'open-wi',
-                                            label: '打开世界书分类页',
+                                            label: t('打开世界书分类页'),
                                             icon: <IconLayers size={15} />,
                                             onSelect: () => store.openConsole('wi'),
                                         },
@@ -1248,8 +1268,8 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 })}
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
-                                    <span class="ag-list-item-title">{item.entry.comment || item.slug}</span>
-                                    <Badge tone="warning">世界书</Badge>
+                                    <span class="ag-list-item-title">{wiEntryName}</span>
+                                    <Badge tone="warning">{t('世界书')}</Badge>
                                 </div>
                                 <div class="ag-list-item-meta">
                                     <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
@@ -1266,7 +1286,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
             && (!trimmedToolsSearch || filteredBuiltinTools.length > 0) ? (
                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                        内置工具参考 ({filteredBuiltinTools.length})
+                        {t('内置工具参考 ({count})', { count: filteredBuiltinTools.length })}
                     </div>
                     {filteredBuiltinTools.map((tool) => {
                         const selected =
@@ -1295,20 +1315,20 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 style={{ opacity: setting?.enabled === false ? 0.55 : 1 }}
                                 onClick={selectBuiltin}
                                 getContextMenu={() => ({
-                                    ariaLabel: `内置工具 ${tool.name} 操作菜单`,
+                                    ariaLabel: t('内置工具 {name} 操作菜单', { name: tool.name }),
                                     headerLabel: tool.name,
                                     items: [
                                         {
                                             id: 'view',
-                                            label: '查看参数与设置',
+                                            label: t('查看参数与设置'),
                                             icon: <IconEdit size={15} />,
                                             onSelect: selectBuiltin,
                                         },
                                         {
                                             id: 'toggle-global-enabled',
                                             label: globalEnabled
-                                                ? '全局禁用此内置工具'
-                                                : '全局允许此内置工具',
+                                                ? t('全局禁用此内置工具')
+                                                : t('全局允许此内置工具'),
                                             checked: globalEnabled,
                                             onSelect: () => {
                                                 mutatePreset((preset) => ({
@@ -1322,7 +1342,9 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                                     },
                                                 }));
                                                 store.pushToast(
-                                                    `${globalEnabled ? '已全局禁用' : '已全局允许'}内置工具 ${tool.name}`,
+                                                    globalEnabled
+                                                        ? t('已全局禁用内置工具 {name}', { name: tool.name })
+                                                        : t('已全局允许内置工具 {name}', { name: tool.name }),
                                                     'primary',
                                                 );
                                             },
@@ -1330,21 +1352,23 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         {
                                             id: 'toggle-main-agent',
                                             label: enabledOnMain
-                                                ? '为主智能体停用此工具'
-                                                : '为主智能体启用此工具',
+                                                ? t('为主智能体停用此工具')
+                                                : t('为主智能体启用此工具'),
                                             checked: enabledOnMain,
                                             disabled: !mainAgent,
                                             onSelect: () => toggleMainAgentTool(tool.name),
                                         },
                                         {
                                             id: 'copy-name',
-                                            label: '复制工具名称',
+                                            label: t('复制工具名称'),
                                             separatorBefore: true,
                                             icon: <IconCopy size={15} />,
                                             onSelect: () => {
                                                 void copyTextToClipboard(tool.name).then((ok) => {
                                                     store.pushToast(
-                                                        ok ? `已复制 ${tool.name}` : '复制失败',
+                                                        ok
+                                                            ? t('已复制 {name}', { name: tool.name })
+                                                            : t('复制失败'),
                                                         ok ? 'success' : 'warning',
                                                     );
                                                 });
@@ -1352,7 +1376,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         },
                                         {
                                             id: 'copy-schema',
-                                            label: '复制 JSON Schema',
+                                            label: t('复制 JSON Schema'),
                                             icon: <IconCode size={15} />,
                                             onSelect: () => {
                                                 let schemaText = '{}';
@@ -1370,7 +1394,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                                 }
                                                 void copyTextToClipboard(schemaText).then((ok) => {
                                                     store.pushToast(
-                                                        ok ? '已复制工具 Schema' : '复制失败',
+                                                        ok ? t('已复制工具 Schema') : t('复制失败'),
                                                         ok ? 'success' : 'warning',
                                                     );
                                                 });
@@ -1381,7 +1405,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                     <span class="ag-list-item-title ag-mono">{tool.name}</span>
-                                    <Badge tone="neutral">内置</Badge>
+                                    <Badge tone="neutral">{t('内置')}</Badge>
                                 </div>
                                 <div class="ag-list-item-meta">
                                     <span>{tool.description}</span>
@@ -1398,13 +1422,16 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
         <Card
             title={
                 <span class="ag-row-wrap">
-                    <span>沙箱模拟测试</span>
+                    <span>{t('沙箱模拟测试')}</span>
                     <Badge tone="primary" className="ag-mono">
-                        进度 #{activeTarget.messageId}#{activeTarget.swipeId}
+                        {t('进度 #{messageId}#{swipeId}', {
+                            messageId: activeTarget.messageId,
+                            swipeId: activeTarget.swipeId,
+                        })}
                     </Badge>
                 </span>
             }
-            subtitle="不发送真实聊天消息，直接在安全沙箱中试跑并检查参数与结果"
+            subtitle={t('不发送真实聊天消息，直接在安全沙箱中试跑并检查参数与结果')}
             actions={
                 <div class="ag-row-wrap">
                     <Button
@@ -1418,7 +1445,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                             }
                         }}
                     >
-                        填充示例参数
+                        {t('填充示例参数')}
                     </Button>
                     <Button
                         variant="primary"
@@ -1427,14 +1454,14 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         icon={<IconPlay size={14} />}
                         onClick={() => void handleRunSandboxTest()}
                     >
-                        运行模拟测试
+                        {t('运行模拟测试')}
                     </Button>
                 </div>
             }
         >
             <div class="ag-stack-v">
                 <CodeEditor
-                    label="测试参数 (JSON)"
+                    label={t('测试参数 (JSON)')}
                     languageHint="json"
                     rows={4}
                     minHeight="110px"
@@ -1458,13 +1485,16 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                             <div class="ag-row-wrap">
                                 <Badge tone={testResult.ok ? 'success' : 'error'}>
-                                    {testResult.ok ? '执行成功' : '执行失败'}
+                                    {testResult.ok ? t('执行成功') : t('执行失败')}
                                 </Badge>
                                 <Badge tone="neutral" className="ag-mono">
-                                    耗时 {testResult.durationMs} ms
+                                    {t('耗时 {ms} ms', { ms: testResult.durationMs })}
                                 </Badge>
                                 <Badge tone="neutral" className="ag-mono">
-                                    进度 #{testResult.target.messageId}#{testResult.target.swipeId}
+                                    {t('进度 #{messageId}#{swipeId}', {
+                                        messageId: testResult.target.messageId,
+                                        swipeId: testResult.target.swipeId,
+                                    })}
                                 </Badge>
                             </div>
                         </div>
@@ -1499,24 +1529,24 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     }
                                 >
                                     {activeCustomTool.kind === 'slash_bridge'
-                                        ? '斜杠命令'
-                                        : 'JS 工具'}
+                                        ? t('斜杠命令')
+                                        : t('JS 工具')}
                                 </Badge>
                             </span>
                         }
                         subtitle={
                             activeCustomTool.kind === 'slash_bridge'
-                                ? '无需写代码，将酒馆斜杠命令封装成 AI 可调用的工具'
-                                : '在隔离沙箱中运行的自定义 JavaScript 工具 (defineTool)'
+                                ? t('无需写代码，将酒馆斜杠命令封装成 AI 可调用的工具')
+                                : t('在隔离沙箱中运行的自定义 JavaScript 工具 (defineTool)')
                         }
                         actions={
                             <div class="ag-row-wrap">
                                 <ToggleSwitch
                                     checked={activeCustomTool.enabled}
                                     onChange={(enabled) =>
-                                        mutateActiveCustom((t) => ({ ...t, enabled }))
+                                        mutateActiveCustom((tool) => ({ ...tool, enabled }))
                                     }
-                                    label={activeCustomTool.enabled ? '已启用' : '已停用'}
+                                    label={activeCustomTool.enabled ? t('已启用') : t('已停用')}
                                 />
                                 <Button
                                     size="sm"
@@ -1524,14 +1554,14 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     icon={<IconTrash size={14} />}
                                     onClick={() => handleDeleteCustomTool(activeCustomTool)}
                                 >
-                                    删除
+                                    {t('删除')}
                                 </Button>
                             </div>
                         }
                     >
                         <div class="ag-stack-v">
                             <div class="ag-grid-2">
-                                <FormField label="工具名称" required>
+                                <FormField label={t('工具名称')} required>
                                     <TextInput
                                         className="ag-mono"
                                         value={toolNameDraft.value}
@@ -1539,22 +1569,22 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         onChange={toolNameDraft.onChange}
                                     />
                                 </FormField>
-                                <FormField label="工具类型">
+                                <FormField label={t('工具类型')}>
                                     <SelectInput<'js' | 'slash_bridge'>
                                         value={activeCustomTool.kind}
                                         options={[
-                                            { value: 'js', label: 'JS 自定义工具 (defineTool)' },
-                                            { value: 'slash_bridge', label: '斜杠命令工具（免写代码）' },
+                                            { value: 'js', label: t('JS 自定义工具 (defineTool)') },
+                                            { value: 'slash_bridge', label: t('斜杠命令工具（免写代码）') },
                                         ]}
                                         onChange={(kind) =>
-                                            mutateActiveCustom((t) => ({
-                                                ...t,
+                                            mutateActiveCustom((tool) => ({
+                                                ...tool,
                                                 kind,
-                                                ...(kind === 'js' && !t.code
+                                                ...(kind === 'js' && !tool.code
                                                     ? { code: DEFAULT_JS_TOOL_TEMPLATE }
                                                     : {}),
-                                                ...(kind === 'slash_bridge' && !t.commandTemplate
-                                                    ? { commandTemplate: '/echo {{text}}', params: t.params ?? [] }
+                                                ...(kind === 'slash_bridge' && !tool.commandTemplate
+                                                    ? { commandTemplate: '/echo {{text}}', params: tool.params ?? [] }
                                                     : {}),
                                             }))
                                         }
@@ -1562,7 +1592,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 </FormField>
                             </div>
 
-                            <FormField label="工具说明（给 AI 看）">
+                            <FormField label={t('工具说明（给 AI 看）')}>
                                 <TextInput
                                     value={toolDescDraft.value}
                                     onInput={toolDescDraft.onInput}
@@ -1575,13 +1605,13 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     <ToggleSwitch
                                         checked={activeCustomTool.allowNetwork ?? true}
                                         onChange={(allowNetwork) =>
-                                            mutateActiveCustom((t) => ({ ...t, allowNetwork }))
+                                            mutateActiveCustom((tool) => ({ ...tool, allowNetwork }))
                                         }
-                                        label="允许工具访问网络"
-                                        description="allowNetwork · 用于请求 ComfyUI / 生图 / 语音等外部服务；关闭则禁止联网"
+                                        label={t('允许工具访问网络')}
+                                        description={t('allowNetwork · 用于请求 ComfyUI / 生图 / 语音等外部服务；关闭则禁止联网')}
                                     />
                                     <CodeEditor
-                                        label="JS 工具代码"
+                                        label={t('JS 工具代码')}
                                         languageHint="javascript"
                                         snippets={JS_TOOL_SNIPPETS}
                                         rows={12}
@@ -1593,8 +1623,8 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                             ) : (
                                 <div class="ag-stack-v">
                                     <FormField
-                                        label="斜杠命令模板"
-                                        hint="commandTemplate · 用 {{参数名}} 插入参数，自动防注入转义"
+                                        label={t('斜杠命令模板')}
+                                        hint={t('commandTemplate · 用 {{参数名}} 插入参数，自动防注入转义')}
                                     >
                                         <TextInput
                                             className="ag-mono"
@@ -1606,12 +1636,14 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     </FormField>
 
                                     <div class="ag-banner ag-banner-primary ag-mono">
-                                        命令编译预览：{slashCommandPreview || '(空模板)'}
+                                        {t('命令编译预览：{preview}', {
+                                            preview: slashCommandPreview || t('(空模板)'),
+                                        })}
                                     </div>
 
                                     <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                                         <span style={{ fontSize: '13px', fontWeight: 600 }}>
-                                            参数表单定义 ({params.length})
+                                            {t('参数表单定义 ({count})', { count: params.length })}
                                         </span>
                                         <Button
                                             size="sm"
@@ -1623,10 +1655,10 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                                     params.map((p) => p.name),
                                                     'param',
                                                 );
-                                                mutateActiveCustom((t) => ({
-                                                    ...t,
+                                                mutateActiveCustom((tool) => ({
+                                                    ...tool,
                                                     params: [
-                                                        ...(t.params ?? []),
+                                                        ...(tool.params ?? []),
                                                         {
                                                             name: pName,
                                                             type: 'string',
@@ -1637,13 +1669,13 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                                 }));
                                             }}
                                         >
-                                            添加参数
+                                            {t('添加参数')}
                                         </Button>
                                     </div>
 
                                     {params.length === 0 ? (
                                         <div class="ag-field-hint">
-                                            暂无参数定义；无参命令可直接执行模板。
+                                            {t('暂无参数定义；无参命令可直接执行模板。')}
                                         </div>
                                     ) : (
                                         <div class="ag-stack-v">
@@ -1655,27 +1687,27 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                                     index={idx}
                                                     total={params.length}
                                                     onUpdate={(patch) =>
-                                                        mutateActiveCustom((t) => ({
-                                                            ...t,
-                                                            params: (t.params ?? []).map((p, i) =>
+                                                        mutateActiveCustom((tool) => ({
+                                                            ...tool,
+                                                            params: (tool.params ?? []).map((p, i) =>
                                                                 i === idx ? { ...p, ...patch } : p,
                                                             ),
                                                         }))
                                                     }
                                                     onMove={(toIndex) =>
-                                                        mutateActiveCustom((t) => ({
-                                                            ...t,
+                                                        mutateActiveCustom((tool) => ({
+                                                            ...tool,
                                                             params: moveArrayItem(
-                                                                t.params ?? [],
+                                                                tool.params ?? [],
                                                                 idx,
                                                                 toIndex,
                                                             ),
                                                         }))
                                                     }
                                                     onDelete={() =>
-                                                        mutateActiveCustom((t) => ({
-                                                            ...t,
-                                                            params: (t.params ?? []).filter(
+                                                        mutateActiveCustom((tool) => ({
+                                                            ...tool,
+                                                            params: (tool.params ?? []).filter(
                                                                 (_, i) => i !== idx,
                                                             ),
                                                         }))
@@ -1689,7 +1721,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
 
                             <div class="ag-stack-v">
                                 <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-foreground)' }}>
-                                    允许调用该工具的智能体（留空则对所有已勾选该工具的智能体开放）
+                                    {t('允许调用该工具的智能体（留空则对所有已勾选该工具的智能体开放）')}
                                 </div>
                                 <div class="ag-row-wrap">
                                     {agentIds.map((ag) => {
@@ -1704,8 +1736,8 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                                     const next = selected
                                                         ? allowedAgents.filter((id) => id !== ag.id)
                                                         : [...allowedAgents, ag.id];
-                                                    mutateActiveCustom((t) => ({
-                                                        ...t,
+                                                    mutateActiveCustom((tool) => ({
+                                                        ...tool,
                                                         allowedAgents: next,
                                                     }));
                                                 }}
@@ -1731,10 +1763,10 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         title={
                             <span class="ag-row-wrap">
                                 <span>{activeScriptRule.label}</span>
-                                <Badge tone="success">自动化脚本 · 零消耗</Badge>
+                                <Badge tone="success">{t('自动化脚本 · 零消耗')}</Badge>
                             </span>
                         }
-                        subtitle="按指定时机直接运行的 JavaScript 脚本，不调用大模型"
+                        subtitle={t('按指定时机直接运行的 JavaScript 脚本，不调用大模型')}
                         actions={
                             <div class="ag-row-wrap">
                                 <ToggleSwitch
@@ -1742,7 +1774,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     onChange={(enabled) =>
                                         mutateActiveScript((r) => ({ ...r, enabled }))
                                     }
-                                    label={activeScriptRule.enabled ? '已启用' : '已停用'}
+                                    label={activeScriptRule.enabled ? t('已启用') : t('已停用')}
                                 />
                                 <Button
                                     size="sm"
@@ -1750,28 +1782,28 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                     icon={<IconTrash size={14} />}
                                     onClick={() => handleDeleteScriptRule(activeScriptRule)}
                                 >
-                                    删除
+                                    {t('删除')}
                                 </Button>
                             </div>
                         }
                     >
                         <div class="ag-stack-v">
                             <div class="ag-grid-2">
-                                <FormField label="脚本名称" required>
+                                <FormField label={t('脚本名称')} required>
                                     <TextInput
                                         value={scriptLabelDraft.value}
                                         onInput={scriptLabelDraft.onInput}
                                         onChange={scriptLabelDraft.onChange}
                                     />
                                 </FormField>
-                                <FormField label="执行时机">
+                                <FormField label={t('执行时机')}>
                                     <SelectInput<PipelinePhase>
                                         value={activeScriptRule.phase}
                                         options={[
-                                            { value: 'before_turn', label: '1. 生成回复前' },
-                                            { value: 'main_turn', label: '2. 生成主回复时' },
-                                            { value: 'after_turn', label: '3. 生成回复后' },
-                                            { value: 'maintenance', label: '4. 历史过长整理时' },
+                                            { value: 'before_turn', label: t('1. 生成回复前') },
+                                            { value: 'main_turn', label: t('2. 生成主回复时') },
+                                            { value: 'after_turn', label: t('3. 生成回复后') },
+                                            { value: 'maintenance', label: t('4. 历史过长整理时') },
                                         ]}
                                         onChange={(phase) =>
                                             mutateActiveScript((r) => ({ ...r, phase }))
@@ -1780,7 +1812,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 </FormField>
                             </div>
                             <CodeEditor
-                                label="脚本代码"
+                                label={t('脚本代码')}
                                 languageHint="javascript"
                                 snippets={JS_TOOL_SNIPPETS}
                                 rows={11}
@@ -1806,7 +1838,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         title={
                             <span class="ag-row-wrap">
                                 <span class="ag-mono">{activeBuiltinTool.name}</span>
-                                <Badge tone="neutral">内置核心工具</Badge>
+                                <Badge tone="neutral">{t('内置核心工具')}</Badge>
                             </span>
                         }
                         subtitle={activeBuiltinTool.description}
@@ -1825,12 +1857,12 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         },
                                     }))
                                 }
-                                label={setting.enabled ? '全局允许' : '全局禁用'}
+                                label={setting.enabled ? t('全局允许') : t('全局禁用')}
                             />
                         }
                     >
                         <div class="ag-stack-v">
-                            <FormField label="自定义工具说明覆盖（留空则使用默认说明）">
+                            <FormField label={t('自定义工具说明覆盖（留空则使用默认说明）')}>
                                 <TextInput
                                     value={setting.description ?? ''}
                                     placeholder={activeBuiltinTool.description}
@@ -1851,7 +1883,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
 
                             <div>
                                 <div class="ag-field-label" style={{ marginBottom: '6px' }}>
-                                    标准化参数 Schema (Deterministic JSON Schema)
+                                    {t('标准化参数 Schema (Deterministic JSON Schema)')}
                                 </div>
                                 <pre class="ag-pre">{builtinSchemaJson}</pre>
                             </div>
@@ -1868,7 +1900,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 <div class="ag-stack-v">
                     <Card
                         title={activeWiTool.entry.comment || activeWiTool.slug}
-                        subtitle={`世界书来源：${activeWiTool.vfsPath}`}
+                        subtitle={t('世界书来源：{path}', { path: activeWiTool.vfsPath })}
                         actions={
                             <Button
                                 size="sm"
@@ -1877,7 +1909,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                 onClick={() => {
                                     const id = allocateUniqueId(
                                         `wi_${activeWiTool.slug}`,
-                                        activePreset.customTools.map((t) => t.id),
+                                        activePreset.customTools.map((tool) => tool.id),
                                         'wi_tool',
                                     );
                                     const created: CustomToolConfig = {
@@ -1894,15 +1926,18 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                                         customTools: [...preset.customTools, created],
                                     }));
                                     setSelection({ kind: 'custom', id: created.id });
-                                    store.pushToast(`已导入工具「${created.name}」到当前预设`, 'success');
+                                    store.pushToast(
+                                        t('已导入工具「{name}」到当前预设', { name: created.name }),
+                                        'success',
+                                    );
                                 }}
                             >
-                                复制到预设进行编辑
+                                {t('复制到预设进行编辑')}
                             </Button>
                         }
                     >
                         <CodeEditor
-                            label="世界书条目脚本源码"
+                            label={t('世界书条目脚本源码')}
                             languageHint="javascript"
                             readOnly
                             rows={10}
@@ -1920,7 +1955,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
         detailPane = (
             <EmptyState
                 icon={<IconWrench size={22} />}
-                title="请选择左侧工具或脚本"
+                title={t('请选择左侧工具或脚本')}
             />
         );
     }
@@ -1936,10 +1971,10 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 ?? activeScriptRule?.label
                 ?? activeBuiltinTool?.name
                 ?? activeWiTool?.slug
-                ?? '工具与脚本详情'
+                ?? t('工具与脚本详情')
             }
             isMobile={isMobile}
-            emptyDetailTitle="请选择左侧工具"
+            emptyDetailTitle={t('请选择左侧工具')}
         />
     );
 }

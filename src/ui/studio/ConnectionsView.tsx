@@ -45,6 +45,7 @@ import {
     IconStar,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import {
     type ConnectionModelsResult,
     type ConnectionTestResult,
@@ -87,12 +88,12 @@ function formatModelContextLength(tokens?: number): string | null {
 
 function cachePolicyShortLabel(policy: CachePolicy): string {
     if (policy === 'anthropic_explicit') {
-        return '显式缓存';
+        return t('显式缓存');
     }
     if (policy === 'none') {
-        return '关闭缓存';
+        return t('关闭缓存');
     }
-    return '自动缓存';
+    return t('自动缓存');
 }
 
 /**
@@ -120,6 +121,7 @@ function YamlRecordEditor({
     record,
     onCommit,
 }: YamlRecordEditorProps) {
+    useI18n();
     const serialized = useMemo(() => recordToYamlText(record), [record]);
     const [text, setText] = useState(serialized);
     const [parseError, setParseError] = useState<string | null>(null);
@@ -167,7 +169,9 @@ function YamlRecordEditor({
                 onChange={handleChange}
             />
             {parseError ? (
-                <div class="ag-banner ag-banner-warning">YAML 语法尚未完成或无效：{parseError}</div>
+                <div class="ag-banner ag-banner-warning">
+                    {t('YAML 语法尚未完成或无效：{error}', { error: parseError })}
+                </div>
             ) : (
                 <div class="ag-field-hint">{hint}</div>
             )}
@@ -216,6 +220,7 @@ function ConnectionListItem({
  * concurrency limits, `cachePolicy`, YAML headers/body overrides, sanitized export, and live test.
  */
 export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
+    const { locale } = useI18n();
     const ctxStore = useAppStoreInstance();
     const detectedMobile = useIsMobileViewport();
     const store = props.store ?? ctxStore;
@@ -381,20 +386,20 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
 
     const linkedPresetOptions = useMemo(
         () => [
-            { value: '', label: '不自动联动预设' },
+            { value: '', label: t('不自动联动预设') },
             ...Object.values(settings.presets).map((p) => ({
                 value: p.id,
                 label: p.name,
             })),
         ],
-        [settings.presets],
+        [settings.presets, locale],
     );
 
     const handleCreateConnection = () => {
         const id = allocateUniqueId('conn', Object.keys(settings.connections), 'conn');
         const created = createDefaultConnection({
             id,
-            name: `新连接 ${connectionList.length + 1}`,
+            name: t('新连接 {index}', { index: connectionList.length + 1 }),
         });
         void store.updateSettings((prev) => ({
             ...prev,
@@ -408,7 +413,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         if (isMobile) {
             setDetailOpen(true);
         }
-        store.pushToast(`已新增 API 连接：${created.name}`, 'success');
+        store.pushToast(t('已新增 API 连接：{name}', { name: created.name }), 'success');
     };
 
     const duplicateConnection = (targetConn: ApiConnection) => {
@@ -420,7 +425,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         const clone = createDefaultConnection({
             ...targetConn,
             id,
-            name: `${targetConn.name} (副本)`,
+            name: t('{name} (副本)', { name: targetConn.name }),
         });
         void store.updateSettings((prev) => ({
             ...prev,
@@ -431,19 +436,21 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         }));
         setSelectedConnId(clone.id);
         setTestResult(null);
-        store.pushToast(`已复制 API 连接：${clone.name}`, 'success');
+        store.pushToast(t('已复制 API 连接：{name}', { name: clone.name }), 'success');
     };
 
     const deleteConnection = (targetConn: ApiConnection) => {
         if (connectionList.length <= 1) {
-            store.pushToast('至少需要保留一个 API 连接', 'warning');
+            store.pushToast(t('至少需要保留一个 API 连接'), 'warning');
             return;
         }
         store.openModal({
             kind: 'confirm',
-            title: '删除 API 连接确认',
-            message: `确定删除连接「${targetConn.name}」吗？绑定到该连接的智能体将需要重新指定或回退主连接。`,
-            confirmLabel: '确认删除',
+            title: t('删除 API 连接确认'),
+            message: t('确定删除连接「{name}」吗？绑定到该连接的智能体将需要重新指定或回退主连接。', {
+                name: targetConn.name,
+            }),
+            confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: async () => {
                 const remaining = Object.keys(store.getSnapshot().settings.connections).filter(
@@ -474,7 +481,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                     delete next[targetConn.id];
                     return next;
                 });
-                store.pushToast(`已删除连接：${targetConn.name}`, 'warning');
+                store.pushToast(t('已删除连接：{name}', { name: targetConn.name }), 'warning');
             },
         });
     };
@@ -544,7 +551,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         const targetConnId = targetConn.id;
         const effectiveConn = buildEffectiveConnection(targetConn);
         if (!effectiveConn.baseUrl.trim()) {
-            const message = '获取模型列表失败：请先填写 Endpoint (Base URL)';
+            const message = t('获取模型列表失败：请先填写 Endpoint (Base URL)');
             setFetchedModelsByConn((prev) => ({
                 ...prev,
                 [targetConnId]: {
@@ -553,7 +560,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                     searchQuery: '',
                 },
             }));
-            store.pushToast('请先填写 Endpoint (Base URL)', 'error');
+            store.pushToast(t('请先填写 Endpoint (Base URL)'), 'error');
             return;
         }
 
@@ -580,7 +587,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                 return;
             }
             const msg = error instanceof Error ? error.message : String(error);
-            const message = `获取模型列表失败：${msg}`;
+            const message = t('获取模型列表失败：{error}', { error: msg });
             setFetchedModelsByConn((prev) => ({
                 ...prev,
                 [targetConnId]: {
@@ -609,7 +616,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         }
         modelDraft.onChange(model.id);
         updateActiveFetchedState((prev) => ({ ...prev, pickerOpen: false }));
-        store.pushToast(`已选择模型：${model.id}`, 'success');
+        store.pushToast(t('已选择模型：{model}', { model: model.id }), 'success');
     };
 
     const testConnectionTarget = async (targetConn: ApiConnection) => {
@@ -627,10 +634,10 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                 setTestResult({
                     ok: false,
                     latencyMs: 0,
-                    message: `连通测试失败：${msg}`,
+                    message: t('连通测试失败：{error}', { error: msg }),
                 });
             }
-            store.pushToast(`连通测试失败：${msg}`, 'error');
+            store.pushToast(t('连通测试失败：{error}', { error: msg }), 'error');
         } finally {
             setTesting(false);
         }
@@ -648,13 +655,13 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
             const ok = await copyTextToClipboard(json);
             store.pushToast(
                 ok
-                    ? '已复制脱敏连接 JSON（apiKey 已强制剥离）'
-                    : '剪贴板不可用',
+                    ? t('已复制脱敏连接 JSON（apiKey 已强制剥离）')
+                    : t('剪贴板不可用'),
                 ok ? 'success' : 'warning',
             );
         } else {
             downloadTextFile('agentic-connections.json', json);
-            store.pushToast('已导出脱敏连接 JSON 文件（apiKey 已强制剥离）', 'success');
+            store.pushToast(t('已导出脱敏连接 JSON 文件（apiKey 已强制剥离）'), 'success');
         }
     };
 
@@ -673,7 +680,9 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
             setImportOpen(false);
             setImportText('');
             store.pushToast(
-                `已导入 ${Object.keys(imported.connections).length} 个连接配置`,
+                t('已导入 {count} 个连接配置', {
+                    count: Object.keys(imported.connections).length,
+                }),
                 'success',
             );
         } catch (error) {
@@ -724,15 +733,18 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         <div class="ag-stack-v" style={{ padding: '10px' }}>
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                    API 连接列表 ({searchQuery.trim()
-                        ? `${filteredConnections.length}/${connectionList.length}`
-                        : connectionList.length})
+                    {searchQuery.trim()
+                        ? t('API 连接列表 ({shown}/{total})', {
+                            shown: filteredConnections.length,
+                            total: connectionList.length,
+                        })
+                        : t('API 连接列表 ({count})', { count: connectionList.length })}
                 </span>
                 <div class="ag-row" style={{ gap: '6px' }}>
                     <SearchToggleButton
                         expanded={searchOpen || searchQuery.length > 0}
                         hasQuery={searchQuery.length > 0}
-                        ariaLabel="搜索 API 连接"
+                        ariaLabel={t('搜索 API 连接')}
                         onToggle={handleToggleSearch}
                     />
                     <Button
@@ -741,7 +753,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         icon={<IconPlus size={14} />}
                         onClick={handleCreateConnection}
                     >
-                        新建连接
+                        {t('新建连接')}
                     </Button>
                 </div>
             </div>
@@ -752,8 +764,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                 expanded={searchOpen}
                 onExpandedChange={setSearchOpen}
                 hideToggle
-                ariaLabel="搜索 API 连接"
-                placeholder="按名称、模型、Endpoint 或协议格式搜索..."
+                ariaLabel={t('搜索 API 连接')}
+                placeholder={t('按名称、模型、Endpoint 或协议格式搜索...')}
             />
 
             <div class="ag-row-wrap">
@@ -766,7 +778,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         setImportOpen(true);
                     }}
                 >
-                    导入连接
+                    {t('导入连接')}
                 </Button>
                 <Button
                     size="sm"
@@ -774,7 +786,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                     icon={<IconExport size={14} />}
                     onClick={() => void handleExportConnections(false)}
                 >
-                    导出脱敏
+                    {t('导出脱敏')}
                 </Button>
                 <Button
                     size="sm"
@@ -782,15 +794,15 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                     icon={<IconCopy size={14} />}
                     onClick={() => void handleExportConnections(true)}
                 >
-                    复制
+                    {t('复制')}
                 </Button>
             </div>
 
             {filteredConnections.length === 0 ? (
                 <EmptyState
                     icon={<IconPlug size={20} />}
-                    title="没有匹配的 API 连接"
-                    description="请尝试更换或清空搜索关键词。"
+                    title={t('没有匹配的 API 连接')}
+                    description={t('请尝试更换或清空搜索关键词。')}
                 />
             ) : (
             <div class="ag-list" style={{ padding: 0 }}>
@@ -812,32 +824,32 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             isMobile={isMobile}
                             onSelect={selectConn}
                             getContextMenu={() => ({
-                                ariaLabel: `API 连接 ${conn.name} 操作菜单`,
+                                ariaLabel: t('API 连接 {name} 操作菜单', { name: conn.name }),
                                 headerLabel: conn.name,
                                 items: [
                                     {
                                         id: 'edit',
-                                        label: '编辑连接',
+                                        label: t('编辑连接'),
                                         icon: <IconEdit size={15} />,
                                         onSelect: selectConn,
                                     },
                                     {
                                         id: 'set-primary',
-                                        label: '设为主连接',
+                                        label: t('设为主连接'),
                                         icon: <IconStar size={15} />,
                                         checked: isPrimary,
                                         disabled: isPrimary,
                                         onSelect: () => {
                                             void store.setCurrentConnection(conn.id);
                                             store.pushToast(
-                                                `已将「${conn.name}」设为主连接`,
+                                                t('已将「{name}」设为主连接', { name: conn.name }),
                                                 'success',
                                             );
                                         },
                                     },
                                     {
                                         id: 'test-conn',
-                                        label: '测试连通性',
+                                        label: t('测试连通性'),
                                         icon: <IconPlay size={15} />,
                                         disabled: testing,
                                         onSelect: () => {
@@ -847,7 +859,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                     },
                                     {
                                         id: 'fetch-models',
-                                        label: '拉取模型列表',
+                                        label: t('拉取模型列表'),
                                         icon: <IconRefresh size={15} />,
                                         disabled: fetchingModelsConnId === conn.id,
                                         onSelect: () => {
@@ -857,20 +869,22 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                     },
                                     {
                                         id: 'duplicate',
-                                        label: '复制连接',
+                                        label: t('复制连接'),
                                         separatorBefore: true,
                                         icon: <IconCopy size={15} />,
                                         onSelect: () => duplicateConnection(conn),
                                     },
                                     {
                                         id: 'copy-model',
-                                        label: '复制模型名称',
+                                        label: t('复制模型名称'),
                                         icon: <IconCopy size={15} />,
                                         disabled: !conn.model,
                                         onSelect: () => {
                                             void copyTextToClipboard(conn.model).then((ok) => {
                                                 store.pushToast(
-                                                    ok ? `已复制模型：${conn.model}` : '复制失败',
+                                                    ok
+                                                        ? t('已复制模型：{model}', { model: conn.model })
+                                                        : t('复制失败'),
                                                     ok ? 'success' : 'warning',
                                                 );
                                             });
@@ -878,7 +892,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                     },
                                     {
                                         id: 'export-single',
-                                        label: '导出单条脱敏 JSON',
+                                        label: t('导出单条脱敏 JSON'),
                                         icon: <IconExport size={15} />,
                                         onSelect: () => {
                                             const safeName = (conn.name || conn.id).replace(
@@ -892,14 +906,14 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                             });
                                             downloadTextFile(`${safeName}.connection.json`, json);
                                             store.pushToast(
-                                                `已导出连接 ${conn.name}（已脱敏）`,
+                                                t('已导出连接 {name}（已脱敏）', { name: conn.name }),
                                                 'success',
                                             );
                                         },
                                     },
                                     {
                                         id: 'delete',
-                                        label: '删除连接',
+                                        label: t('删除连接'),
                                         separatorBefore: true,
                                         danger: true,
                                         disabled: connectionList.length <= 1,
@@ -912,7 +926,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                                 <span class="ag-list-item-title">{conn.name}</span>
                                 <div class="ag-row-wrap">
-                                    {isPrimary ? <Badge tone="success">主连接</Badge> : null}
+                                    {isPrimary ? <Badge tone="success">{t('主连接')}</Badge> : null}
                                     <Badge
                                         tone={
                                             conn.providerFormat === 'anthropic'
@@ -928,7 +942,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </div>
                             <div class="ag-list-item-meta">
                                 <span class="ag-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {conn.model || '(未配置 Model)'}
+                                    {conn.model || t('(未配置 Model)')}
                                 </span>
                                 <span title={`cachePolicy: ${conn.cachePolicy}`}>
                                     {cachePolicyShortLabel(conn.cachePolicy)}
@@ -950,14 +964,14 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         <span class="ag-row-wrap">
                             <span>{activeConn.name}</span>
                             {activeConn.id === settings.currentConnectionId ? (
-                                <Badge tone="success">当前主连接</Badge>
+                                <Badge tone="success">{t('当前主连接')}</Badge>
                             ) : null}
                             <Badge tone="neutral" className="ag-mono">
                                 {activeConn.id}
                             </Badge>
                         </span>
                     }
-                    subtitle="配置模型接口地址、缓存策略、并发上限、采样参数与自定义请求扩展"
+                    subtitle={t('配置模型接口地址、缓存策略、并发上限、采样参数与自定义请求扩展')}
                     actions={
                         <div class="ag-row-wrap">
                             {activeConn.id !== settings.currentConnectionId ? (
@@ -966,7 +980,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                     variant="secondary"
                                     onClick={() => void store.setCurrentConnection(activeConn.id)}
                                 >
-                                    设为主连接
+                                    {t('设为主连接')}
                                 </Button>
                             ) : null}
                             <Button
@@ -975,7 +989,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 icon={<IconCopy size={14} />}
                                 onClick={handleDuplicateConnection}
                             >
-                                复制
+                                {t('复制')}
                             </Button>
                             <Button
                                 size="sm"
@@ -984,14 +998,14 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 disabled={connectionList.length <= 1}
                                 onClick={handleDeleteConnection}
                             >
-                                删除
+                                {t('删除')}
                             </Button>
                         </div>
                     }
                 >
                     <div class="ag-stack-v">
                         <div class="ag-grid-2">
-                            <FormField label="连接名称" required>
+                            <FormField label={t('连接名称')} required>
                                 <TextInput
                                     value={nameDraft.value}
                                     onInput={nameDraft.onInput}
@@ -999,13 +1013,13 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="接口协议格式" hint="providerFormat">
+                            <FormField label={t('接口协议格式')} hint="providerFormat">
                                 <SelectInput<ApiProviderFormat>
                                     value={activeConn.providerFormat}
                                     options={[
-                                        { value: 'openai', label: 'OpenAI 兼容格式 (/chat/completions)' },
-                                        { value: 'anthropic', label: 'Anthropic Messages 格式 (/messages)' },
-                                        { value: 'gemini', label: 'Google Gemini 原生格式 (:generateContent)' },
+                                        { value: 'openai', label: t('OpenAI 兼容格式 (/chat/completions)') },
+                                        { value: 'anthropic', label: t('Anthropic Messages 格式 (/messages)') },
+                                        { value: 'gemini', label: t('Google Gemini 原生格式 (:generateContent)') },
                                     ]}
                                     onChange={(providerFormat) =>
                                         mutateActiveConn((c) => ({ ...c, providerFormat }))
@@ -1033,7 +1047,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
 
                         <FormField
                             label="API Key"
-                            hint="仅保存在本地浏览器，导出预设或连接时会自动清除"
+                            hint={t('仅保存在本地浏览器，导出预设或连接时会自动清除')}
                         >
                             <div class="ag-row">
                                 <div style={{ flex: '1 1 auto', minWidth: 0 }}>
@@ -1057,7 +1071,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                     variant="secondary"
                                     onClick={() => setShowApiKey((v) => !v)}
                                 >
-                                    {showApiKey ? '隐藏' : '显示'}
+                                    {showApiKey ? t('隐藏') : t('显示')}
                                 </Button>
                             </div>
                         </FormField>
@@ -1084,10 +1098,10 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                     variant="secondary"
                                     loading={isFetchingModels}
                                     icon={<IconRefresh size={14} />}
-                                    title="从 API 的 /models 端点获取可用模型列表"
+                                    title={t('从 API 的 /models 端点获取可用模型列表')}
                                     onClick={() => void handleFetchModels()}
                                 >
-                                    {isFetchingModels ? '获取中...' : '获取模型'}
+                                    {isFetchingModels ? t('获取中...') : t('获取模型')}
                                 </Button>
                             </div>
                         </FormField>
@@ -1116,7 +1130,9 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                     <div class="ag-model-picker-header">
                                         <div class="ag-row-wrap">
                                             <Badge tone="success">
-                                                已获取 {activeFetchedModels.result.models.length} 个模型
+                                                {t('已获取 {count} 个模型', {
+                                                    count: activeFetchedModels.result.models.length,
+                                                })}
                                             </Badge>
                                             <Badge tone="neutral" className="ag-mono">
                                                 {activeFetchedModels.result.latencyMs} ms
@@ -1139,7 +1155,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                                 }))
                                             }
                                         >
-                                            {activeFetchedModels.pickerOpen ? '收起列表' : '选择模型'}
+                                            {activeFetchedModels.pickerOpen ? t('收起列表') : t('选择模型')}
                                         </Button>
                                     </div>
 
@@ -1147,8 +1163,10 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                         <>
                                             <TextInput
                                                 type="search"
-                                                ariaLabel="筛选模型"
-                                                placeholder={`搜索模型 ID 或名称 (共 ${activeFetchedModels.result.models.length} 个)...`}
+                                                ariaLabel={t('筛选模型')}
+                                                placeholder={t('搜索模型 ID 或名称 (共 {count} 个)...', {
+                                                    count: activeFetchedModels.result.models.length,
+                                                })}
                                                 value={activeFetchedModels.searchQuery}
                                                 onInput={(val) =>
                                                     updateActiveFetchedState((prev) => ({
@@ -1165,7 +1183,9 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                             />
                                             {filteredModels.length === 0 ? (
                                                 <div class="ag-model-picker-empty">
-                                                    未找到匹配「{activeFetchedModels.searchQuery}」的模型，可直接在上方手动输入 Model ID
+                                                    {t('未找到匹配「{query}」的模型，可直接在上方手动输入 Model ID', {
+                                                        query: activeFetchedModels.searchQuery,
+                                                    })}
                                                 </div>
                                             ) : (
                                                 <div class="ag-model-picker-list ag-thin-scroll">
@@ -1224,7 +1244,10 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                                         })}
                                                     {filteredModels.length > MAX_RENDERED_MODEL_OPTIONS ? (
                                                         <div class="ag-model-picker-more">
-                                                            已展示前 {MAX_RENDERED_MODEL_OPTIONS} 项，共 {filteredModels.length} 项匹配；请输入关键词缩小范围
+                                                            {t('已展示前 {shown} 项，共 {total} 项匹配；请输入关键词缩小范围', {
+                                                                shown: MAX_RENDERED_MODEL_OPTIONS,
+                                                                total: filteredModels.length,
+                                                            })}
                                                         </div>
                                                     ) : null}
                                                 </div>
@@ -1242,12 +1265,12 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 icon={<IconPlay size={14} />}
                                 onClick={() => void handleTestConnection()}
                             >
-                                测试连通与缓存
+                                {t('测试连通与缓存')}
                             </Button>
                             <ToggleSwitch
                                 checked={activeConn.stream}
                                 onChange={(stream) => mutateActiveConn((c) => ({ ...c, stream }))}
-                                label="开启流式输出（打字机效果）"
+                                label={t('开启流式输出（打字机效果）')}
                             />
                         </div>
 
@@ -1274,19 +1297,19 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                 </Card>
 
                 {/* Caching, Concurrency, Request Strategy & Preset Linking */}
-                <Card title="缓存、并发与兼容性设置">
+                <Card title={t('缓存、并发与兼容性设置')}>
                     <div class="ag-stack-v">
                         <div class="ag-grid-2">
                             <FormField
-                                label="提示词缓存策略"
-                                hint="cachePolicy · 自动缓存保持开头稳定；显式断点为 Claude 注入缓存标记"
+                                label={t('提示词缓存策略')}
+                                hint={t('cachePolicy · 自动缓存保持开头稳定；显式断点为 Claude 注入缓存标记')}
                             >
                                 <SelectInput<CachePolicy>
                                     value={activeConn.cachePolicy}
                                     options={[
-                                        { value: 'auto_prefix', label: '自动前缀缓存（OpenAI / DeepSeek / Gemini）' },
-                                        { value: 'anthropic_explicit', label: '显式缓存断点（Anthropic Claude）' },
-                                        { value: 'none', label: '关闭缓存优化' },
+                                        { value: 'auto_prefix', label: t('自动前缀缓存（OpenAI / DeepSeek / Gemini）') },
+                                        { value: 'anthropic_explicit', label: t('显式缓存断点（Anthropic Claude）') },
+                                        { value: 'none', label: t('关闭缓存优化') },
                                     ]}
                                     onChange={(cachePolicy) =>
                                         mutateActiveConn((c) => ({ ...c, cachePolicy }))
@@ -1294,7 +1317,10 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="最大缓存断点数" hint="maxCacheBreakpoints · 范围 0-4，仅显式缓存模式生效">
+                            <FormField
+                                label={t('最大缓存断点数')}
+                                hint={t('maxCacheBreakpoints · 范围 0-4，仅显式缓存模式生效')}
+                            >
                                 <TextInput
                                     type="number"
                                     min={0}
@@ -1307,8 +1333,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="最大同时请求数"
-                                hint="maxConcurrency · 限制同时运行的后台任务与请求数 (1-100)"
+                                label={t('最大同时请求数')}
+                                hint={t('maxConcurrency · 限制同时运行的后台任务与请求数 (1-100)')}
                             >
                                 <TextInput
                                     type="number"
@@ -1322,12 +1348,12 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="出错自动重试次数"
-                                hint="roundMaxRetries · 遇到断流、空回复时自动重试的次数（0 表示关闭）"
+                                label={t('出错自动重试次数')}
+                                hint={t('roundMaxRetries · 遇到断流、空回复时自动重试的次数（0 表示关闭）')}
                             >
                                 <TextInput
                                     type="number"
-                                    ariaLabel="单拍自动重试次数"
+                                    ariaLabel={t('单拍自动重试次数')}
                                     min={0}
                                     max={10}
                                     step={1}
@@ -1338,17 +1364,17 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="消息合并兼容模式"
-                                hint="promptPostProcessing · 当接口对消息角色顺序有严格要求时使用"
+                                label={t('消息合并兼容模式')}
+                                hint={t('promptPostProcessing · 当接口对消息角色顺序有严格要求时使用')}
                             >
                                 <SelectInput<NonNullable<ApiConnection['promptPostProcessing']>>
                                     value={activeConn.promptPostProcessing ?? 'none'}
                                     options={[
-                                        { value: 'none', label: '不合并（保持默认结构）' },
-                                        { value: 'merge', label: '合并相邻同角色消息 (merge)' },
-                                        { value: 'semi', label: '半严格交替 (semi)' },
-                                        { value: 'strict', label: '严格 user / assistant 交替 (strict)' },
-                                        { value: 'single', label: '全部合并为单条消息 (single)' },
+                                        { value: 'none', label: t('不合并（保持默认结构）') },
+                                        { value: 'merge', label: t('合并相邻同角色消息 (merge)') },
+                                        { value: 'semi', label: t('半严格交替 (semi)') },
+                                        { value: 'strict', label: t('严格 user / assistant 交替 (strict)') },
+                                        { value: 'single', label: t('全部合并为单条消息 (single)') },
                                     ]}
                                     onChange={(promptPostProcessing) =>
                                         mutateActiveConn((c) => ({ ...c, promptPostProcessing }))
@@ -1357,8 +1383,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="关联预设"
-                                hint="linkedPreset · 可选，记录与此模型搭配使用的推荐预设"
+                                label={t('关联预设')}
+                                hint={t('linkedPreset · 可选，记录与此模型搭配使用的推荐预设')}
                             >
                                 <SelectInput
                                     value={activeConn.linkedPreset ?? ''}
@@ -1371,16 +1397,16 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         </div>
 
                         <FormField
-                            label="系统提示词兼容方式"
-                            hint="systemInstructionMode · 部分接口不支持 system 消息时，可转为 user 或 model 消息"
+                            label={t('系统提示词兼容方式')}
+                            hint={t('systemInstructionMode · 部分接口不支持 system 消息时，可转为 user 或 model 消息')}
                         >
                             <SelectInput<SystemInstructionMode>
-                                ariaLabel="系统指令兼容模式"
+                                ariaLabel={t('系统指令兼容模式')}
                                 value={activeConn.systemInstructionMode ?? 'native'}
                                 options={[
-                                    { value: 'native', label: '默认（保留原生系统提示词）' },
-                                    { value: 'user', label: '全部转换为 user 消息' },
-                                    { value: 'model', label: '全部转换为 model / assistant 消息' },
+                                    { value: 'native', label: t('默认（保留原生系统提示词）') },
+                                    { value: 'user', label: t('全部转换为 user 消息') },
+                                    { value: 'model', label: t('全部转换为 model / assistant 消息') },
                                 ]}
                                 onChange={(systemInstructionMode) =>
                                     mutateActiveConn((c) => ({ ...c, systemInstructionMode }))
@@ -1393,16 +1419,16 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             onChange={(strictToolLoop) =>
                                 mutateActiveConn((c) => ({ ...c, strictToolLoop }))
                             }
-                            label="强约束工具闭环（防模型跳过工具或早停）"
-                            description="开启后强制模型按规范调用工具，并拦截重复空转，避免弱模型中途停笔"
+                            label={t('强约束工具闭环（防模型跳过工具或早停）')}
+                            description={t('开启后强制模型按规范调用工具，并拦截重复空转，避免弱模型中途停笔')}
                         />
                     </div>
                 </Card>
 
                 {/* Sampling Parameters */}
-                <Card title="上下文长度与采样参数">
+                <Card title={t('上下文长度与采样参数')}>
                     <div class="ag-grid-3">
-                        <FormField label="上下文长度上限" hint="Context Size">
+                        <FormField label={t('上下文长度上限')} hint="Context Size">
                             <TextInput
                                 type="number"
                                 min={1}
@@ -1414,7 +1440,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="单次最大回复字数" hint="Max Tokens">
+                        <FormField label={t('单次最大回复字数')} hint="Max Tokens">
                             <TextInput
                                 type="number"
                                 min={1}
@@ -1426,7 +1452,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="随机度 (Temperature)" hint="0 - 2">
+                        <FormField label={t('随机度 (Temperature)')} hint="0 - 2">
                             <TextInput
                                 type="number"
                                 min={0}
@@ -1438,7 +1464,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="核采样 (Top P)" hint="0 - 1">
+                        <FormField label={t('核采样 (Top P)')} hint="0 - 1">
                             <TextInput
                                 type="number"
                                 min={0}
@@ -1450,7 +1476,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="候选词上限 (Top K)" hint="0 = 关闭">
+                        <FormField label={t('候选词上限 (Top K)')} hint={t('0 = 关闭')}>
                             <TextInput
                                 type="number"
                                 min={0}
@@ -1462,7 +1488,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="频率惩罚 (Frequency Penalty)" hint="-2 - 2">
+                        <FormField label={t('频率惩罚 (Frequency Penalty)')} hint="-2 - 2">
                             <TextInput
                                 type="number"
                                 min={-2}
@@ -1474,7 +1500,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         </FormField>
 
-                        <FormField label="话题新颖度 (Presence Penalty)" hint="-2 - 2">
+                        <FormField label={t('话题新颖度 (Presence Penalty)')} hint="-2 - 2">
                             <TextInput
                                 type="number"
                                 min={-2}
@@ -1490,14 +1516,14 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Custom Headers / Body / Exclude YAML Editors */}
                 <Card
-                    title="高级请求参数扩展 (YAML / JSON)"
-                    subtitle="支持标准 YAML 或 JSON 键值对；留空则不附带"
+                    title={t('高级请求参数扩展 (YAML / JSON)')}
+                    subtitle={t('支持标准 YAML 或 JSON 键值对；留空则不附带')}
                 >
                     <div class="ag-stack-v">
                         <YamlRecordEditor
                             resetKey={`${activeConn.id}:headers`}
-                            label="自定义请求头 (includeHeaders)"
-                            hint="示例：HTTP-Referer: https://sillytavern.local"
+                            label={t('自定义请求头 (includeHeaders)')}
+                            hint={t('示例：HTTP-Referer: https://sillytavern.local')}
                             placeholder="HTTP-Referer: https://sillytavern.local"
                             record={activeConn.includeHeaders}
                             onCommit={(includeHeaders) =>
@@ -1506,11 +1532,11 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         />
                         <YamlRecordEditor
                             resetKey={`${activeConn.id}:includeBody`}
-                            label="附加请求参数 (includeBody)"
+                            label={t('附加请求参数 (includeBody)')}
                             hint={
                                 activeConn.providerFormat === 'gemini'
-                                    ? '示例：generationConfig.thinkingConfig.includeThoughts: true'
-                                    : '示例：reasoning_effort: medium'
+                                    ? t('示例：generationConfig.thinkingConfig.includeThoughts: true')
+                                    : t('示例：reasoning_effort: medium')
                             }
                             placeholder={
                                 activeConn.providerFormat === 'gemini'
@@ -1524,8 +1550,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                         />
                         <YamlRecordEditor
                             resetKey={`${activeConn.id}:excludeBody`}
-                            label="排除默认请求参数 (excludeBody)"
-                            hint="设为 true 的字段将从请求中移除（如 frequency_penalty: true）"
+                            label={t('排除默认请求参数 (excludeBody)')}
+                            hint={t('设为 true 的字段将从请求中移除（如 frequency_penalty: true）')}
                             placeholder="frequency_penalty: true"
                             record={activeConn.excludeBody}
                             onCommit={(excludeBody) =>
@@ -1539,7 +1565,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
     ) : (
         <EmptyState
             icon={<IconPlug size={22} />}
-            title="请选择或创建 API 连接"
+            title={t('请选择或创建 API 连接')}
         />
     );
 
@@ -1550,19 +1576,19 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                 detail={detailPane}
                 detailOpen={detailOpen}
                 onDetailOpenChange={setDetailOpen}
-                detailTitle={activeConn?.name ?? 'API 连接配置'}
+                detailTitle={activeConn?.name ?? t('API 连接配置')}
                 isMobile={isMobile}
-                emptyDetailTitle="请选择左侧 API 连接"
+                emptyDetailTitle={t('请选择左侧 API 连接')}
             />
 
             <ShadowModal
                 open={importOpen}
-                title="导入 API 连接配置 JSON"
+                title={t('导入 API 连接配置 JSON')}
                 maxWidth="560px"
                 onClose={() => setImportOpen(false)}
                 footer={
                     <Button variant="secondary" onClick={() => setImportOpen(false)}>
-                        关闭
+                        {t('关闭弹窗')}
                     </Button>
                 }
             >
@@ -1581,7 +1607,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             icon={<IconImport size={14} />}
                             onClick={() => fileInputRef.current?.click()}
                         >
-                            选择 JSON 文件
+                            {t('选择 JSON 文件')}
                         </Button>
                         <Button
                             size="sm"
@@ -1589,11 +1615,11 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                             disabled={!importText.trim()}
                             onClick={() => runImportConnections(importText)}
                         >
-                            解析并合并连接
+                            {t('解析并合并连接')}
                         </Button>
                     </div>
                     <CodeEditor
-                        label="粘贴 st-agentic-connections JSON"
+                        label={t('粘贴 st-agentic-connections JSON')}
                         languageHint="json"
                         rows={7}
                         minHeight="150px"

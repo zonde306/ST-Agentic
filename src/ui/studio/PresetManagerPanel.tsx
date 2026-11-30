@@ -27,6 +27,7 @@ import {
     IconPlus,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import {
     type AppStore,
     type EmbeddedCardStatus,
@@ -64,32 +65,37 @@ export function buildSanitizedPresetExportJson(
 function formatSkippedReason(reason: string): string {
     switch (reason) {
         case 'builtin_slot':
-            return '内置槽位 (由 VFS 按需拉取替代)';
+            return t('内置槽位 (由 VFS 按需拉取替代)');
         case 'depth_injection':
-            return '历史深度注入 @D>=1 (破坏 KV 缓存前缀)';
+            return t('历史深度注入 @D>=1 (破坏 KV 缓存前缀)');
         case 'unsupported':
-            return '暂不支持项';
+            return t('暂不支持项');
         default:
             return reason;
     }
 }
 
 function MigrationSummaryBanner({ report }: { report: MigrationReport }) {
+    useI18n();
     return (
         <div class="ag-stack-v">
             <div class="ag-row-wrap">
-                <Badge tone="primary">预设：{report.migratedPresets}</Badge>
-                <Badge tone="primary">连接：{report.migratedConnections}</Badge>
-                <Badge tone="primary">智能体：{report.migratedAgents}</Badge>
-                <Badge tone="primary">积木：{report.migratedPromptBlocks}</Badge>
-                <Badge tone="primary">触发器：{report.migratedTriggers}</Badge>
-                <Badge tone="primary">正则：{report.migratedRegexRules}</Badge>
-                <Badge tone="primary">文件：{report.migratedFiles}</Badge>
+                <Badge tone="primary">{t('预设：{count}', { count: report.migratedPresets })}</Badge>
+                <Badge tone="primary">{t('连接：{count}', { count: report.migratedConnections })}</Badge>
+                <Badge tone="primary">{t('智能体：{count}', { count: report.migratedAgents })}</Badge>
+                <Badge tone="primary">{t('积木：{count}', { count: report.migratedPromptBlocks })}</Badge>
+                <Badge tone="primary">{t('触发器：{count}', { count: report.migratedTriggers })}</Badge>
+                <Badge tone="primary">{t('正则：{count}', { count: report.migratedRegexRules })}</Badge>
+                <Badge tone="primary">{t('文件：{count}', { count: report.migratedFiles })}</Badge>
             </div>
 
             {report.skippedItems.length > 0 ? (
                 <div class="ag-banner ag-banner-warning">
-                    <strong>已按缓存安全规则忽略 {report.skippedItems.length} 项：</strong>
+                    <strong>
+                        {t('已按缓存安全规则忽略 {count} 项：', {
+                            count: report.skippedItems.length,
+                        })}
+                    </strong>
                     <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
                         {report.skippedItems.map((item, idx) => (
                             <li key={`${item.name}_${idx}`}>
@@ -104,7 +110,7 @@ function MigrationSummaryBanner({ report }: { report: MigrationReport }) {
 
             {report.warnings.length > 0 ? (
                 <div class="ag-banner ag-banner-primary">
-                    <strong>迁移说明：</strong>
+                    <strong>{t('迁移说明：')}</strong>
                     <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
                         {report.warnings.map((w, idx) => (
                             <li key={idx}>{w}</li>
@@ -125,6 +131,7 @@ export function PresetManagerPanel({
     compact = false,
     onPresetChanged,
 }: PresetManagerPanelProps) {
+    useI18n();
     const ctxStore = useAppStoreInstance();
     const store = propStore ?? ctxStore;
     const settings = useAppStore((s) => s.settings);
@@ -197,7 +204,7 @@ export function PresetManagerPanel({
     const handleCreatePreset = async () => {
         const trimmed = nameInput.trim();
         if (!trimmed) {
-            setErrorText('请输入预设名称');
+            setErrorText(t('请输入预设名称'));
             return;
         }
         const id = allocateUniqueId(trimmed, Object.keys(settings.presets), 'preset');
@@ -209,7 +216,7 @@ export function PresetManagerPanel({
         }));
         onPresetChanged?.(created.id);
         setDialogKind(null);
-        store.pushToast(`已创建预设：${created.name}`, 'success');
+        store.pushToast(t('已创建预设：{name}', { name: created.name }), 'success');
     };
 
     const handleRenamePreset = async () => {
@@ -218,7 +225,7 @@ export function PresetManagerPanel({
         }
         const trimmed = nameInput.trim();
         if (!trimmed) {
-            setErrorText('预设名称不能为空');
+            setErrorText(t('预设名称不能为空'));
             return;
         }
         await store.updateSettings((prev) => ({
@@ -232,14 +239,14 @@ export function PresetManagerPanel({
             },
         }));
         setDialogKind(null);
-        store.pushToast(`已重命名预设为：${trimmed}`, 'success');
+        store.pushToast(t('已重命名预设为：{name}', { name: trimmed }), 'success');
     };
 
     const handleDuplicatePreset = async () => {
         if (!activePreset) {
             return;
         }
-        const copyName = `${activePreset.name} (副本)`;
+        const copyName = t('{name} (副本)', { name: activePreset.name });
         const copyId = allocateUniqueId(
             `${activePreset.id}_copy`,
             Object.keys(settings.presets),
@@ -259,7 +266,7 @@ export function PresetManagerPanel({
             currentPresetId: duplicated.id,
         }));
         onPresetChanged?.(duplicated.id);
-        store.pushToast(`已复制预设：${duplicated.name}`, 'success');
+        store.pushToast(t('已复制预设：{name}', { name: duplicated.name }), 'success');
     };
 
     const handleDeletePreset = () => {
@@ -267,14 +274,16 @@ export function PresetManagerPanel({
             return;
         }
         if (presetList.length <= 1) {
-            store.pushToast('至少需要保留一个预设，无法删除最后一个预设', 'warning');
+            store.pushToast(t('至少需要保留一个预设，无法删除最后一个预设'), 'warning');
             return;
         }
         store.openModal({
             kind: 'confirm',
-            title: '删除预设确认',
-            message: `确定删除预设「${activePreset.name}」吗？该预设下的智能体、触发规则、正则与自定义工具将被一并移除。`,
-            confirmLabel: '确认删除',
+            title: t('删除预设确认'),
+            message: t('确定删除预设「{name}」吗？该预设下的智能体、触发规则、正则与自定义工具将被一并移除。', {
+                name: activePreset.name,
+            }),
+            confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: async () => {
                 const remainingIds = Object.keys(store.getSnapshot().settings.presets).filter(
@@ -293,7 +302,7 @@ export function PresetManagerPanel({
                 if (fallbackId) {
                     onPresetChanged?.(fallbackId);
                 }
-                store.pushToast(`已删除预设：${activePreset.name}`, 'warning');
+                store.pushToast(t('已删除预设：{name}', { name: activePreset.name }), 'warning');
             },
         });
     };
@@ -314,22 +323,22 @@ export function PresetManagerPanel({
         }
         const safeFile = (activePreset.name || 'agentic-preset').replace(/[^\w.-]+/g, '_');
         downloadTextFile(`${safeFile}.json`, sanitizedExportJson);
-        store.pushToast('已导出脱敏预设 JSON（apiKey 已强制剥离）', 'success');
+        store.pushToast(t('已导出脱敏预设 JSON（apiKey 已强制剥离）'), 'success');
     };
 
     const handleCopyExport = async () => {
         const copied = await copyTextToClipboard(sanitizedExportJson);
         store.pushToast(
             copied
-                ? '已复制脱敏预设 JSON（apiKey 已强制剥离）'
-                : '剪贴板不可用，请从下方编辑区手动复制',
+                ? t('已复制脱敏预设 JSON（apiKey 已强制剥离）')
+                : t('剪贴板不可用，请从下方编辑区手动复制'),
             copied ? 'success' : 'warning',
         );
     };
 
     const runImportText = async (rawText: string) => {
         if (!rawText.trim()) {
-            setErrorText('请先选择 JSON 文件或粘贴预设/迁移内容');
+            setErrorText(t('请先选择 JSON 文件或粘贴预设/迁移内容'));
             return;
         }
         try {
@@ -378,7 +387,7 @@ export function PresetManagerPanel({
                 setDialogKind(null);
                 store.openModal({
                     kind: 'migration_report',
-                    title: '导入与自动迁移报告',
+                    title: t('导入与自动迁移报告'),
                     report: result.report,
                     summary: result.message,
                 });
@@ -387,8 +396,8 @@ export function PresetManagerPanel({
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            setErrorText(`导入失败：${msg}`);
-            store.pushToast(`导入失败：${msg}`, 'error');
+            setErrorText(t('导入失败：{error}', { error: msg }));
+            store.pushToast(t('导入失败：{error}', { error: msg }), 'error');
         } finally {
             setBusy(false);
         }
@@ -451,7 +460,7 @@ export function PresetManagerPanel({
                 setDialogKind(null);
                 store.openModal({
                     kind: 'migration_report',
-                    title: '角色卡嵌入迁移报告',
+                    title: t('角色卡嵌入迁移报告'),
                     report: res.report,
                     summary: res.message,
                 });
@@ -466,10 +475,10 @@ export function PresetManagerPanel({
     return (
         <div class={compact ? 'ag-toolbar ag-toolbar-compact' : 'ag-toolbar'}>
             <div class="ag-toolbar-group" style={{ flex: '1 1 260px' }}>
-                <span class="ag-toolbar-label">当前预设</span>
+                <span class="ag-toolbar-label">{t('当前预设')}</span>
                 <div style={{ flex: '1 1 180px', minWidth: 0, maxWidth: '320px' }}>
                     <SelectInput
-                        ariaLabel="切换当前预设"
+                        ariaLabel={t('切换当前预设')}
                         value={activePreset?.id ?? ''}
                         options={presetOptions}
                         onChange={(id) => {
@@ -480,9 +489,11 @@ export function PresetManagerPanel({
                 </div>
                 {activePreset ? (
                     <span class="ag-toolbar-meta">
-                        {Object.keys(activePreset.agents).length} 智能体 ·{' '}
-                        {activePreset.triggers.length} 触发 ·{' '}
-                        {activePreset.regexRules.length} 正则
+                        {t('{agents} 智能体 · {triggers} 触发 · {regex} 正则', {
+                            agents: Object.keys(activePreset.agents).length,
+                            triggers: activePreset.triggers.length,
+                            regex: activePreset.regexRules.length,
+                        })}
                     </span>
                 ) : null}
             </div>
@@ -492,57 +503,57 @@ export function PresetManagerPanel({
                     size="sm"
                     variant="ghost"
                     icon={<IconPlus size={16} />}
-                    title="新建预设"
+                    title={t('新建预设')}
                     onClick={openCreateModal}
                 >
-                    新建
+                    {t('新建')}
                 </Button>
                 <Button
                     size="sm"
                     variant="ghost"
                     icon={<IconImport size={16} />}
-                    title="导入预设 / 旧版自动迁移"
+                    title={t('导入预设 / 旧版自动迁移')}
                     onClick={() => {
                         setErrorText(null);
                         setLastImportReport(null);
                         setDialogKind('import');
                     }}
                 >
-                    导入
+                    {t('导入')}
                 </Button>
                 <Button
                     size="sm"
                     variant="ghost"
                     icon={<IconExport size={16} />}
-                    title="导出脱敏预设"
+                    title={t('导出脱敏预设')}
                     onClick={() => setDialogKind('export')}
                 >
-                    导出
+                    {t('导出')}
                 </Button>
                 <DropdownMenu
-                    ariaLabel="更多预设操作"
+                    ariaLabel={t('更多预设操作')}
                     items={[
                         {
                             id: 'rename',
-                            label: '重命名',
+                            label: t('重命名'),
                             icon: <IconEdit size={15} />,
                             onSelect: openRenameModal,
                         },
                         {
                             id: 'duplicate',
-                            label: '复制预设',
+                            label: t('复制预设'),
                             icon: <IconCopy size={15} />,
                             onSelect: () => void handleDuplicatePreset(),
                         },
                         {
                             id: 'embed',
-                            label: '角色卡嵌入',
+                            label: t('角色卡嵌入'),
                             icon: <IconCreditCard size={15} />,
                             onSelect: () => setDialogKind('embed'),
                         },
                         {
                             id: 'delete',
-                            label: '删除预设',
+                            label: t('删除预设'),
                             icon: <IconTrash size={15} />,
                             danger: true,
                             separatorBefore: true,
@@ -556,13 +567,13 @@ export function PresetManagerPanel({
             {/* Create / Rename Preset Modal (Shadow DOM) */}
             <ShadowModal
                 open={dialogKind === 'create' || dialogKind === 'rename'}
-                title={dialogKind === 'create' ? '新建预设' : '重命名当前预设'}
+                title={dialogKind === 'create' ? t('新建预设') : t('重命名当前预设')}
                 maxWidth="440px"
                 onClose={() => setDialogKind(null)}
                 footer={
                     <>
                         <Button variant="secondary" onClick={() => setDialogKind(null)}>
-                            取消
+                            {t('取消')}
                         </Button>
                         <Button
                             variant="primary"
@@ -572,16 +583,16 @@ export function PresetManagerPanel({
                                     : handleRenamePreset())
                             }
                         >
-                            确认
+                            {t('确认')}
                         </Button>
                     </>
                 }
             >
                 <div class="ag-stack-v">
-                    <FormField label="预设名称" required error={errorText ?? undefined}>
+                    <FormField label={t('预设名称')} required error={errorText ?? undefined}>
                         <TextInput
                             value={nameInput}
-                            placeholder="例如：群像古风写作预设"
+                            placeholder={t('例如：群像古风写作预设')}
                             onInput={setNameInput}
                             onChange={setNameInput}
                         />
@@ -592,18 +603,18 @@ export function PresetManagerPanel({
             {/* Import / Migration Modal (Shadow DOM) */}
             <ShadowModal
                 open={dialogKind === 'import'}
-                title="导入预设 / 旧版自动迁移"
+                title={t('导入预设 / 旧版自动迁移')}
                 maxWidth="640px"
                 onClose={() => setDialogKind(null)}
                 footer={
                     <Button variant="secondary" onClick={() => setDialogKind(null)}>
-                        关闭
+                        {t('关闭弹窗')}
                     </Button>
                 }
             >
                 <div class="ag-stack-v">
                     <div class="ag-banner ag-banner-primary">
-                        支持导入 ST-Agentic 预设、旧版 ST-CustomGeneration 配置/预设（无损只读迁移），以及传统 ST OpenAI 预设（仅保留 relative → prefix 与 @D0 → tail，自动跳过内置槽位与 @D&gt;=1 深度注入）。
+                        {t('支持导入 ST-Agentic 预设、旧版 ST-CustomGeneration 配置/预设（无损只读迁移），以及传统 ST OpenAI 预设（仅保留 relative → prefix 与 @D0 → tail，自动跳过内置槽位与 @D>=1 深度注入）。')}
                     </div>
 
                     <input
@@ -614,10 +625,10 @@ export function PresetManagerPanel({
                         onChange={handleFileUpload}
                     />
 
-                    <FormField label="可选自定义预设名称">
+                    <FormField label={t('可选自定义预设名称')}>
                         <TextInput
                             value={importNameOverride}
-                            placeholder="留空则沿用文件内的预设名称"
+                            placeholder={t('留空则沿用文件内的预设名称')}
                             onInput={setImportNameOverride}
                         />
                     </FormField>
@@ -630,7 +641,7 @@ export function PresetManagerPanel({
                             icon={<IconImport size={14} />}
                             onClick={() => fileInputRef.current?.click()}
                         >
-                            选择 JSON 文件
+                            {t('选择 JSON 文件')}
                         </Button>
                         <Button
                             variant="primary"
@@ -640,7 +651,7 @@ export function PresetManagerPanel({
                             icon={<IconCheck size={14} />}
                             onClick={() => void runImportText(importText)}
                         >
-                            解析并导入
+                            {t('解析并导入')}
                         </Button>
                         <Button
                             variant="ghost"
@@ -650,12 +661,12 @@ export function PresetManagerPanel({
                                 store.openModal({ kind: 'import_manager' });
                             }}
                         >
-                            打开完整导入/嵌卡中心
+                            {t('打开完整导入/嵌卡中心')}
                         </Button>
                     </div>
 
                     <CodeEditor
-                        label="粘贴预设或旧版配置 JSON"
+                        label={t('粘贴预设或旧版配置 JSON')}
                         languageHint="json"
                         rows={6}
                         minHeight="140px"
@@ -673,24 +684,25 @@ export function PresetManagerPanel({
             {/* Sanitized Export Modal (Shadow DOM) */}
             <ShadowModal
                 open={dialogKind === 'export'}
-                title={`导出预设：${activePreset?.name ?? ''}`}
+                title={t('导出预设：{name}', { name: activePreset?.name ?? '' })}
                 maxWidth="600px"
                 onClose={() => setDialogKind(null)}
                 footer={
                     <Button variant="secondary" onClick={() => setDialogKind(null)}>
-                        关闭
+                        {t('关闭弹窗')}
                     </Button>
                 }
             >
                 <div class="ag-stack-v">
                     <div class="ag-banner ag-banner-success">
-                        导出始终通过 <span class="ag-mono">exportPreset</span> 执行强制脱敏，任何 API Key 均会被置空。
+                        {t('导出始终通过')} <span class="ag-mono">exportPreset</span>{' '}
+                        {t('执行强制脱敏，任何 API Key 均会被置空。')}
                     </div>
                     <ToggleSwitch
                         checked={includeConnOnExport}
                         onChange={setIncludeConnOnExport}
-                        label="附带当前主 API 连接参数"
-                        description="仅保留 Base URL / 模型与采样参数，apiKey 严格剥离为空字符串"
+                        label={t('附带当前主 API 连接参数')}
+                        description={t('仅保留 Base URL / 模型与采样参数，apiKey 严格剥离为空字符串')}
                     />
                     <div class="ag-row-wrap">
                         <Button
@@ -699,7 +711,7 @@ export function PresetManagerPanel({
                             icon={<IconExport size={14} />}
                             onClick={handleDownloadExport}
                         >
-                            导出 JSON 文件
+                            {t('导出 JSON 文件')}
                         </Button>
                         <Button
                             variant="secondary"
@@ -707,11 +719,11 @@ export function PresetManagerPanel({
                             icon={<IconCopy size={14} />}
                             onClick={() => void handleCopyExport()}
                         >
-                            复制 JSON
+                            {t('复制 JSON')}
                         </Button>
                     </div>
                     <CodeEditor
-                        label="脱敏导出预览"
+                        label={t('脱敏导出预览')}
                         languageHint="json"
                         readOnly
                         rows={8}
@@ -726,35 +738,39 @@ export function PresetManagerPanel({
             {/* Character Card PNG Embed Modal (Shadow DOM) */}
             <ShadowModal
                 open={dialogKind === 'embed'}
-                title="角色卡 PNG 嵌入管理 (embed-card)"
+                title={t('角色卡 PNG 嵌入管理 (embed-card)')}
                 maxWidth="560px"
                 onClose={() => setDialogKind(null)}
                 footer={
                     <Button variant="secondary" onClick={() => setDialogKind(null)}>
-                        关闭
+                        {t('关闭弹窗')}
                     </Button>
                 }
             >
                 <div class="ag-stack-v">
                     <div class="ag-row-wrap">
                         <Badge tone="primary">
-                            当前角色：{cardStatus?.characterName ?? '读取中...'}
+                            {t('当前角色：{name}', {
+                                name: cardStatus?.characterName ?? t('读取中...'),
+                            })}
                         </Badge>
                         {cardStatus?.fromLegacy ? (
-                            <Badge tone="warning">检测到旧版 cg_embed_*</Badge>
+                            <Badge tone="warning">{t('检测到旧版 cg_embed_*')}</Badge>
                         ) : null}
                         <Badge tone={cardStatus?.hasPresets ? 'success' : 'neutral'}>
-                            内嵌预设：{cardStatus?.presetCount ?? 0}
+                            {t('内嵌预设：{count}', { count: cardStatus?.presetCount ?? 0 })}
                         </Badge>
                         <Badge tone={cardStatus?.hasFiles ? 'success' : 'neutral'}>
-                            内嵌文件：{cardStatus?.fileCount ?? 0}
+                            {t('内嵌文件：{count}', { count: cardStatus?.fileCount ?? 0 })}
                         </Badge>
                     </div>
 
                     <div class="ag-banner ag-banner-primary">
-                        写入将同步更新角色卡扩展字段（<span class="ag-mono">agentic_embed_presets</span> /{' '}
-                        <span class="ag-mono">agentic_embed_files</span>），并在导入时自动兼容旧版{' '}
-                        <span class="ag-mono">cg_embed_*</span> 数据迁移。
+                        {t('写入将同步更新角色卡扩展字段（')}
+                        <span class="ag-mono">agentic_embed_presets</span> /{' '}
+                        <span class="ag-mono">agentic_embed_files</span>
+                        {t('），并在导入时自动兼容旧版')}{' '}
+                        <span class="ag-mono">cg_embed_*</span> {t('数据迁移。')}
                     </div>
 
                     <div class="ag-row-wrap">
@@ -764,7 +780,7 @@ export function PresetManagerPanel({
                             disabled={busy || !activePreset}
                             onClick={() => void handleEmbedPreset()}
                         >
-                            关联当前预设到角色卡
+                            {t('关联当前预设到角色卡')}
                         </Button>
                         <Button
                             variant="secondary"
@@ -772,7 +788,9 @@ export function PresetManagerPanel({
                             disabled={busy || !activePreset}
                             onClick={() => void handleEmbedFiles()}
                         >
-                            关联 /preset/* 文件到角色卡 ({Object.keys(activePreset?.files ?? {}).length})
+                            {t('关联 /preset/* 文件到角色卡 ({count})', {
+                                count: Object.keys(activePreset?.files ?? {}).length,
+                            })}
                         </Button>
                         <Button
                             variant="primary"
@@ -780,7 +798,7 @@ export function PresetManagerPanel({
                             disabled={busy || (!cardStatus?.hasPresets && !cardStatus?.hasFiles)}
                             onClick={() => void handleImportFromCard()}
                         >
-                            从角色卡导入预设与文件
+                            {t('从角色卡导入预设与文件')}
                         </Button>
                     </div>
                 </div>

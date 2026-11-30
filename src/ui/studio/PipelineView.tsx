@@ -39,6 +39,7 @@ import {
     IconRefresh,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import {
     type ConsoleViewProps,
     type DeepLinkState,
@@ -55,29 +56,31 @@ import {
     withUpdatedTrigger,
 } from './studio-helpers';
 
-const PIPELINE_PHASES: readonly {
+function getPipelinePhases(): readonly {
     id: PipelinePhase;
     title: string;
     subtitle: string;
-}[] = [
-    { id: 'before_turn', title: '1. 生成回复前', subtitle: '在写正文前提前推演剧情或准备状态' },
-    { id: 'main_turn', title: '2. 生成主回复时', subtitle: '正文写作过程' },
-    { id: 'after_turn', title: '3. 生成回复后', subtitle: '回复写完后更新变量、记摘要等' },
-    { id: 'maintenance', title: '4. 历史过长整理时', subtitle: '对话变长时自动归档旧消息' },
-];
+}[] {
+    return [
+        { id: 'before_turn', title: t('1. 生成回复前'), subtitle: t('在写正文前提前推演剧情或准备状态') },
+        { id: 'main_turn', title: t('2. 生成主回复时'), subtitle: t('正文写作过程') },
+        { id: 'after_turn', title: t('3. 生成回复后'), subtitle: t('回复写完后更新变量、记摘要等') },
+        { id: 'maintenance', title: t('4. 历史过长整理时'), subtitle: t('对话变长时自动归档旧消息') },
+    ];
+}
 
 function phaseDisplayTitle(phase: PipelinePhase): string {
-    return PIPELINE_PHASES.find((p) => p.id === phase)?.title ?? phase;
+    return getPipelinePhases().find((p) => p.id === phase)?.title ?? phase;
 }
 
 function barrierShortLabel(barrier: BarrierPolicy): string {
     if (barrier === 'turn') {
-        return '等待完成';
+        return t('等待完成');
     }
     if (barrier === 'self') {
-        return '后台排队';
+        return t('后台排队');
     }
-    return '后台并行';
+    return t('后台并行');
 }
 
 type PipelineListViewMode = 'all' | 'events_only' | 'by_event';
@@ -89,124 +92,125 @@ interface TriggerEventOptionMeta {
     tone: 'warning' | 'primary';
 }
 
-const TRIGGER_EVENT_GROUPS: readonly {
+function getTriggerEventGroups(): readonly {
     id: string;
     title: string;
     events: readonly TriggerEventOptionMeta[];
-}[] = [
-    {
-        id: 'recovery',
-        title: '出错或中断时',
-        events: [
-            {
-                id: 'generation_error',
-                label: '生成错误',
-                desc: '请求报错退出前拦截，可回退工具轮或切换连接重试',
-                tone: 'warning',
-            },
-            {
-                id: 'turn_interrupted',
-                label: '回复中断',
-                desc: '手动停止、输出截断或异常中断时触发',
-                tone: 'warning',
-            },
-            {
-                id: 'turn_aborted',
-                label: '回复中止',
-                desc: '切换版本、重生成或任务取消时触发',
-                tone: 'warning',
-            },
-        ],
-    },
-    {
-        id: 'pipeline',
-        title: '回复生成流程中',
-        events: [
-            {
-                id: 'prompt_preprocess',
-                label: '发送给 AI 前',
-                desc: '向模型发请求前调整本次临时消息与请求参数',
-                tone: 'primary',
-            },
-            {
-                id: 'output_postprocess',
-                label: '收到 AI 返回后',
-                desc: '收到模型返回后改写输出或触发重试与修正',
-                tone: 'primary',
-            },
-            {
-                id: 'output_updated',
-                label: '正文更新后',
-                desc: '写入或更新当前回复正文 (/output.md) 后触发',
-                tone: 'primary',
-            },
-            {
-                id: 'turn_started',
-                label: '本轮开始',
-                desc: '主回复开始生成时触发',
-                tone: 'primary',
-            },
-            {
-                id: 'turn_completed',
-                label: '本轮完成',
-                desc: '主回复正常完成时触发',
-                tone: 'primary',
-            },
-        ],
-    },
-    {
-        id: 'host',
-        title: '聊天操作时',
-        events: [
-            {
-                id: 'chat_changed',
-                label: '切换聊天',
-                desc: '切换角色卡或聊天记录时触发',
-                tone: 'primary',
-            },
-            {
-                id: 'message_sent',
-                label: '发送消息',
-                desc: '用户发送新消息时触发',
-                tone: 'primary',
-            },
-            {
-                id: 'message_received',
-                label: '收到回复',
-                desc: '聊天收到新回复时触发',
-                tone: 'primary',
-            },
-            {
-                id: 'message_edited',
-                label: '编辑消息',
-                desc: '消息内容被编辑保存时触发',
-                tone: 'primary',
-            },
-            {
-                id: 'message_deleted',
-                label: '删除消息',
-                desc: '消息楼层被删除时触发',
-                tone: 'primary',
-            },
-            {
-                id: 'message_swiped',
-                label: '切换回复版本 (Swipe)',
-                desc: '左右切换同一楼层的不同回复版本时触发',
-                tone: 'primary',
-            },
-        ],
-    },
-];
+}[] {
+    return [
+        {
+            id: 'recovery',
+            title: t('出错或中断时'),
+            events: [
+                {
+                    id: 'generation_error',
+                    label: t('生成错误'),
+                    desc: t('请求报错退出前拦截，可回退工具轮或切换连接重试'),
+                    tone: 'warning',
+                },
+                {
+                    id: 'turn_interrupted',
+                    label: t('回复中断'),
+                    desc: t('手动停止、输出截断或异常中断时触发'),
+                    tone: 'warning',
+                },
+                {
+                    id: 'turn_aborted',
+                    label: t('回复中止'),
+                    desc: t('切换版本、重生成或任务取消时触发'),
+                    tone: 'warning',
+                },
+            ],
+        },
+        {
+            id: 'pipeline',
+            title: t('回复生成流程中'),
+            events: [
+                {
+                    id: 'prompt_preprocess',
+                    label: t('发送给 AI 前'),
+                    desc: t('向模型发请求前调整本次临时消息与请求参数'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'output_postprocess',
+                    label: t('收到 AI 返回后'),
+                    desc: t('收到模型返回后改写输出或触发重试与修正'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'output_updated',
+                    label: t('正文更新后'),
+                    desc: t('写入或更新当前回复正文 (/output.md) 后触发'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'turn_started',
+                    label: t('本轮开始'),
+                    desc: t('主回复开始生成时触发'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'turn_completed',
+                    label: t('本轮完成'),
+                    desc: t('主回复正常完成时触发'),
+                    tone: 'primary',
+                },
+            ],
+        },
+        {
+            id: 'host',
+            title: t('聊天操作时'),
+            events: [
+                {
+                    id: 'chat_changed',
+                    label: t('切换聊天'),
+                    desc: t('切换角色卡或聊天记录时触发'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'message_sent',
+                    label: t('发送消息'),
+                    desc: t('用户发送新消息时触发'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'message_received',
+                    label: t('收到回复'),
+                    desc: t('聊天收到新回复时触发'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'message_edited',
+                    label: t('编辑消息'),
+                    desc: t('消息内容被编辑保存时触发'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'message_deleted',
+                    label: t('删除消息'),
+                    desc: t('消息楼层被删除时触发'),
+                    tone: 'primary',
+                },
+                {
+                    id: 'message_swiped',
+                    label: t('切换回复版本 (Swipe)'),
+                    desc: t('左右切换同一楼层的不同回复版本时触发'),
+                    tone: 'primary',
+                },
+            ],
+        },
+    ];
+}
 
-const TRIGGER_EVENT_META_MAP = new Map<TriggerEventType, TriggerEventOptionMeta>(
-    TRIGGER_EVENT_GROUPS.flatMap((group) => group.events.map((ev) => [ev.id, ev] as const)),
-);
-
-const ALL_TRIGGER_EVENT_ORDER: readonly TriggerEventOptionMeta[] =
-    TRIGGER_EVENT_GROUPS.flatMap((group) => group.events);
+const WARNING_TRIGGER_EVENTS = new Set<TriggerEventType>([
+    'generation_error',
+    'turn_interrupted',
+    'turn_aborted',
+]);
 
 function getTriggerEventTone(eventType: TriggerEventType): 'warning' | 'primary' {
-    return TRIGGER_EVENT_META_MAP.get(eventType)?.tone ?? 'primary';
+    return WARNING_TRIGGER_EVENTS.has(eventType) ? 'warning' : 'primary';
 }
 
 const TRIGGER_DECORATOR_PREFIXES = [
@@ -289,15 +293,15 @@ function barrierTone(barrier: BarrierPolicy): 'error' | 'warning' | 'primary' {
 function conditionSummary(condition: TriggerCondition): string {
     switch (condition.type) {
         case 'interval':
-            return `每 ${condition.interval ?? 1} 轮`;
+            return t('每 {interval} 轮', { interval: condition.interval ?? 1 });
         case 'regex':
-            return `正则 ${condition.pattern || '(空)'}`;
+            return t('正则 {pattern}', { pattern: condition.pattern || t('(空)') });
         case 'keyword':
-            return `关键词 ${(condition.keys ?? []).join(', ') || '(空)'}`;
+            return t('关键词 {keys}', { keys: (condition.keys ?? []).join(', ') || t('(空)') });
         case 'js_predicate':
-            return '自定义脚本条件';
+            return t('自定义脚本条件');
         default:
-            return '每轮都运行';
+            return t('每轮都运行');
     }
 }
 
@@ -315,6 +319,7 @@ interface PipelineMasterRuleButtonProps {
     isMobile: boolean;
     onSelect: () => void;
     getContextMenu: () => ContextMenuDescriptor;
+    eventMetaMap: ReadonlyMap<TriggerEventType, TriggerEventOptionMeta>;
 }
 
 function PipelineMasterRuleButton({
@@ -323,7 +328,9 @@ function PipelineMasterRuleButton({
     isMobile,
     onSelect,
     getContextMenu,
+    eventMetaMap,
 }: PipelineMasterRuleButtonProps) {
+    useI18n();
     const r = entry.rule;
     const events = r.events ?? [];
     const ctxProps = useContextMenuTrigger(getContextMenu);
@@ -362,7 +369,7 @@ function PipelineMasterRuleButton({
                             key={ev}
                             tone={getTriggerEventTone(ev)}
                             className="ag-mono"
-                            title={TRIGGER_EVENT_META_MAP.get(ev)?.desc ?? ev}
+                            title={eventMetaMap.get(ev)?.desc ?? ev}
                         >
                             on:{ev}
                         </Badge>
@@ -370,7 +377,7 @@ function PipelineMasterRuleButton({
                     {events.length > 2 ? (
                         <Badge
                             tone="neutral"
-                            title={events.map((ev) => `on:${ev}`).join('、')}
+                            title={events.map((ev) => `on:${ev}`).join(t('、'))}
                         >
                             +{events.length - 2}
                         </Badge>
@@ -380,11 +387,11 @@ function PipelineMasterRuleButton({
             <div class="ag-list-item-meta">
                 <span>
                     {entry.kind === 'scanned_wi'
-                        ? '来自世界书（自动识别）'
+                        ? t('来自世界书（自动识别）')
                         : r.source === 'worldinfo'
-                            ? '来自世界书（已导入）'
-                            : '预设自带任务'}
-                    {r.groupName ? ` · 合并组 ${r.groupName}` : ''}
+                            ? t('来自世界书（已导入）')
+                            : t('预设自带任务')}
+                    {r.groupName ? t(' · 合并组 {group}', { group: r.groupName }) : ''}
                 </span>
                 <span>{conditionSummary(r.condition)}</span>
             </div>
@@ -398,6 +405,7 @@ function PipelineMasterRuleButton({
  * `before_turn`, `main_turn`, `after_turn`, and `maintenance` swimlanes.
  */
 export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
+    const { locale } = useI18n();
     const ctxStore = useAppStoreInstance();
     const detectedMobile = useIsMobileViewport();
     const store = props.store ?? ctxStore;
@@ -407,6 +415,19 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
     const activeTarget = useAppStore((s) => s.activeTarget);
     const deepLink = useAppStore((s) => s.deepLink);
     const activePreset = resolveActivePreset(settings);
+
+    const pipelinePhases = useMemo(() => getPipelinePhases(), [locale]);
+    const triggerEventGroups = useMemo(() => getTriggerEventGroups(), [locale]);
+    const allTriggerEventOrder = useMemo(
+        () => triggerEventGroups.flatMap((group) => group.events),
+        [triggerEventGroups],
+    );
+    const triggerEventMetaMap = useMemo(
+        () => new Map<TriggerEventType, TriggerEventOptionMeta>(
+            allTriggerEventOrder.map((ev) => [ev.id, ev] as const),
+        ),
+        [allTriggerEventOrder],
+    );
 
     const [loreEntries, setLoreEntries] = useState<ClassifiedLoreEntry[]>([]);
     const [scanningLore, setScanningLore] = useState(false);
@@ -424,7 +445,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         }
         if (
             deepLink.triggerId
-            && activePreset.triggers.some((t) => t.id === deepLink.triggerId)
+            && activePreset.triggers.some((rule) => rule.id === deepLink.triggerId)
         ) {
             lastDeepLinkRef.current = deepLink;
             setSelection({ kind: 'preset_rule', ruleId: deepLink.triggerId });
@@ -441,7 +462,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         && activeTarget.swipeId >= 0;
     const targetLabel = hasValidTarget
         ? `#${activeTarget.messageId}#${activeTarget.swipeId}`
-        : '无楼层';
+        : t('无楼层');
 
     const refreshLoreScan = useCallback(async () => {
         try {
@@ -653,25 +674,28 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         () =>
             Object.values(activePreset.agents).map((ag) => ({
                 value: ag.id,
-                label: `${ag.name}（${ag.sessionMode === 'persistent' ? '连续记忆' : '单次调用'}）`,
+                label: t('{name}（{mode}）', {
+                    name: ag.name,
+                    mode: ag.sessionMode === 'persistent' ? t('连续记忆') : t('单次调用'),
+                }),
             })),
-        [activePreset.agents],
+        [activePreset.agents, locale],
     );
 
     const handleAddRule = (phase: PipelinePhase = 'after_turn') => {
         const id = allocateUniqueId(
             `trigger_${phase}`,
-            activePreset.triggers.map((t) => t.id),
+            activePreset.triggers.map((rule) => rule.id),
             'trigger',
         );
-        const phaseRules = activePreset.triggers.filter((t) => t.phase === phase);
+        const phaseRules = activePreset.triggers.filter((rule) => rule.phase === phase);
         const nextOrder =
             phaseRules.length > 0
-                ? Math.max(...phaseRules.map((t) => t.order)) + 1
+                ? Math.max(...phaseRules.map((rule) => rule.order)) + 1
                 : 1;
         const created: TriggerRule = {
             id,
-            label: `新自动任务 (${phaseDisplayTitle(phase)})`,
+            label: t('新自动任务 ({phase})', { phase: phaseDisplayTitle(phase) }),
             source: 'preset',
             phase,
             order: nextOrder,
@@ -691,7 +715,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         if (isMobile) {
             setDetailOpen(true);
         }
-        store.pushToast(`已添加自动任务：${created.label}`, 'success');
+        store.pushToast(t('已添加自动任务：{label}', { label: created.label }), 'success');
     };
 
     const handleImportScannedRule = (inferred: TriggerRule) => {
@@ -700,24 +724,27 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             triggers: [...preset.triggers, inferred],
         }));
         setSelection({ kind: 'preset_rule', ruleId: inferred.id });
-        store.pushToast(`已将世界书条目「${inferred.label}」导入预设以便编辑`, 'success');
+        store.pushToast(t('已将世界书条目「{label}」导入预设以便编辑', { label: inferred.label }), 'success');
     };
 
     const handleDeleteRule = (rule: TriggerRule) => {
         store.openModal({
             kind: 'confirm',
-            title: '删除自动任务确认',
-            message: `确定从预设「${activePreset.name}」删除自动任务「${rule.label}」吗？`,
-            confirmLabel: '确认删除',
+            title: t('删除自动任务确认'),
+            message: t('确定从预设「{preset}」删除自动任务「{label}」吗？', {
+                preset: activePreset.name,
+                label: rule.label,
+            }),
+            confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: () => {
                 mutatePreset((preset) => ({
                     ...preset,
-                    triggers: preset.triggers.filter((t) => t.id !== rule.id),
+                    triggers: preset.triggers.filter((item) => item.id !== rule.id),
                 }));
                 setSelection(null);
                 setDetailOpen(false);
-                store.pushToast(`已删除自动任务：${rule.label}`, 'warning');
+                store.pushToast(t('已删除自动任务：{label}', { label: rule.label }), 'warning');
             },
         });
     };
@@ -727,7 +754,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             return;
         }
         const target = { ...activeTarget };
-        const prevRunIds = new Set(store.getSnapshot().traces.map((t) => t.runId));
+        const prevRunIds = new Set(store.getSnapshot().traces.map((tr) => tr.runId));
         setRunningRuleId(rule.id);
         try {
             await store.rerunAfterTurn(target, {
@@ -740,14 +767,14 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             const newestTrace = store
                 .getSnapshot()
                 .traces.find(
-                    (t) =>
-                        !prevRunIds.has(t.runId)
-                        && t.target.messageId === target.messageId
-                        && t.target.swipeId === target.swipeId
-                        && t.phase === 'after_turn',
+                    (tr) =>
+                        !prevRunIds.has(tr.runId)
+                        && tr.target.messageId === target.messageId
+                        && tr.target.swipeId === target.swipeId
+                        && tr.phase === 'after_turn',
                 );
             const action = {
-                label: '查看日志',
+                label: t('查看日志'),
                 onClick: () =>
                     store.openConsole('logs', {
                         messageId: target.messageId,
@@ -757,21 +784,31 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             };
             if (newestTrace?.status === 'error') {
                 store.pushToast(
-                    `触发器「${rule.label}」在 ${targetLabel} 执行失败：${newestTrace.error || '请查看日志'}`,
+                    t('触发器「{label}」在 {target} 执行失败：{error}', {
+                        label: rule.label,
+                        target: targetLabel,
+                        error: newestTrace.error || t('请查看日志'),
+                    }),
                     'error',
                     5000,
                     action,
                 );
             } else if (newestTrace) {
                 store.pushToast(
-                    `已在 ${targetLabel} 运行触发器「${rule.label}」`,
+                    t('已在 {target} 运行触发器「{label}」', {
+                        target: targetLabel,
+                        label: rule.label,
+                    }),
                     'success',
                     5000,
                     action,
                 );
             } else {
                 store.pushToast(
-                    `已派发 ${targetLabel} 的后置触发：${rule.label}`,
+                    t('已派发 {target} 的后置触发：{label}', {
+                        target: targetLabel,
+                        label: rule.label,
+                    }),
                     'primary',
                     5000,
                     action,
@@ -779,7 +816,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`运行触发器失败：${msg}`, 'error');
+            store.pushToast(t('运行触发器失败：{error}', { error: msg }), 'error');
         } finally {
             setRunningRuleId((prev) => (prev === rule.id ? null : prev));
         }
@@ -879,30 +916,30 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         const getContextMenu = (): ContextMenuDescriptor => {
             if (entry.kind === 'scanned_wi') {
                 return {
-                    ariaLabel: `世界书任务 ${r.label} 操作菜单`,
+                    ariaLabel: t('世界书任务 {label} 操作菜单', { label: r.label }),
                     headerLabel: r.label,
                     items: [
                         {
                             id: 'view-details',
-                            label: '查看识别详情',
+                            label: t('查看识别详情'),
                             icon: <IconEdit size={15} />,
                             onSelect: selectEntry,
                         },
                         {
                             id: 'import-preset',
-                            label: '导入到预设中编辑',
+                            label: t('导入到预设中编辑'),
                             icon: <IconPlus size={15} />,
                             onSelect: () => handleImportScannedRule(r),
                         },
                         {
                             id: 'copy-wi-path',
-                            label: '复制世界书路径',
+                            label: t('复制世界书路径'),
                             separatorBefore: true,
                             icon: <IconCopy size={15} />,
                             onSelect: () => {
                                 void copyTextToClipboard(entry.key).then((ok) => {
                                     store.pushToast(
-                                        ok ? '已复制世界书虚拟路径' : '复制失败，请手动复制',
+                                        ok ? t('已复制世界书虚拟路径') : t('复制失败，请手动复制'),
                                         ok ? 'success' : 'warning',
                                     );
                                 });
@@ -910,7 +947,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         },
                         {
                             id: 'open-wi-router',
-                            label: '打开世界书分类页',
+                            label: t('打开世界书分类页'),
                             icon: <IconLayers size={15} />,
                             onSelect: () => store.openConsole('wi'),
                         },
@@ -924,12 +961,12 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                     : (r.instructionTemplate ?? '');
 
             return {
-                ariaLabel: `自动任务 ${r.label} 操作菜单`,
+                ariaLabel: t('自动任务 {label} 操作菜单', { label: r.label }),
                 headerLabel: r.label,
                 items: [
                     {
                         id: 'edit',
-                        label: '编辑任务',
+                        label: t('编辑任务'),
                         icon: <IconEdit size={15} />,
                         onSelect: selectEntry,
                     },
@@ -937,7 +974,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         ? [
                               {
                                   id: 'run-now',
-                                  label: `立即对 ${targetLabel} 运行`,
+                                  label: t('立即对 {target} 运行', { target: targetLabel }),
                                   icon: <IconPlay size={15} />,
                                   disabled: !hasValidTarget || runningRuleId !== null,
                                   onSelect: () => {
@@ -948,36 +985,38 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         : []),
                     {
                         id: 'toggle-enabled',
-                        label: r.enabled ? '停用任务' : '启用任务',
+                        label: r.enabled ? t('停用任务') : t('启用任务'),
                         checked: r.enabled,
                         onSelect: () => {
                             mutatePreset((preset) => ({
                                 ...preset,
-                                triggers: withUpdatedTrigger(preset.triggers, r.id, (t) => ({
-                                    ...t,
-                                    enabled: !t.enabled,
+                                triggers: withUpdatedTrigger(preset.triggers, r.id, (item) => ({
+                                    ...item,
+                                    enabled: !item.enabled,
                                 })),
                             }));
                             store.pushToast(
-                                `${r.enabled ? '已停用' : '已启用'}自动任务：${r.label}`,
+                                r.enabled
+                                    ? t('已停用自动任务：{label}', { label: r.label })
+                                    : t('已启用自动任务：{label}', { label: r.label }),
                                 'primary',
                             );
                         },
                     },
                     {
                         id: 'duplicate',
-                        label: '复制任务',
+                        label: t('复制任务'),
                         icon: <IconCopy size={15} />,
                         onSelect: () => {
                             const nextId = allocateUniqueId(
                                 `${r.id}_copy`,
-                                activePreset.triggers.map((t) => t.id),
+                                activePreset.triggers.map((item) => item.id),
                                 'trigger_copy',
                             );
                             const clone: TriggerRule = {
                                 ...r,
                                 id: nextId,
-                                label: `${r.label} (副本)`,
+                                label: t('{name} (副本)', { name: r.label }),
                                 source: 'preset',
                                 ...(r.events ? { events: [...r.events] } : {}),
                             };
@@ -986,40 +1025,43 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 triggers: [...preset.triggers, clone],
                             }));
                             setSelection({ kind: 'preset_rule', ruleId: clone.id });
-                            store.pushToast(`已复制自动任务：${clone.label}`, 'success');
+                            store.pushToast(t('已复制自动任务：{label}', { label: clone.label }), 'success');
                         },
                     },
-                    ...PIPELINE_PHASES.map((phaseMeta, phaseIdx) => ({
+                    ...pipelinePhases.map((phaseMeta, phaseIdx) => ({
                         id: `move-phase-${phaseMeta.id}`,
                         label: phaseMeta.title,
-                        sectionLabel: phaseIdx === 0 ? '移动到阶段' : undefined,
+                        sectionLabel: phaseIdx === 0 ? t('移动到阶段') : undefined,
                         separatorBefore: phaseIdx === 0,
                         icon: <IconGitBranch size={15} />,
                         checked: r.phase === phaseMeta.id,
                         onSelect: () => {
                             mutatePreset((preset) => ({
                                 ...preset,
-                                triggers: withUpdatedTrigger(preset.triggers, r.id, (t) => ({
-                                    ...t,
+                                triggers: withUpdatedTrigger(preset.triggers, r.id, (item) => ({
+                                    ...item,
                                     phase: phaseMeta.id,
                                 })),
                             }));
                             store.pushToast(
-                                `已将「${r.label}」移动至 ${phaseMeta.title}`,
+                                t('已将「{label}」移动至 {phase}', {
+                                    label: r.label,
+                                    phase: phaseMeta.title,
+                                }),
                                 'primary',
                             );
                         },
                     })),
                     {
                         id: 'copy-script-or-instruction',
-                        label: r.kind === 'script' ? '复制脚本代码' : '复制任务指令',
+                        label: r.kind === 'script' ? t('复制脚本代码') : t('复制任务指令'),
                         separatorBefore: true,
                         icon: <IconCopy size={15} />,
                         disabled: !copyText,
                         onSelect: () => {
                             void copyTextToClipboard(copyText).then((ok) => {
                                 store.pushToast(
-                                    ok ? '已复制任务内容' : '复制失败，请手动复制',
+                                    ok ? t('已复制任务内容') : t('复制失败，请手动复制'),
                                     ok ? 'success' : 'warning',
                                 );
                             });
@@ -1027,7 +1069,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                     },
                     {
                         id: 'delete',
-                        label: '删除自动任务',
+                        label: t('删除自动任务'),
                         separatorBefore: true,
                         danger: true,
                         icon: <IconTrash size={15} />,
@@ -1045,6 +1087,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 isMobile={isMobile}
                 onSelect={selectEntry}
                 getContextMenu={getContextMenu}
+                eventMetaMap={triggerEventMetaMap}
             />
         );
     };
@@ -1053,13 +1096,13 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         <div class="ag-stack-v" style={{ padding: '10px' }}>
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                    按执行时机分类
+                    {t('按执行时机分类')}
                 </span>
                 <div class="ag-row-wrap">
                     <SearchToggleButton
                         expanded={searchOpen || searchQuery.length > 0}
                         hasQuery={searchQuery.length > 0}
-                        ariaLabel="搜索自动任务"
+                        ariaLabel={t('搜索自动任务')}
                         onToggle={handleToggleSearch}
                     />
                     <Button
@@ -1069,7 +1112,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         icon={<IconRefresh size={14} />}
                         onClick={() => void refreshLoreScan()}
                     >
-                        刷新世界书任务
+                        {t('刷新世界书任务')}
                     </Button>
                     <Button
                         size="sm"
@@ -1077,7 +1120,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         icon={<IconPlus size={14} />}
                         onClick={() => handleAddRule('after_turn')}
                     >
-                        新增任务
+                        {t('新增任务')}
                     </Button>
                 </div>
             </div>
@@ -1088,18 +1131,23 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 expanded={searchOpen}
                 onExpandedChange={setSearchOpen}
                 hideToggle
-                ariaLabel="搜索自动任务"
-                placeholder="按名称、ID、标签、合并组、装饰器、路径或脚本搜索..."
+                ariaLabel={t('搜索自动任务')}
+                placeholder={t('按名称、ID、标签、合并组、装饰器、路径或脚本搜索...')}
             />
 
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between', gap: '6px' }}>
                 <SegmentedControl<PipelineListViewMode>
-                    ariaLabel="自动任务筛选视图"
+                    ariaLabel={t('自动任务筛选视图')}
                     value={listViewMode}
                     options={[
-                        { value: 'all', label: '按执行时机' },
-                        { value: 'events_only', label: `仅特定动作触发 (${eventSubscribedEntries.length})` },
-                        { value: 'by_event', label: '按触发动作分类' },
+                        { value: 'all', label: t('按执行时机') },
+                        {
+                            value: 'events_only',
+                            label: t('仅特定动作触发 ({count})', {
+                                count: eventSubscribedEntries.length,
+                            }),
+                        },
+                        { value: 'by_event', label: t('按触发动作分类') },
                     ]}
                     onChange={setListViewMode}
                 />
@@ -1108,18 +1156,18 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             {searchQuery.trim() && filteredMasterEntries.length === 0 ? (
                 <EmptyState
                     icon={<IconGitBranch size={18} />}
-                    title="没有匹配的自动任务"
-                    description="请尝试更换或清空搜索关键词。"
+                    title={t('没有匹配的自动任务')}
+                    description={t('请尝试更换或清空搜索关键词。')}
                 />
             ) : listViewMode === 'by_event' ? (
                 eventSubscribedEntries.length === 0 ? (
                     <EmptyState
                         icon={<IconGitBranch size={18} />}
-                        title="暂无特定动作触发的任务"
-                        description="在任意任务详情的「特定动作触发」中勾选动作（如生成错误），即可按触发动作分组查看。"
+                        title={t('暂无特定动作触发的任务')}
+                        description={t('在任意任务详情的「特定动作触发」中勾选动作（如生成错误），即可按触发动作分组查看。')}
                     />
                 ) : (
-                    ALL_TRIGGER_EVENT_ORDER.map((eventMeta) => {
+                    allTriggerEventOrder.map((eventMeta) => {
                         const grouped = eventSubscribedEntries
                             .filter((entry) => entry.rule.events?.includes(eventMeta.id))
                             .sort(
@@ -1156,7 +1204,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                             {eventMeta.label}
                                         </span>
                                     </div>
-                                    <Badge tone="neutral">{grouped.length} 条</Badge>
+                                    <Badge tone="neutral">{t('{count} 条', { count: grouped.length })}</Badge>
                                 </div>
                                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                                     {grouped.map((entry) =>
@@ -1170,11 +1218,11 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             ) : listViewMode === 'events_only' && eventSubscribedEntries.length === 0 ? (
                 <EmptyState
                     icon={<IconGitBranch size={18} />}
-                    title="当前没有配置特定动作触发的任务"
-                    description="切换到「按执行时机」选择任务，并在右侧「特定动作触发」中勾选动作。"
+                    title={t('当前没有配置特定动作触发的任务')}
+                    description={t('切换到「按执行时机」选择任务，并在右侧「特定动作触发」中勾选动作。')}
                 />
             ) : (
-                PIPELINE_PHASES.map((phaseMeta) => {
+                pipelinePhases.map((phaseMeta) => {
                     const sourceList =
                         listViewMode === 'events_only' ? eventSubscribedEntries : filteredMasterEntries;
                     const combined = sourceList
@@ -1207,7 +1255,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 <Button
                                     size="sm"
                                     variant="ghost"
-                                    ariaLabel={`在 ${phaseMeta.title} 新增任务`}
+                                    ariaLabel={t('在 {phase} 新增任务', { phase: phaseMeta.title })}
                                     icon={<IconPlus size={13} />}
                                     onClick={() => handleAddRule(phaseMeta.id)}
                                 />
@@ -1216,8 +1264,8 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             {combined.length === 0 ? (
                                 <div class="ag-field-hint" style={{ padding: '4px 2px' }}>
                                     {listViewMode === 'events_only'
-                                        ? '该时机暂无特定动作任务'
-                                        : '该时机暂无任务'}
+                                        ? t('该时机暂无特定动作任务')
+                                        : t('该时机暂无任务')}
                                 </div>
                             ) : (
                                 <div class="ag-stack-v" style={{ gap: '6px' }}>
@@ -1251,9 +1299,13 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             ) : null}
                         </span>
                     }
-                    subtitle={`ID: ${activePresetRule.id} · 来源：${
-                        activePresetRule.source === 'worldinfo' ? '来自世界书（已导入）' : '预设自带任务'
-                    }`}
+                    subtitle={t('ID: {id} · 来源：{source}', {
+                        id: activePresetRule.id,
+                        source:
+                            activePresetRule.source === 'worldinfo'
+                                ? t('来自世界书（已导入）')
+                                : t('预设自带任务'),
+                    })}
                     actions={
                         <div class="ag-row-wrap">
                             <ToggleSwitch
@@ -1261,7 +1313,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 onChange={(enabled) =>
                                     mutateActiveRule((r) => ({ ...r, enabled }))
                                 }
-                                label={activePresetRule.enabled ? '已启用' : '已停用'}
+                                label={activePresetRule.enabled ? t('已启用') : t('已停用')}
                             />
                             <Button
                                 size="sm"
@@ -1276,23 +1328,25 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 }
                                 title={
                                     activePresetRule.phase !== 'after_turn'
-                                        ? '仅支持手动运行「生成回复后」的任务'
+                                        ? t('仅支持手动运行「生成回复后」的任务')
                                         : !hasValidTarget
-                                            ? '当前会话暂无可作用的楼层'
-                                            : `在当前楼层 ${targetLabel} 手动强制运行一次此任务（忽略条件与停用状态）`
+                                            ? t('当前会话暂无可作用的楼层')
+                                            : t('在当前楼层 {target} 手动强制运行一次此任务（忽略条件与停用状态）', {
+                                                target: targetLabel,
+                                            })
                                 }
                                 onClick={() => void handleRunRule(activePresetRule)}
                             >
                                 {runningRuleId === activePresetRule.id
-                                    ? '运行中...'
-                                    : `立即运行 (${targetLabel})`}
+                                    ? t('运行中...')
+                                    : t('立即运行 ({target})', { target: targetLabel })}
                             </Button>
                             <Button
                                 size="sm"
                                 variant="danger"
                                 icon={<IconTrash size={14} />}
-                                ariaLabel={`删除任务 ${activePresetRule.label}`}
-                                title="删除此自动任务"
+                                ariaLabel={t('删除任务 {label}', { label: activePresetRule.label })}
+                                title={t('删除此自动任务')}
                                 onClick={() => handleDeleteRule(activePresetRule)}
                             />
                         </div>
@@ -1300,7 +1354,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 >
                     <div class="ag-stack-v">
                         <div class="ag-grid-2">
-                            <FormField label="任务名称" required>
+                            <FormField label={t('任务名称')} required>
                                 <TextInput
                                     value={labelDraft.value}
                                     onInput={labelDraft.onInput}
@@ -1308,12 +1362,15 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="执行时机">
+                            <FormField label={t('执行时机')}>
                                 <SelectInput<PipelinePhase>
                                     value={activePresetRule.phase}
-                                    options={PIPELINE_PHASES.map((p) => ({
+                                    options={pipelinePhases.map((p) => ({
                                         value: p.id,
-                                        label: `${p.title}（${p.subtitle}）`,
+                                        label: t('{title}（{subtitle}）', {
+                                            title: p.title,
+                                            subtitle: p.subtitle,
+                                        }),
                                     }))}
                                     onChange={(phase) =>
                                         mutateActiveRule((r) => ({ ...r, phase }))
@@ -1322,8 +1379,8 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="执行顺序"
-                                hint="order · 数字越小越先执行；同时机、同顺序且同分组会合并运行"
+                                label={t('执行顺序')}
+                                hint={t('order · 数字越小越先执行；同时机、同顺序且同分组会合并运行')}
                             >
                                 <TextInput
                                     type="number"
@@ -1335,15 +1392,15 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="运行方式"
-                                hint="barrier · 控制是否等待跑完再继续聊天，以及重复触发时的排队方式"
+                                label={t('运行方式')}
+                                hint={t('barrier · 控制是否等待跑完再继续聊天，以及重复触发时的排队方式')}
                             >
                                 <SelectInput<BarrierPolicy>
                                     value={activePresetRule.barrier}
                                     options={[
-                                        { value: 'turn', label: '等待跑完再继续（防止数据冲突）' },
-                                        { value: 'self', label: '后台排队运行（不卡聊天，按顺序跑）' },
-                                        { value: 'none', label: '后台同时运行（不卡聊天，各自独立跑）' },
+                                        { value: 'turn', label: t('等待跑完再继续（防止数据冲突）') },
+                                        { value: 'self', label: t('后台排队运行（不卡聊天，按顺序跑）') },
+                                        { value: 'none', label: t('后台同时运行（不卡聊天，各自独立跑）') },
                                     ]}
                                     onChange={(barrier) =>
                                         mutateActiveRule((r) => ({ ...r, barrier }))
@@ -1351,12 +1408,12 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="执行类型">
+                            <FormField label={t('执行类型')}>
                                 <SelectInput<'agent' | 'script'>
                                     value={activePresetRule.kind}
                                     options={[
-                                        { value: 'agent', label: '调用智能体（AI 分析并调用工具）' },
-                                        { value: 'script', label: '运行脚本（零消耗，直接执行 JS）' },
+                                        { value: 'agent', label: t('调用智能体（AI 分析并调用工具）') },
+                                        { value: 'script', label: t('运行脚本（零消耗，直接执行 JS）') },
                                     ]}
                                     onChange={(kind) =>
                                         mutateActiveRule((r) => ({ ...r, kind }))
@@ -1364,7 +1421,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="负责执行的智能体">
+                            <FormField label={t('负责执行的智能体')}>
                                 <SelectInput
                                     value={activePresetRule.agentProfileId}
                                     options={agentOptions}
@@ -1375,24 +1432,24 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             </FormField>
 
                             <FormField
-                                label="任务标签（可选）"
-                                hint="tag · 对应世界书 @@ 装饰器后的匹配标识"
+                                label={t('任务标签（可选）')}
+                                hint={t('tag · 对应世界书 @@ 装饰器后的匹配标识')}
                             >
                                 <TextInput
                                     value={tagDraft.value}
-                                    placeholder="例如：好感结算"
+                                    placeholder={t('例如：好感结算')}
                                     onInput={tagDraft.onInput}
                                     onChange={tagDraft.onChange}
                                 />
                             </FormField>
 
                             <FormField
-                                label="合并分组名（可选）"
-                                hint="groupName / @@group · 留空则独立运行；同组同顺序才会合并"
+                                label={t('合并分组名（可选）')}
+                                hint={t('groupName / @@group · 留空则独立运行；同组同顺序才会合并')}
                             >
                                 <TextInput
                                     value={groupDraft.value}
-                                    placeholder="留空则默认不合并"
+                                    placeholder={t('留空则默认不合并')}
                                     onInput={groupDraft.onInput}
                                     onChange={groupDraft.onChange}
                                 />
@@ -1400,8 +1457,8 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         </div>
 
                         <FormField
-                            label="限定写入文件路径（可选）"
-                            hint="targetPath · 仅允许该任务修改指定文件（例如 /state/variables.json 或 /memory/outline.md）"
+                            label={t('限定写入文件路径（可选）')}
+                            hint={t('targetPath · 仅允许该任务修改指定文件（例如 /state/variables.json 或 /memory/outline.md）')}
                         >
                             <TextInput
                                 className="ag-mono"
@@ -1416,8 +1473,8 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Event Subscriptions */}
                 <Card
-                    title="特定动作触发（可选）"
-                    subtitle="勾选后会在对应动作发生时自动运行；都不勾选则按上方的「执行时机」常规运行。"
+                    title={t('特定动作触发（可选）')}
+                    subtitle={t('勾选后会在对应动作发生时自动运行；都不勾选则按上方的「执行时机」常规运行。')}
                     actions={
                         activePresetRule.events && activePresetRule.events.length > 0 ? (
                             <Button
@@ -1431,7 +1488,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                     })
                                 }
                             >
-                                清空动作
+                                {t('清空动作')}
                             </Button>
                         ) : undefined
                     }
@@ -1450,12 +1507,12 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 ))
                             ) : (
                                 <span class="ag-field-hint">
-                                    未勾选特定动作（按上方执行时机常规运行）
+                                    {t('未勾选特定动作（按上方执行时机常规运行）')}
                                 </span>
                             )}
                         </div>
 
-                        {TRIGGER_EVENT_GROUPS.map((group) => (
+                        {triggerEventGroups.map((group) => (
                             <div key={group.id} class="ag-trigger-group">
                                 <div class="ag-trigger-group-title">{group.title}</div>
                                 <div class="ag-trigger-options">
@@ -1504,17 +1561,17 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 </Card>
 
                 {/* Trigger Condition */}
-                <Card title="运行条件">
+                <Card title={t('运行条件')}>
                     <div class="ag-stack-v">
-                        <FormField label="条件类型">
+                        <FormField label={t('条件类型')}>
                             <SelectInput<TriggerCondition['type']>
                                 value={activePresetRule.condition.type}
                                 options={[
-                                    { value: 'always', label: '每轮都运行' },
-                                    { value: 'interval', label: '每隔 N 轮运行一次' },
-                                    { value: 'regex', label: '内容匹配正则时运行' },
-                                    { value: 'keyword', label: '出现关键词时运行' },
-                                    { value: 'js_predicate', label: '满足自定义脚本条件时运行' },
+                                    { value: 'always', label: t('每轮都运行') },
+                                    { value: 'interval', label: t('每隔 N 轮运行一次') },
+                                    { value: 'regex', label: t('内容匹配正则时运行') },
+                                    { value: 'keyword', label: t('出现关键词时运行') },
+                                    { value: 'js_predicate', label: t('满足自定义脚本条件时运行') },
                                 ]}
                                 onChange={(type) =>
                                     mutateActiveRule((r) => ({
@@ -1532,7 +1589,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         </FormField>
 
                         {activePresetRule.condition.type === 'interval' ? (
-                            <FormField label="间隔轮数" hint="interval · 每隔几轮运行一次">
+                            <FormField label={t('间隔轮数')} hint={t('interval · 每隔几轮运行一次')}>
                                 <TextInput
                                     type="number"
                                     min={1}
@@ -1546,11 +1603,11 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         ) : null}
 
                         {activePresetRule.condition.type === 'regex' ? (
-                            <FormField label="匹配正则表达式" hint="pattern · 匹配本轮输入或回复内容">
+                            <FormField label={t('匹配正则表达式')} hint={t('pattern · 匹配本轮输入或回复内容')}>
                                 <TextInput
                                     className="ag-mono"
                                     value={regexPatternDraft.value}
-                                    placeholder="/(战斗|突破|重要人物)/"
+                                    placeholder={t('/(战斗|突破|重要人物)/')}
                                     onInput={regexPatternDraft.onInput}
                                     onChange={regexPatternDraft.onChange}
                                 />
@@ -1558,10 +1615,10 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         ) : null}
 
                         {activePresetRule.condition.type === 'keyword' ? (
-                            <FormField label="触发关键词列表（逗号分隔）">
+                            <FormField label={t('触发关键词列表（逗号分隔）')}>
                                 <TextInput
                                     value={keysDraft.value}
-                                    placeholder="银莲花, 玉佩, 密道"
+                                    placeholder={t('银莲花, 玉佩, 密道')}
                                     onInput={keysDraft.onInput}
                                     onChange={keysDraft.onChange}
                                 />
@@ -1570,12 +1627,12 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
 
                         {activePresetRule.condition.type === 'js_predicate' ? (
                             <CodeEditor
-                                label="自定义条件脚本（返回 true 时运行）"
+                                label={t('自定义条件脚本（返回 true 时运行）')}
                                 languageHint="javascript"
                                 rows={4}
                                 minHeight="100px"
                                 value={predicateDraft.value}
-                                placeholder="return ctx.vars.get('战斗中') === true;"
+                                placeholder={t("return ctx.vars.get('战斗中') === true;")}
                                 onChange={predicateDraft.onInput}
                             />
                         ) : null}
@@ -1586,13 +1643,13 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 <Card
                     title={
                         activePresetRule.kind === 'script'
-                            ? '脚本代码与任务说明'
-                            : '任务指令与数据格式校验'
+                            ? t('脚本代码与任务说明')
+                            : t('任务指令与数据格式校验')
                     }
                 >
                     <div class="ag-stack-v">
                         <CodeEditor
-                            label="任务指令内容"
+                            label={t('任务指令内容')}
                             languageHint="markdown"
                             rows={5}
                             minHeight="130px"
@@ -1602,7 +1659,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
 
                         {activePresetRule.kind === 'script' ? (
                             <CodeEditor
-                                label="自动化脚本代码"
+                                label={t('自动化脚本代码')}
                                 languageHint="javascript"
                                 rows={6}
                                 minHeight="150px"
@@ -1612,11 +1669,14 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             />
                         ) : null}
 
-                        <FormField label="变量格式校验（可选）" hint="schemaSource · 限制变量修改必须符合指定结构">
+                        <FormField
+                            label={t('变量格式校验（可选）')}
+                            hint={t('schemaSource · 限制变量修改必须符合指定结构')}
+                        >
                             <SelectInput<'none' | 'json' | 'zod'>
                                 value={activePresetRule.schemaSource?.kind ?? 'none'}
                                 options={[
-                                    { value: 'none', label: '不单独校验（使用全局规则或不校验）' },
+                                    { value: 'none', label: t('不单独校验（使用全局规则或不校验）') },
                                     { value: 'json', label: 'JSON Schema (@@json_schema)' },
                                     { value: 'zod', label: 'Zod Schema (@@zod_schema)' },
                                 ]}
@@ -1644,8 +1704,8 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             <CodeEditor
                                 label={
                                     activePresetRule.schemaSource.kind === 'zod'
-                                        ? 'Zod Schema 表达式'
-                                        : 'JSON Schema 对象'
+                                        ? t('Zod Schema 表达式')
+                                        : t('JSON Schema 对象')
                                 }
                                 languageHint={
                                     activePresetRule.schemaSource.kind === 'zod'
@@ -1672,7 +1732,10 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             <div class="ag-stack-v">
                 <Card
                     title={activeScannedItem.inferred.label}
-                    subtitle={`来自世界书：${activeScannedItem.lore.vfsPath} (UID #${activeScannedItem.lore.entry.uid})`}
+                    subtitle={t('来自世界书：{path} (UID #{uid})', {
+                        path: activeScannedItem.lore.vfsPath,
+                        uid: activeScannedItem.lore.entry.uid,
+                    })}
                     actions={
                         <div class="ag-row-wrap">
                             <Button
@@ -1688,16 +1751,18 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 }
                                 title={
                                     activeScannedItem.inferred.phase !== 'after_turn'
-                                        ? '仅支持手动运行「生成回复后」的任务'
+                                        ? t('仅支持手动运行「生成回复后」的任务')
                                         : !hasValidTarget
-                                            ? '当前会话暂无可作用的楼层'
-                                            : `无需导入预设，直接在当前楼层 ${targetLabel} 强制运行一次此世界书任务`
+                                            ? t('当前会话暂无可作用的楼层')
+                                            : t('无需导入预设，直接在当前楼层 {target} 强制运行一次此世界书任务', {
+                                                target: targetLabel,
+                                            })
                                 }
                                 onClick={() => void handleRunRule(activeScannedItem.inferred)}
                             >
                                 {runningRuleId === activeScannedItem.inferred.id
-                                    ? '运行中...'
-                                    : `立即运行 (${targetLabel})`}
+                                    ? t('运行中...')
+                                    : t('立即运行 ({target})', { target: targetLabel })}
                             </Button>
                             <Button
                                 size="sm"
@@ -1705,19 +1770,22 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 icon={<IconPlus size={14} />}
                                 onClick={() => handleImportScannedRule(activeScannedItem.inferred)}
                             >
-                                导入到预设以便编辑
+                                {t('导入到预设以便编辑')}
                             </Button>
                         </div>
                     }
                 >
                     <div class="ag-stack-v">
                         <div class="ag-banner ag-banner-primary">
-                            此任务由当前世界书的 <span class="ag-mono">@@</span> 标记自动识别。点击右上角「导入到预设以便编辑」后，可在当前预设中调整其执行时机、运行方式、条件与智能体。
+                            {t('此任务由当前世界书的')} <span class="ag-mono">@@</span>{' '}
+                            {t('标记自动识别。点击右上角「导入到预设以便编辑」后，可在当前预设中调整其执行时机、运行方式、条件与智能体。')}
                         </div>
 
                         <div class="ag-row-wrap">
                             <Badge tone="primary">
-                                时机：{phaseDisplayTitle(activeScannedItem.inferred.phase)}
+                                {t('时机：{phase}', {
+                                    phase: phaseDisplayTitle(activeScannedItem.inferred.phase),
+                                })}
                             </Badge>
                             <Badge
                                 tone={barrierTone(activeScannedItem.inferred.barrier)}
@@ -1726,16 +1794,18 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 {barrierShortLabel(activeScannedItem.inferred.barrier)}
                             </Badge>
                             <Badge tone="neutral">
-                                顺序 #{activeScannedItem.inferred.order}
+                                {t('顺序 #{order}', { order: activeScannedItem.inferred.order })}
                             </Badge>
                             {activeScannedItem.inferred.targetPath ? (
                                 <Badge tone="neutral" className="ag-mono">
-                                    目标: {activeScannedItem.inferred.targetPath}
+                                    {t('目标: {path}', { path: activeScannedItem.inferred.targetPath })}
                                 </Badge>
                             ) : null}
                             {activeScannedItem.inferred.schemaSource ? (
                                 <Badge tone="neutral" className="ag-mono">
-                                    校验: {activeScannedItem.inferred.schemaSource.kind}
+                                    {t('校验: {kind}', {
+                                        kind: activeScannedItem.inferred.schemaSource.kind,
+                                    })}
                                 </Badge>
                             ) : null}
                             {activeScannedItem.inferred.events?.map((ev) => (
@@ -1756,7 +1826,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         </div>
 
                         <CodeEditor
-                            label="世界书条目正文（去除 @@ 标记头）"
+                            label={t('世界书条目正文（去除 @@ 标记头）')}
                             languageHint="markdown"
                             readOnly
                             rows={8}
@@ -1772,8 +1842,8 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
     ) : (
         <EmptyState
             icon={<IconGitBranch size={22} />}
-            title="暂无选中的自动任务"
-            description="在左侧选择已有任务，或点击「新增任务」创建自动运行规则。"
+            title={t('暂无选中的自动任务')}
+            description={t('在左侧选择已有任务，或点击「新增任务」创建自动运行规则。')}
         />
     );
 
@@ -1804,10 +1874,10 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                     detailTitle={
                         activePresetRule?.label
                         ?? activeScannedItem?.inferred.label
-                        ?? '自动任务详情'
+                        ?? t('自动任务详情')
                     }
                     isMobile={isMobile}
-                    emptyDetailTitle="请选择左侧自动任务"
+                    emptyDetailTitle={t('请选择左侧自动任务')}
                 />
             </div>
         </div>
