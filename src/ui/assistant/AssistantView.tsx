@@ -584,6 +584,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             const optimistic: AssistantSession = {
                 ...target,
                 title: trimmed,
+                titleCustomized: true,
             };
             upsertSessionInStore(optimistic);
 

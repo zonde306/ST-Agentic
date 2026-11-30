@@ -34,6 +34,31 @@ import { canonicalClone, canonicalStringify } from '@/core/utils';
 export const ASSISTANT_THREAD_PREFIX = 'assistant:';
 export const ASSISTANT_SESSIONS_STORAGE_KEY = 'agentic_assistant_sessions';
 export const ASSISTANT_TRAJECTORIES_STORAGE_KEY = 'agentic_assistant_trajectories';
+export const DEFAULT_ASSISTANT_SESSION_TITLE = '新助手会话';
+export const MAX_AUTO_TITLE_CODE_POINTS = 28;
+
+/**
+ * Derive a concise auto-title from the first user message (or attachment filename when
+ * attachment-only), collapsing whitespace/newlines and slicing by Unicode code points
+ * to at most `maxChars` characters (appending `…` when truncated).
+ */
+export function deriveAutoSessionTitle(
+    content: string,
+    attachments?: readonly AssistantAttachment[],
+    maxChars: number = MAX_AUTO_TITLE_CODE_POINTS,
+): string | null {
+    const collapsed = (content ?? '').replace(/\s+/g, ' ').trim();
+    const fallbackName = attachments?.[0]?.name?.replace(/\s+/g, ' ').trim() ?? '';
+    const source = collapsed || fallbackName;
+    if (!source) {
+        return null;
+    }
+    const codePoints = Array.from(source);
+    if (codePoints.length <= maxChars) {
+        return source;
+    }
+    return `${codePoints.slice(0, maxChars).join('')}…`;
+}
 export const DEFAULT_ASSISTANT_WATERMARK = { high: 24000, low: 12000 } as const;
 export const ASSISTANT_FOLD_THRESHOLD_CHARS = 400;
 export const ASSISTANT_DEFAULT_KEEP_RECENT_TURNS = 2;
@@ -1306,9 +1331,14 @@ export class AssistantSessionStore {
         }
         const now = this.now();
         const mode: AssistantMode = options.mode ?? 'chat';
+        const explicitTitle = options.title?.trim();
+        const hasCustomTitle = Boolean(
+            explicitTitle && explicitTitle !== DEFAULT_ASSISTANT_SESSION_TITLE,
+        );
         const session: AssistantSession = {
             id,
-            title: options.title?.trim() || '新助手会话',
+            title: explicitTitle || DEFAULT_ASSISTANT_SESSION_TITLE,
+            ...(hasCustomTitle ? { titleCustomized: true } : {}),
             mode,
             stAdminEnabled: mode === 'full' ? Boolean(options.stAdminEnabled) : false,
             autoApproveAuthor: Boolean(options.autoApproveAuthor),
@@ -1343,7 +1373,11 @@ export class AssistantSessionStore {
             return null;
         }
         if (patch.title !== undefined) {
-            session.title = patch.title.trim() || session.title;
+            const trimmedTitle = patch.title.trim();
+            if (trimmedTitle) {
+                session.title = trimmedTitle;
+                session.titleCustomized = true;
+            }
         }
         if (patch.mode !== undefined) {
             session.mode = patch.mode;
@@ -1433,6 +1467,17 @@ export class AssistantSessionStore {
             throw new Error(`Assistant session not found: "${sessionId}".`);
         }
         const copy = canonicalClone(message);
+        const hadUserMessage = session.messages.some((m) => m.role === 'user');
+        const isTitleUncustomized =
+            session.titleCustomized === false
+            || (session.titleCustomized === undefined
+                && session.title === DEFAULT_ASSISTANT_SESSION_TITLE);
+        if (copy.role === 'user' && !hadUserMessage && isTitleUncustomized) {
+            const autoTitle = deriveAutoSessionTitle(copy.content, copy.attachments);
+            if (autoTitle) {
+                session.title = autoTitle;
+            }
+        }
         session.messages.push(copy);
         session.updatedAt = this.now();
         this.persist();

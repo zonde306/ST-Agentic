@@ -275,6 +275,8 @@ export interface AssistantMessage {
 export interface AssistantSession {
     id: string;
     title: string;
+    /** Whether the user explicitly customized `title` (manual rename or custom createSession title). */
+    titleCustomized?: boolean;
     mode: AssistantMode;
     stAdminEnabled: boolean;
     autoApproveAuthor: boolean;
