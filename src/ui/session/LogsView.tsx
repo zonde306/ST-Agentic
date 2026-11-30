@@ -1320,7 +1320,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     {store.services.clearTraces ? (
                         <Button
                             size="sm"
-                            variant="ghost"
+                            variant="danger"
                             icon={<IconTrash size={14} />}
                             ariaLabel="清空日志"
                             title="清空日志"

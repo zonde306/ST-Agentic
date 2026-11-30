@@ -951,28 +951,18 @@ textarea:focus-visible {
 }
 
 .ag-btn-danger {
-    background: transparent;
-    color: var(--error);
-    border-color: transparent;
-}
-
-.ag-btn-danger:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--error) 12%, transparent);
-}
-
-.ag-btn-danger.ag-log-stop-btn {
     background: color-mix(in srgb, var(--error) 10%, var(--card));
     color: var(--error);
     border-color: color-mix(in srgb, var(--error) 36%, var(--border));
     box-shadow: var(--shadow-xs);
 }
 
-.ag-btn-danger.ag-log-stop-btn:hover:not(:disabled) {
+.ag-btn-danger:hover:not(:disabled) {
     background: color-mix(in srgb, var(--error) 18%, var(--card));
     border-color: color-mix(in srgb, var(--error) 52%, var(--border));
 }
 
-.ag-btn-danger.ag-log-stop-btn:active:not(:disabled) {
+.ag-btn-danger:active:not(:disabled) {
     background: color-mix(in srgb, var(--error) 24%, var(--card));
 }
 
@@ -987,6 +977,13 @@ textarea:focus-visible {
 .ag-btn-danger-solid:hover:not(:disabled),
 .ag-modal-footer .ag-btn-danger:hover:not(:disabled) {
     background: color-mix(in srgb, var(--error) 88%, #000000);
+    border-color: transparent;
+}
+
+.ag-btn-danger-solid:active:not(:disabled),
+.ag-modal-footer .ag-btn-danger:active:not(:disabled) {
+    background: color-mix(in srgb, var(--error) 82%, #000000);
+    border-color: transparent;
 }
 
 .ag-btn-active,
@@ -1796,8 +1793,7 @@ textarea:focus-visible {
     border-left-color: var(--border-strong);
 }
 
-.ag-split-btn-caret.ag-btn-ghost::before,
-.ag-split-btn-caret.ag-btn-danger::before {
+.ag-split-btn-caret.ag-btn-ghost::before {
     content: "";
     position: absolute;
     left: 0;
@@ -1805,14 +1801,18 @@ textarea:focus-visible {
     bottom: 8px;
     width: 1px;
     pointer-events: none;
-}
-
-.ag-split-btn-caret.ag-btn-ghost::before {
     background: var(--border);
 }
 
-.ag-split-btn-caret.ag-btn-danger::before {
-    background: color-mix(in srgb, var(--error) 32%, transparent);
+.ag-split-btn-caret.ag-btn-danger {
+    border-left: 1px solid color-mix(in srgb, var(--error) 36%, var(--border));
+}
+
+.ag-split-btn-caret.ag-btn-danger:hover:not(:disabled),
+.ag-split-btn-caret.ag-btn-danger[aria-expanded="true"] {
+    border-color: color-mix(in srgb, var(--error) 52%, var(--border));
+    border-left-color: color-mix(in srgb, var(--error) 52%, var(--border));
+    background: color-mix(in srgb, var(--error) 18%, var(--card));
 }
 
 .ag-split-btn-caret.ag-btn-primary[aria-expanded="true"] {
@@ -1826,10 +1826,6 @@ textarea:focus-visible {
 
 .ag-split-btn-caret.ag-btn-ghost[aria-expanded="true"] {
     background: var(--active);
-}
-
-.ag-split-btn-caret.ag-btn-danger[aria-expanded="true"] {
-    background: color-mix(in srgb, var(--error) 14%, transparent);
 }
 
 .ag-split-btn-caret-icon {
