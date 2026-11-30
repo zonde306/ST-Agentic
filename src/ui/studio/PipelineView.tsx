@@ -182,13 +182,13 @@ function getTriggerEventGroups(): readonly {
                 },
                 {
                     id: 'message_edited',
-                    label: t('编辑消息'),
+                    label: t('编辑消息', undefined, 'event'),
                     desc: t('消息内容被编辑保存时触发'),
                     tone: 'primary',
                 },
                 {
                     id: 'message_deleted',
-                    label: t('删除消息'),
+                    label: t('删除消息', undefined, 'event'),
                     desc: t('消息楼层被删除时触发'),
                     tone: 'primary',
                 },
@@ -1204,7 +1204,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                             {eventMeta.label}
                                         </span>
                                     </div>
-                                    <Badge tone="neutral">{t('{count} 条', { count: grouped.length })}</Badge>
+                                    <Badge tone="neutral">{t('{count} 条', { count: grouped.length }, 'items')}</Badge>
                                 </div>
                                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                                     {grouped.map((entry) =>

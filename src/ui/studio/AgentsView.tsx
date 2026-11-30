@@ -374,7 +374,7 @@ function PromptBlockCard({
     });
 
     const placementMeta = getPromptPlacementMeta(block.placement);
-    const semiSep = t('；');
+    const semiSep = t('；', undefined, 'join');
 
     return (
         <div
@@ -644,7 +644,7 @@ function GlobPatternListEditor({
                     <div style={{ fontSize: '13px', fontWeight: 600 }}>{label}</div>
                     <div class="ag-field-hint">{hint}</div>
                 </div>
-                <Badge tone="neutral">{t('{count} 条', { count: patterns.length })}</Badge>
+                <Badge tone="neutral">{t('{count} 条', { count: patterns.length }, 'items')}</Badge>
             </div>
 
             {patterns.length === 0 ? (
@@ -1631,7 +1631,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                 icon={<IconCopy size={14} />}
                                 onClick={handleDuplicateAgent}
                             >
-                                {t('复制')}
+                                {t('复制', undefined, 'duplicate')}
                             </Button>
                             <Button
                                 size="sm"

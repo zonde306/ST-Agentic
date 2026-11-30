@@ -989,7 +989,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                                 icon={<IconCopy size={14} />}
                                 onClick={handleDuplicateConnection}
                             >
-                                {t('复制')}
+                                {t('复制', undefined, 'duplicate')}
                             </Button>
                             <Button
                                 size="sm"

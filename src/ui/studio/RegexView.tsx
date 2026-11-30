@@ -146,7 +146,7 @@ function scopeShortLabel(scope: RegexScope): string {
         return t('工作台(助手)');
     }
     if (scope === 'sidegen') {
-        return t('支线对话');
+        return t('支线对话', undefined, 'scope');
     }
     return t('主线对话');
 }
@@ -725,7 +725,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
     const regexScopeOptions = useMemo(() => getRegexScopeOptions(), [locale]);
     const regexStageMeta = useMemo(() => getRegexStageMeta(), [locale]);
     const listSep = t('、');
-    const semiSep = t('；');
+    const semiSep = t('；', undefined, 'join');
 
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px' }}>

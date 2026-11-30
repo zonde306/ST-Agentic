@@ -914,7 +914,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                         options={[
                             { value: 'all', label: t('全部') },
                             { value: 'custom', label: t('自定义') },
-                            { value: 'script', label: t('脚本') },
+                            { value: 'script', label: t('脚本', undefined, 'filter') },
                             { value: 'builtin', label: t('内置工具') },
                         ]}
                         onChange={setFilterKind}

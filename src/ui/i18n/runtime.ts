@@ -116,15 +116,23 @@ function interpolate(template: string, params?: TranslationParams): string {
     });
 }
 
-export function t(zhText: string, params?: TranslationParams): string {
+export function t(zhText: string, params?: TranslationParams, context?: string): string {
     let template = zhText;
     if (activeLocale === 'zh-TW') {
-        const candidate = mergedZhTw[zhText];
+        const contextual = context ? mergedZhTw[`${context}::${zhText}`] : undefined;
+        const candidate =
+            typeof contextual === 'string' && contextual.length > 0
+                ? contextual
+                : mergedZhTw[zhText];
         if (typeof candidate === 'string' && candidate.length > 0) {
             template = candidate;
         }
     } else if (activeLocale === 'en') {
-        const candidate = mergedEn[zhText];
+        const contextual = context ? mergedEn[`${context}::${zhText}`] : undefined;
+        const candidate =
+            typeof contextual === 'string' && contextual.length > 0
+                ? contextual
+                : mergedEn[zhText];
         if (typeof candidate === 'string' && candidate.length > 0) {
             template = candidate;
         }

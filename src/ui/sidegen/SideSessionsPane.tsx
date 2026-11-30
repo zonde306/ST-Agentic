@@ -1018,7 +1018,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                             />
                         </FormField>
 
-                        <FormField label={t('API 连接')}>
+                        <FormField label={t('API 连接', undefined, 'field')}>
                             <SelectInput
                                 ariaLabel={t('对话 API 连接')}
                                 value={newConnectionId}

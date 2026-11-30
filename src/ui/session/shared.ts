@@ -204,7 +204,7 @@ export function getPhaseLabel(phase: PipelinePhase): string {
         case 'before_turn':
             return t('前置推演');
         case 'main_turn':
-            return t('主生成');
+            return t('主生成', undefined, 'phase');
         case 'after_turn':
             return t('后置触发');
         case 'maintenance':

@@ -1482,7 +1482,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     id: 'copy_tool_name',
                     label: t('复制工具名称'),
                     icon: <IconCopy size={14} />,
-                    onSelect: () => void handleCopyPlainText(t('工具名称'), step.toolName),
+                    onSelect: () => void handleCopyPlainText(t('工具名称', undefined, 'inline'), step.toolName),
                 },
                 ...(argPath
                     ? [

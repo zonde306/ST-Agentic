@@ -545,7 +545,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                         class="ag-mono"
                                         style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px' }}
                                     >
-                                        {t('{count} 轮', { count: storageSettings.keepDepth })}
+                                        {t('{count} 轮', { count: storageSettings.keepDepth }, 'turns')}
                                     </div>
                                     {overview ? (
                                         <div class="ag-field-hint">

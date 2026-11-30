@@ -393,7 +393,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         />
                     </FormField>
 
-                    <FormField label={t('API 连接')}>
+                    <FormField label={t('API 连接', undefined, 'field')}>
                         <SelectInput
                             ariaLabel={t('调试 API 连接')}
                             value={connectionId}

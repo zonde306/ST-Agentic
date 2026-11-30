@@ -335,7 +335,7 @@ export const SHELL_LOCALE_DICT: LocaleDictionary = {
         '已导出脱敏预设 JSON（apiKey 已强制剥离）':
             'Exported sanitized preset JSON (API keys stripped)',
         '打开导入与角色卡嵌入中心': 'Open Import & Card Embed Center',
-        '清除所有提示词缓存': 'Clear all prompt caches',
+        '清除所有提示词缓存': 'Clear All Prompt Caches',
         '已清除提示词缓存：前缀 {prefixes} 条 · VFS {vfs} 条 · 世界书 {lorebooks} 条':
             'Cleared prompt caches: {prefixes} prefix(es) · {vfs} VFS · {lorebooks} World Info',
         '清除缓存失败：{error}': 'Failed to clear caches: {error}',
@@ -382,7 +382,7 @@ export const SHELL_LOCALE_DICT: LocaleDictionary = {
         '传统 ST 预设仅提取用户自定义块（relative → prefix，@D0 → tail），自动忽略内置槽位与 @D>=1 深度注入以守护 KV Cache 不变量。':
             'Classic ST presets only extract custom blocks (relative -> prefix, @D0 -> tail), automatically skipping built-in slots and @D>=1 depth injections to preserve KV cache invariance.',
         '选择 JSON 文件导入': 'Choose JSON File',
-        '导入粘贴内容': 'Import Pasted JSON',
+        '导入粘贴内容': 'Import Pasted Content',
         '或直接粘贴 JSON': 'Or paste JSON directly',
         '3. 角色卡 PNG 嵌入数据 (embed-card)': '3. Character Card PNG Embeds (embed-card)',
         '当前角色：{name}': 'Current character: {name}',
@@ -395,9 +395,9 @@ export const SHELL_LOCALE_DICT: LocaleDictionary = {
         '预设：{count}': 'Presets: {count}',
         '连接：{count}': 'Connections: {count}',
         '智能体：{count}': 'Agents: {count}',
-        '积木：{count}': 'Prompt blocks: {count}',
+        '积木：{count}': 'Blocks: {count}',
         '触发器：{count}': 'Triggers: {count}',
-        '正则：{count}': 'Regex rules: {count}',
+        '正则：{count}': 'Regex: {count}',
         '文件：{count}': 'Files: {count}',
         '已按缓存安全规则忽略 {count} 项：': 'Skipped {count} item(s) for KV cache safety:',
         '迁移提示：': 'Migration notes:',
@@ -417,7 +417,7 @@ export const SHELL_LOCALE_DICT: LocaleDictionary = {
         '缩进': 'Indent',
         '向左反缩进 (Shift+Tab)': 'Outdent (Shift+Tab)',
         '反缩进': 'Outdent',
-        '复制内容': 'Copy content',
+        '复制内容': 'Copy Content',
         '已复制': 'Copied',
         '复制': 'Copy',
         '收起移动键盘': 'Dismiss mobile keyboard',

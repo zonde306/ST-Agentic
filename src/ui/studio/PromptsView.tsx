@@ -748,7 +748,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
             }
             setCustomSaveErrors([]);
         }
-        const trimmedName = draftName.trim() || t('提示词');
+        const trimmedName = draftName.trim() || t('提示词', undefined, 'singular');
         const copyName = t('{name} (副本)', { name: trimmedName });
         const nextTriggers = draftTriggers.length > 0 ? [...draftTriggers] : undefined;
         mutateActiveAgentBlocks((blocks) => {
@@ -799,7 +799,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
     };
 
     const handleDuplicateBlock = (block: PromptBlock) => {
-        const baseName = block.name.trim() || t('提示词');
+        const baseName = block.name.trim() || t('提示词', undefined, 'singular');
         const copyName = t('{name} (副本)', { name: baseName });
         mutateActiveAgentBlocks((blocks) => {
             const idx = blocks.findIndex((b) => b.id === block.id);
@@ -1055,7 +1055,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
     const promptRoleOptions = useMemo(() => getPromptRoleOptions(), [locale]);
     const dynamicPromptMacros = useMemo(() => getDynamicPromptMacros(), [locale]);
     const listSep = t('、');
-    const semiSep = t('；');
+    const semiSep = t('；', undefined, 'join');
 
     return (
         <div
