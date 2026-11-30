@@ -9,6 +9,7 @@ import {
     IconExport,
     IconLayers,
     IconMessage,
+    IconSearch,
     IconTrash,
 } from '@/ui/components/Icons';
 import {
@@ -105,7 +106,12 @@ export function SessionListPanel({
     const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
     const [titleDraft, setTitleDraft] = useState<string>('');
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
+    const [searchOpen, setSearchOpen] = useState<boolean>(false);
+    const [searchQuery, setSearchQuery] = useState<string>('');
     const renameInputRef = useRef<HTMLInputElement | null>(null);
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+    const isSearchVisible = searchOpen || searchQuery.length > 0;
 
     useEffect(() => {
         const timer = setInterval(() => {
@@ -113,6 +119,16 @@ export function SessionListPanel({
         }, 30_000);
         return () => clearInterval(timer);
     }, []);
+
+    useEffect(() => {
+        if (!searchOpen) {
+            return;
+        }
+        const input = searchInputRef.current;
+        if (input) {
+            input.focus();
+        }
+    }, [searchOpen]);
 
     const sortedSessions = useMemo(
         () =>
@@ -125,6 +141,59 @@ export function SessionListPanel({
             }),
         [sessions],
     );
+
+    const filteredSessions = useMemo(() => {
+        const normalized = searchQuery.trim().toLowerCase();
+        if (!normalized) {
+            return sortedSessions;
+        }
+        return sortedSessions.filter((session) => {
+            if (session.title.toLowerCase().includes(normalized)) {
+                return true;
+            }
+            const modeMeta = ASSISTANT_MODE_META[session.mode];
+            const modeText = [
+                modeMeta.label,
+                modeMeta.fullLabel,
+                session.mode,
+                session.mode === 'full' && session.stAdminEnabled ? '管家' : '',
+            ]
+                .join(' ')
+                .toLowerCase();
+            if (modeText.includes(normalized)) {
+                return true;
+            }
+            return session.messages.some((msg) =>
+                msg.content.toLowerCase().includes(normalized),
+            );
+        });
+    }, [searchQuery, sortedSessions]);
+
+    const handleToggleSearch = () => {
+        if (isSearchVisible) {
+            setSearchQuery('');
+            setSearchOpen(false);
+            return;
+        }
+        setSearchOpen(true);
+    };
+
+    const handleCloseSearch = () => {
+        setSearchQuery('');
+        setSearchOpen(false);
+    };
+
+    const handleSearchKeyDown = (event: TargetedKeyboardEvent<HTMLInputElement>) => {
+        event.stopPropagation();
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            if (searchQuery.length > 0) {
+                setSearchQuery('');
+            } else {
+                setSearchOpen(false);
+            }
+        }
+    };
 
     useEffect(() => {
         if (editingSessionId && !sessions.some((s) => s.id === editingSessionId)) {
@@ -194,10 +263,27 @@ export function SessionListPanel({
                     type="button"
                     data-assistant-create-session="true"
                     class="ag-btn ag-btn-primary ag-btn-sm"
-                    style={{ flex: '1 1 auto', borderRadius: '12px', fontWeight: 600 }}
+                    style={{ flex: '1 1 auto', minWidth: 0, borderRadius: '12px', fontWeight: 600 }}
                     onClick={onCreateSession}
                 >
                     <span>＋ 新建会话</span>
+                </button>
+                <button
+                    type="button"
+                    data-assistant-session-search-toggle="true"
+                    aria-label={isSearchVisible ? '收起会话搜索' : '搜索会话'}
+                    aria-expanded={isSearchVisible}
+                    title={isSearchVisible ? '收起会话搜索' : '搜索会话'}
+                    class="ag-ast-topbar-btn"
+                    style={{
+                        width: '40px',
+                        height: '40px',
+                        padding: 0,
+                        ...(isSearchVisible ? { color: 'var(--primary)' } : {}),
+                    }}
+                    onClick={handleToggleSearch}
+                >
+                    <IconSearch size={16} />
                 </button>
                 {!isMobile && onCloseDrawer ? (
                     <button
@@ -213,6 +299,50 @@ export function SessionListPanel({
                 ) : null}
             </div>
 
+            {isSearchVisible ? (
+                <div
+                    data-assistant-session-search-bar="true"
+                    style={{
+                        flexShrink: 0,
+                        padding: '8px 10px',
+                        borderBottom: '1px solid var(--border)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        minWidth: 0,
+                    }}
+                >
+                    <input
+                        ref={searchInputRef}
+                        type="text"
+                        class="ag-input"
+                        data-assistant-session-search-input="true"
+                        aria-label="搜索助手会话"
+                        placeholder="搜索标题、模式或消息内容..."
+                        value={searchQuery}
+                        style={{
+                            flex: '1 1 auto',
+                            minWidth: 0,
+                            fontSize: '16px',
+                        }}
+                        onInput={(e) => setSearchQuery(e.currentTarget.value)}
+                        onKeyDown={handleSearchKeyDown}
+                        onKeyUp={(e) => e.stopPropagation()}
+                    />
+                    <button
+                        type="button"
+                        data-assistant-session-search-clear="true"
+                        aria-label="清除并关闭搜索"
+                        title="关闭搜索 (Esc)"
+                        class="ag-ast-topbar-btn"
+                        style={{ width: '40px', height: '40px', padding: 0 }}
+                        onClick={handleCloseSearch}
+                    >
+                        <IconClose size={15} />
+                    </button>
+                </div>
+            ) : null}
+
             <div class="ag-ast-session-list ag-thin-scroll" role="list" aria-label="助手会话列表">
                 {sessions.length === 0 ? (
                     <div
@@ -224,8 +354,19 @@ export function SessionListPanel({
                             点击上方「＋ 新建会话」，在独立上下文中开始对话与写卡协助。
                         </div>
                     </div>
+                ) : filteredSessions.length === 0 ? (
+                    <div
+                        class="ag-empty"
+                        data-assistant-session-search-empty="true"
+                        style={{ minHeight: '140px', padding: '24px 12px' }}
+                    >
+                        <div class="ag-empty-title">未找到匹配的会话</div>
+                        <div class="ag-empty-desc">
+                            尝试更换关键词，或清除搜索以查看全部 {sessions.length} 个会话。
+                        </div>
+                    </div>
                 ) : (
-                    sortedSessions.map((session) => {
+                    filteredSessions.map((session) => {
                         const modeMeta = ASSISTANT_MODE_META[session.mode];
                         const pendingCount = countSessionPendingApprovals(session, approvalsById);
                         const isSelected = session.id === selectedSessionId;

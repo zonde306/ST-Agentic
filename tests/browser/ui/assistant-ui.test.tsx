@@ -3398,4 +3398,208 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
             /^最后对话：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
         );
     });
+
+    it('provides a hidden collapsible search button in SessionListPanel header filtering by title, mode label, and message content (#13)', async () => {
+        await page.viewport(1280, 800);
+        const now = Date.now();
+        const sAlpha: AssistantSession = {
+            id: 'srch_alpha',
+            title: '阿尔法世界观设定',
+            mode: 'author',
+            stAdminEnabled: false,
+            autoApproveAuthor: false,
+            connectionId: 'inherit',
+            updatedAt: now - 60_000,
+            lastMessageAt: now - 60_000,
+            messages: [
+                {
+                    id: 'm_srch_1',
+                    role: 'user',
+                    content: '讨论一下星际港口与贸易路线',
+                    timestamp: now - 60_000,
+                },
+            ],
+        };
+        const sBeta: AssistantSession = {
+            id: 'srch_beta',
+            title: '日常闲聊记录',
+            mode: 'chat',
+            stAdminEnabled: false,
+            autoApproveAuthor: false,
+            connectionId: 'inherit',
+            updatedAt: now - 120_000,
+            lastMessageAt: now - 120_000,
+            messages: [
+                {
+                    id: 'm_srch_2',
+                    role: 'assistant',
+                    content: '这里包含隐藏暗号 PHOENIX_77 用于检索',
+                    timestamp: now - 120_000,
+                },
+            ],
+        };
+        const sGamma: AssistantSession = {
+            id: 'srch_gamma',
+            title: '全局维护脚本',
+            mode: 'full',
+            stAdminEnabled: true,
+            autoApproveAuthor: false,
+            connectionId: 'inherit',
+            updatedAt: now - 180_000,
+            lastMessageAt: now - 180_000,
+            messages: [
+                {
+                    id: 'm_srch_3',
+                    role: 'user',
+                    content: '排查扩展热重载状态',
+                    timestamp: now - 180_000,
+                },
+            ],
+        };
+
+        const runtime = createMockAssistantRuntime({
+            sessions: [sAlpha, sBeta, sGamma],
+            approvals: [],
+            undoRecords: [],
+        });
+        activeHarness = mountAssistantHarness({
+            runtime,
+            initialSessionId: sAlpha.id,
+        });
+        await settleLayout(5);
+
+        const { shadowRoot } = getShellElements();
+        (
+            shadowRoot.querySelector('[data-assistant-drawer-btn="true"]') as HTMLButtonElement
+        ).click();
+        await settleLayout(4);
+
+        // 1. Default state: compact 40x40 search icon button visible, search input hidden
+        const toggleBtn = shadowRoot.querySelector(
+            '[data-assistant-session-search-toggle="true"]',
+        ) as HTMLButtonElement;
+        expect(toggleBtn).toBeTruthy();
+        const toggleRect = toggleBtn.getBoundingClientRect();
+        expect(toggleRect.width).toBeGreaterThanOrEqual(40);
+        expect(toggleRect.height).toBeGreaterThanOrEqual(40);
+        expect(shadowRoot.querySelector('[data-assistant-session-search-input="true"]')).toBeNull();
+
+        // 2. Click search button -> reveals >=16px input and auto-focuses it
+        toggleBtn.click();
+        await settleLayout(3);
+
+        const searchInput = shadowRoot.querySelector(
+            '[data-assistant-session-search-input="true"]',
+        ) as HTMLInputElement;
+        expect(searchInput).toBeTruthy();
+        expect(shadowRoot.activeElement).toBe(searchInput);
+        expect(parseFloat(getComputedStyle(searchInput).fontSize)).toBeGreaterThanOrEqual(16);
+
+        // 3. Filter by title
+        setInputValue(searchInput, '阿尔法');
+        await settleLayout(2);
+        expect(
+            Array.from(shadowRoot.querySelectorAll('[data-assistant-session-item]')).map((el) =>
+                el.getAttribute('data-assistant-session-item'),
+            ),
+        ).toEqual(['srch_alpha']);
+
+        // 4. Filter by mode label ("写卡" and "管家")
+        setInputValue(searchInput, '写卡');
+        await settleLayout(2);
+        expect(
+            Array.from(shadowRoot.querySelectorAll('[data-assistant-session-item]')).map((el) =>
+                el.getAttribute('data-assistant-session-item'),
+            ),
+        ).toEqual(['srch_alpha']);
+
+        setInputValue(searchInput, '管家');
+        await settleLayout(2);
+        expect(
+            Array.from(shadowRoot.querySelectorAll('[data-assistant-session-item]')).map((el) =>
+                el.getAttribute('data-assistant-session-item'),
+            ),
+        ).toEqual(['srch_gamma']);
+
+        // 5. Filter by message content (case-insensitive)
+        setInputValue(searchInput, 'phoenix_77');
+        await settleLayout(2);
+        expect(
+            Array.from(shadowRoot.querySelectorAll('[data-assistant-session-item]')).map((el) =>
+                el.getAttribute('data-assistant-session-item'),
+            ),
+        ).toEqual(['srch_beta']);
+
+        // 6. Non-matching query shows empty search feedback
+        setInputValue(searchInput, '不存在的关键词XYZ');
+        await settleLayout(2);
+        expect(
+            shadowRoot.querySelector('[data-assistant-session-search-empty="true"]'),
+        ).toBeTruthy();
+
+        // 7. Pressing Esc with non-empty query clears it; pressing Esc when empty closes the search bar
+        searchInput.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+        await settleLayout(2);
+        expect(searchInput.value).toBe('');
+        expect(
+            shadowRoot.querySelector('[data-assistant-session-search-input="true"]'),
+        ).toBeTruthy();
+
+        searchInput.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+        await settleLayout(2);
+        expect(shadowRoot.querySelector('[data-assistant-session-search-input="true"]')).toBeNull();
+
+        // 8. Re-open and close via clear (×) button
+        toggleBtn.click();
+        await settleLayout(2);
+        const searchInput2 = shadowRoot.querySelector(
+            '[data-assistant-session-search-input="true"]',
+        ) as HTMLInputElement;
+        setInputValue(searchInput2, '阿尔法');
+        await settleLayout(2);
+        const clearBtn = shadowRoot.querySelector(
+            '[data-assistant-session-search-clear="true"]',
+        ) as HTMLButtonElement;
+        const clearRect = clearBtn.getBoundingClientRect();
+        expect(clearRect.width).toBeGreaterThanOrEqual(40);
+        expect(clearRect.height).toBeGreaterThanOrEqual(40);
+        clearBtn.click();
+        await settleLayout(2);
+        expect(shadowRoot.querySelector('[data-assistant-session-search-input="true"]')).toBeNull();
+        expect(shadowRoot.querySelectorAll('[data-assistant-session-item]')).toHaveLength(3);
+
+        // 9. Mobile 390x844 compliance: zero horizontal overflow with search bar open
+        activeHarness.cleanup();
+        activeHarness = null;
+        await page.viewport(390, 844);
+        activeHarness = mountAssistantHarness({
+            runtime: createMockAssistantRuntime({
+                sessions: [sAlpha, sBeta],
+                approvals: [],
+                undoRecords: [],
+            }),
+            initialMobileAssistantStack: 'list',
+            initialSessionId: sAlpha.id,
+        });
+        await settleLayout(4);
+        const mobileRoot = getShellElements().shadowRoot;
+        const mobileSearchBtn = mobileRoot.querySelector(
+            '[data-assistant-session-search-toggle="true"]',
+        ) as HTMLButtonElement;
+        mobileSearchBtn.click();
+        await settleLayout(3);
+        const mobileInput = mobileRoot.querySelector(
+            '[data-assistant-session-search-input="true"]',
+        ) as HTMLInputElement;
+        expect(mobileInput).toBeTruthy();
+        expect(parseFloat(getComputedStyle(mobileInput).fontSize)).toBeGreaterThanOrEqual(16);
+        const panel = mobileRoot.querySelector(
+            '[data-assistant-session-panel="true"]',
+        ) as HTMLElement;
+        expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth + 1);
+    });
 });
