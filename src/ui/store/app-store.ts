@@ -1212,11 +1212,15 @@ export class AppStore {
                 this.state.assistantStreamingSessionId !== null
                 || this.state.assistantStreamingSessionIds.length > 0
                 || Object.keys(this.state.assistantStreamingDeltas).length > 0
+                || (options?.chatChanged && this.state.assistantPendingApprovals.length > 0)
             ) {
                 this.setState({
                     assistantStreamingSessionId: null,
                     assistantStreamingSessionIds: [],
                     assistantStreamingDeltas: {},
+                    // Preserve global assistantSessions & selectedAssistantSessionId across CHAT_CHANGED,
+                    // while clearing stale old-chat pending approvals immediately.
+                    ...(options?.chatChanged ? { assistantPendingApprovals: [] } : {}),
                 });
             }
         }

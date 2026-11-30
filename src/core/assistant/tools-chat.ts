@@ -55,6 +55,8 @@ export interface AssistantToolContext {
     getLatestSettings?: () => Settings;
     updateSettings?: (updater: (prev: Settings) => Settings) => Promise<Settings> | Settings;
     target: MessageTarget;
+    /** Optional originating chat identifier for chat-bound UndoRecord tagging. */
+    chatKey?: string;
     signal: AbortSignal;
     getVariableSchema?: () => DynamicVariableSchema | undefined;
     captureUndo?: boolean;

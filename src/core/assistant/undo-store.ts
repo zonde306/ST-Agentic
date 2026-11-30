@@ -1,4 +1,7 @@
+import type { HostBridge } from '../bridge';
 import type { MessageTarget, UndoKind, UndoRecord } from '../types';
+
+export const ASSISTANT_UNDO_GLOBAL_STORAGE_KEY = 'global';
 
 export const UNDO_KINDS: readonly UndoKind[] = [
     'chat_message',
@@ -14,6 +17,78 @@ export function isValidUndoKind(value: unknown): value is UndoKind {
     return typeof value === 'string' && (UNDO_KINDS as readonly string[]).includes(value);
 }
 
+/**
+ * Return `true` if the undo record mutates chat-scoped state (chat messages,
+ * message/chat variables, chat VFS overrides, or chat lorebook binding) and
+ * must be guarded against accidental cross-chat rollback.
+ * Global/permanent World Info, character card, regex, global variable, and
+ * ST/Agentic setting edits return `false` and remain undoable from any chat.
+ */
+export function isChatBoundUndoRecord(
+    record: Pick<UndoRecord, 'kind' | 'snapshot'>,
+): boolean {
+    if (record.kind === 'chat_message') {
+        return true;
+    }
+    if (record.kind === 'variables') {
+        return record.snapshot?.scope !== 'global';
+    }
+    if (record.kind === 'vfs_file') {
+        const rawPath = typeof record.snapshot?.path === 'string' ? record.snapshot.path.trim() : '';
+        if (rawPath.startsWith('/global/') || rawPath.startsWith('/preset/')) {
+            return false;
+        }
+        return true;
+    }
+    if (record.kind === 'worldinfo') {
+        return record.snapshot?.action === 'wi_bind_chat_book';
+    }
+    return false;
+}
+
+const fallbackChatMetaKeys = new WeakMap<object, string>();
+let fallbackChatMetaSeq = 0;
+
+/**
+ * Derive a stable chat identifier via `HostBridge` (or an explicit provider)
+ * without touching host globals directly.
+ */
+export function resolveCurrentChatKey(
+    bridge: HostBridge,
+    getChatKey?: () => string | null | undefined,
+): string | null {
+    const explicit = getChatKey?.();
+    if (typeof explicit === 'string' && explicit.trim().length > 0) {
+        return explicit.trim();
+    }
+    const bridgeWithKey = bridge as HostBridge & {
+        getChatKey?: () => string | null | undefined;
+    };
+    const fromBridge = bridgeWithKey.getChatKey?.();
+    if (typeof fromBridge === 'string' && fromBridge.trim().length > 0) {
+        return fromBridge.trim();
+    }
+    const meta = bridge.getMetadata();
+    const identity = bridge.getActiveIdentity?.();
+    const charScope = identity?.characterAvatar || identity?.charName || '';
+    for (const key of ['chat_id', 'integrity', 'main_chat', 'file_name'] as const) {
+        const val = meta?.[key];
+        if (typeof val === 'string' && val.trim().length > 0) {
+            return charScope ? `${charScope}::${val.trim()}` : val.trim();
+        }
+    }
+    if (meta && typeof meta === 'object') {
+        let ephemeral = fallbackChatMetaKeys.get(meta);
+        if (!ephemeral) {
+            fallbackChatMetaSeq += 1;
+            ephemeral = `meta_${fallbackChatMetaSeq}`;
+            fallbackChatMetaKeys.set(meta, ephemeral);
+        }
+        return charScope ? `${charScope}::${ephemeral}` : ephemeral;
+    }
+    return charScope || null;
+}
+
 export interface PushUndoRecordInput {
     id?: string;
     sessionId: string;
@@ -26,6 +101,7 @@ export interface PushUndoRecordInput {
     afterSummary: string;
     snapshot: Record<string, unknown>;
     target?: MessageTarget;
+    chatKey?: string;
     timestamp?: number;
     reverted?: boolean;
 }
@@ -57,6 +133,7 @@ export interface UndoStoreOptions {
     persistence?: UndoPersistenceAdapter;
     storageKey?: string;
     maxRecords?: number;
+    getCurrentChatKey?: () => string | null | undefined;
     now?: () => number;
     idGenerator?: () => string;
 }
@@ -194,6 +271,7 @@ export class UndoStore {
     private readonly persistence?: UndoPersistenceAdapter;
     private readonly storageKey: string;
     private readonly maxRecords: number;
+    private readonly getCurrentChatKey?: () => string | null | undefined;
     private readonly now: () => number;
     private readonly idGenerator: () => string;
     private readonly inFlightReverts = new Map<string, Promise<UndoRevertResult>>();
@@ -207,6 +285,7 @@ export class UndoStore {
             options.maxRecords !== undefined && options.maxRecords > 0
                 ? Math.floor(options.maxRecords)
                 : DEFAULT_MAX_RECORDS;
+        this.getCurrentChatKey = options.getCurrentChatKey;
         this.now = options.now ?? (() => Date.now());
         this.idGenerator =
             options.idGenerator ??
@@ -254,6 +333,13 @@ export class UndoStore {
             throw new Error(`UndoRecord with id "${id}" already exists.`);
         }
 
+        const explicitChatKey = input.chatKey?.trim() || undefined;
+        const resolvedChatKey =
+            explicitChatKey
+            ?? (isChatBoundUndoRecord(input)
+                ? (this.getCurrentChatKey?.()?.trim() || undefined)
+                : undefined);
+
         const record: UndoRecord = {
             id,
             sessionId: input.sessionId,
@@ -266,6 +352,7 @@ export class UndoStore {
             afterSummary: input.afterSummary,
             snapshot: deepClone(input.snapshot),
             ...(input.target ? { target: { ...input.target } } : {}),
+            ...(resolvedChatKey ? { chatKey: resolvedChatKey } : {}),
             timestamp: input.timestamp ?? this.now(),
             reverted: Boolean(input.reverted),
         };

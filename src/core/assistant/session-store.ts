@@ -1,11 +1,13 @@
 import type { HostBridge } from '@/core/bridge';
 import {
+    AGENTIC_TRAJECTORIES_KEY,
     estimateRequestTokens,
     groupLayer1Turns,
     TrajectoryStore,
     type EffectiveContextBudget,
     type FrozenStaticPrefix,
     type Layer1TurnGroup,
+    type SerializedTrajectoryStore,
     type TrajectoryMessageTransformState,
 } from '@/core/context';
 import { applyRegexRules } from '@/core/regex';
@@ -31,6 +33,7 @@ import { canonicalClone, canonicalStringify } from '@/core/utils';
 
 export const ASSISTANT_THREAD_PREFIX = 'assistant:';
 export const ASSISTANT_SESSIONS_STORAGE_KEY = 'agentic_assistant_sessions';
+export const ASSISTANT_TRAJECTORIES_STORAGE_KEY = 'agentic_assistant_trajectories';
 export const DEFAULT_ASSISTANT_WATERMARK = { high: 24000, low: 12000 } as const;
 export const ASSISTANT_FOLD_THRESHOLD_CHARS = 400;
 export const ASSISTANT_DEFAULT_KEEP_RECENT_TURNS = 2;
@@ -121,6 +124,10 @@ export interface AssistantSessionStoreOptions {
     trajectoryStore?: TrajectoryStore;
     persistenceMode?: AssistantPersistenceMode;
     storageKey?: string;
+    /** Global extension_data key used to persist `assistant:*` trajectories in `'extension_data'` mode. */
+    trajectoryStorageKey?: string;
+    /** Legacy `chat_metadata` key holding mainline/assistant trajectories migrated during global load. */
+    legacyTrajectoryMetadataKey?: string;
     watermark?: { high: number; low: number };
     archiveWriter?: AssistantArchiveWriter;
     getRegexRules?: () => readonly RegexRule[];
@@ -1052,6 +1059,8 @@ export class AssistantSessionStore {
     private readonly bridge?: HostBridge;
     private readonly persistenceMode: AssistantPersistenceMode;
     private readonly storageKey: string;
+    private readonly trajectoryStorageKey: string;
+    private readonly legacyTrajectoryMetadataKey: string;
     private readonly defaultWatermark: { high: number; low: number };
     private readonly customWatermarkConfigured: boolean;
     private readonly defaultArchiveWriter?: AssistantArchiveWriter;
@@ -1067,6 +1076,10 @@ export class AssistantSessionStore {
         this.persistenceMode =
             options.persistenceMode ?? (options.bridge ? 'metadata' : 'memory');
         this.storageKey = options.storageKey?.trim() || ASSISTANT_SESSIONS_STORAGE_KEY;
+        this.trajectoryStorageKey =
+            options.trajectoryStorageKey?.trim() || ASSISTANT_TRAJECTORIES_STORAGE_KEY;
+        this.legacyTrajectoryMetadataKey =
+            options.legacyTrajectoryMetadataKey?.trim() || AGENTIC_TRAJECTORIES_KEY;
         this.customWatermarkConfigured = Boolean(options.watermark);
         this.defaultWatermark = options.watermark
             ? {
@@ -1093,6 +1106,103 @@ export class AssistantSessionStore {
         return this.persistenceMode;
     }
 
+    public getTrajectoryStorageKey(): string {
+        return this.trajectoryStorageKey;
+    }
+
+    /** Serialize exclusively `assistant:*` trajectory threads for global persistence. */
+    public serializeAssistantTrajectories(): SerializedTrajectoryStore {
+        const full = this.trajectoryStore.serialize();
+        const threads: SerializedTrajectoryStore['threads'] = {};
+        for (const [agentId, thread] of Object.entries(full.threads)) {
+            if (agentId.startsWith(ASSISTANT_THREAD_PREFIX)) {
+                threads[agentId] = thread;
+            }
+        }
+        return {
+            version: 1,
+            threads,
+        };
+    }
+
+    /** Schedule global persistence of `assistant:*` trajectories when in `'extension_data'` mode. */
+    public persistTrajectories(): void {
+        if (!this.bridge || this.persistenceMode !== 'extension_data') {
+            return;
+        }
+        const bridge = this.bridge;
+        const trajKey = this.trajectoryStorageKey;
+        const trajSnapshot = this.serializeAssistantTrajectories();
+        this.persistChain = this.persistChain
+            .catch(() => {
+                // Keep persistence chain healthy
+            })
+            .then(async () => {
+                await bridge.saveExtensionData(trajKey, trajSnapshot);
+            });
+    }
+
+    /**
+     * Seamlessly migrate any non-empty legacy `chat_metadata.agentic_assistant_sessions`
+     * entries (and their `assistant:*` trajectory threads) from the active chat into global
+     * `extension_data` storage, clearing the legacy chat bucket after persistence succeeds.
+     */
+    public async migrateLegacyMetadataSessions(): Promise<number> {
+        if (!this.bridge || this.persistenceMode !== 'extension_data') {
+            return 0;
+        }
+        const meta = this.bridge.getMetadata();
+        const rawLegacy = meta?.[this.storageKey];
+        if (!Array.isArray(rawLegacy) || rawLegacy.length === 0) {
+            return 0;
+        }
+
+        const legacyTrajStore = TrajectoryStore.loadFromHost(
+            this.bridge,
+            this.legacyTrajectoryMetadataKey,
+        );
+        const legacySerialized = legacyTrajStore.serialize();
+        const currentSerialized = this.trajectoryStore.serialize();
+        let migratedCount = 0;
+        let trajectoryChanged = false;
+
+        for (const item of rawLegacy) {
+            if (!isValidAssistantSession(item)) {
+                continue;
+            }
+            const isEmptyLegacy = item.messages.length === 0 && !item.interruptedCheckpoint;
+            if (isEmptyLegacy) {
+                continue;
+            }
+            if (!this.sessions.has(item.id)) {
+                this.sessions.set(item.id, cloneSession(item));
+                migratedCount += 1;
+            }
+            const threadId = toAssistantThreadId(item.id);
+            if (legacySerialized.threads[threadId] && !currentSerialized.threads[threadId]) {
+                currentSerialized.threads[threadId] = canonicalClone(
+                    legacySerialized.threads[threadId],
+                );
+                trajectoryChanged = true;
+            }
+        }
+
+        if (trajectoryChanged) {
+            this.trajectoryStore.replaceFrom(TrajectoryStore.deserialize(currentSerialized));
+        }
+
+        if (migratedCount > 0 || trajectoryChanged) {
+            const sessionsSnapshot = this.listSessions();
+            const trajSnapshot = this.serializeAssistantTrajectories();
+            await this.bridge.saveExtensionData(this.storageKey, sessionsSnapshot);
+            await this.bridge.saveExtensionData(this.trajectoryStorageKey, trajSnapshot);
+        }
+
+        delete meta[this.storageKey];
+        this.bridge.saveChatDebounced();
+        return migratedCount;
+    }
+
     public getDefaultWatermark(): { high: number; low: number } {
         return { ...this.defaultWatermark };
     }
@@ -1101,7 +1211,7 @@ export class AssistantSessionStore {
         return this.customWatermarkConfigured;
     }
 
-    /** Load persisted sessions from configured storage (metadata or extension_data). */
+    /** Load persisted sessions (and global `assistant:*` trajectories) from configured storage. */
     public async load(): Promise<AssistantSession[]> {
         if (!this.bridge || this.persistenceMode === 'memory') {
             return this.listSessions();
@@ -1110,26 +1220,56 @@ export class AssistantSessionStore {
             this.hydrateFromMetadata();
             return this.listSessions();
         }
-        const loaded = await this.bridge.loadExtensionData<AssistantSession[]>(
-            this.storageKey,
-            [],
-        );
+
+        // Wait for any queued global writes to land before reading extension_data.
+        await this.persistChain;
+
+        const [loaded, loadedTraj] = await Promise.all([
+            this.bridge.loadExtensionData<AssistantSession[]>(this.storageKey, []),
+            this.bridge.loadExtensionData<SerializedTrajectoryStore | null>(
+                this.trajectoryStorageKey,
+                null,
+            ),
+        ]);
+
+        const nextIds = new Set<string>();
         this.sessions.clear();
-        this.usageAnchors.clear();
-        this.compactionAnchors.clear();
-        this.compactionCycleCounts.clear();
         if (Array.isArray(loaded)) {
             for (const item of loaded) {
                 if (isValidAssistantSession(item)) {
                     this.sessions.set(item.id, cloneSession(item));
+                    nextIds.add(item.id);
                 }
             }
         }
+
+        // Preserve anchors for surviving global sessions; drop only removed ones.
+        for (const id of Array.from(this.usageAnchors.keys())) {
+            if (!nextIds.has(id)) {
+                this.usageAnchors.delete(id);
+            }
+        }
+        for (const id of Array.from(this.compactionAnchors.keys())) {
+            if (!nextIds.has(id)) {
+                this.compactionAnchors.delete(id);
+            }
+        }
+        for (const id of Array.from(this.compactionCycleCounts.keys())) {
+            if (!nextIds.has(id)) {
+                this.compactionCycleCounts.delete(id);
+            }
+        }
+
+        this.hydrateAssistantTrajectoriesFromSerialized(loadedTraj);
+        await this.migrateLegacyMetadataSessions();
         return this.listSessions();
     }
 
-    /** Wait for any queued async persistence operations to complete and flush metadata saves. */
+    /** Wait for any queued async persistence operations to complete and flush durable saves. */
     public async flush(): Promise<void> {
+        if (this.bridge && this.persistenceMode === 'extension_data') {
+            this.persist({ includeTrajectories: true });
+        }
         await this.persistChain;
         if (this.bridge && this.persistenceMode === 'metadata') {
             const meta = this.bridge.getMetadata();
@@ -1162,7 +1302,7 @@ export class AssistantSessionStore {
         };
         this.sessions.set(id, session);
         this.trajectoryStore.ensureThread(toAssistantThreadId(id));
-        this.persist();
+        this.persist({ includeTrajectories: true });
         return cloneSession(session);
     }
 
@@ -1218,7 +1358,7 @@ export class AssistantSessionStore {
         this.compactionCycleCounts.delete(sessionId);
         this.trajectoryStore.clearThread(toAssistantThreadId(sessionId));
         if (existed) {
-            this.persist();
+            this.persist({ includeTrajectories: true });
         }
         return existed;
     }
@@ -1241,7 +1381,7 @@ export class AssistantSessionStore {
         const threadId = toAssistantThreadId(sessionId);
         this.trajectoryStore.clearThread(threadId);
         this.trajectoryStore.ensureThread(threadId);
-        this.persist();
+        this.persist({ includeTrajectories: true });
         return cloneSession(session);
     }
 
@@ -1504,6 +1644,7 @@ export class AssistantSessionStore {
         if (compactedMessages.length === 0 && session.messages.length === 0) {
             this.trajectoryStore.setFrozenPrefix(null, threadId);
         }
+        this.persistTrajectories();
     }
 
     /** Return the `TrajectoryStore` thread ID (`assistant:<sessionId>`). */
@@ -1550,6 +1691,7 @@ export class AssistantSessionStore {
             ...(prefixFingerprint !== undefined ? { prefixFingerprint } : {}),
         };
         this.trajectoryStore.setFrozenPrefix(nextPrefix, threadId);
+        this.persistTrajectories();
         return this.trajectoryStore.getFrozenPrefix(threadId)!;
     }
 
@@ -1619,6 +1761,7 @@ export class AssistantSessionStore {
         }
         const threadId = toAssistantThreadId(sessionId);
         this.trajectoryStore.appendTurn(messages, threadId, transformStates);
+        this.persistTrajectories();
     }
 
     /**
@@ -1910,6 +2053,7 @@ export class AssistantSessionStore {
                 },
                 threadId,
             );
+            this.persistTrajectories();
 
             this.resetUsageAnchor(sessionId);
             this.incrementCompactionCycle(sessionId);
@@ -2080,6 +2224,7 @@ export class AssistantSessionStore {
             },
             threadId,
         );
+        this.persistTrajectories();
 
         this.recordCompactionUiAnchor(sessionId, {
             archiveCount,
@@ -2207,6 +2352,7 @@ export class AssistantSessionStore {
                 },
                 threadId,
             );
+            this.persistTrajectories();
             this.resetUsageAnchor(sessionId);
             this.incrementCompactionCycle(sessionId);
             const estimatedTokensAfter = estimateRequestTokens(
@@ -2274,6 +2420,7 @@ export class AssistantSessionStore {
             },
             threadId,
         );
+        this.persistTrajectories();
 
         this.recordCompactionUiAnchor(sessionId, {
             archiveCount,
@@ -2413,7 +2560,32 @@ export class AssistantSessionStore {
         }
     }
 
-    private persist(): void {
+    private hydrateAssistantTrajectoriesFromSerialized(
+        loadedTraj: SerializedTrajectoryStore | null | undefined,
+    ): void {
+        const current = this.trajectoryStore.serialize();
+        const mergedThreads: SerializedTrajectoryStore['threads'] = {};
+        for (const [agentId, thread] of Object.entries(current.threads)) {
+            if (!agentId.startsWith(ASSISTANT_THREAD_PREFIX)) {
+                mergedThreads[agentId] = thread;
+            }
+        }
+        if (loadedTraj && loadedTraj.version === 1 && loadedTraj.threads) {
+            for (const [agentId, thread] of Object.entries(loadedTraj.threads)) {
+                if (agentId.startsWith(ASSISTANT_THREAD_PREFIX)) {
+                    mergedThreads[agentId] = thread;
+                }
+            }
+        }
+        const merged: SerializedTrajectoryStore = {
+            version: 1,
+            threads: mergedThreads,
+            ...(current.interrupted ? { interrupted: current.interrupted } : {}),
+        };
+        this.trajectoryStore.replaceFrom(TrajectoryStore.deserialize(merged));
+    }
+
+    private persist(options?: { includeTrajectories?: boolean }): void {
         if (!this.bridge || this.persistenceMode === 'memory') {
             return;
         }
@@ -2427,12 +2599,35 @@ export class AssistantSessionStore {
 
         const bridge = this.bridge;
         const key = this.storageKey;
+        const includeTrajectories = Boolean(options?.includeTrajectories);
+        const trajKey = this.trajectoryStorageKey;
+        const trajSnapshot = includeTrajectories ? this.serializeAssistantTrajectories() : null;
         this.persistChain = this.persistChain
             .catch(() => {
                 // Keep persistence chain healthy
             })
             .then(async () => {
                 await bridge.saveExtensionData(key, snapshot);
+                if (trajSnapshot) {
+                    await bridge.saveExtensionData(trajKey, trajSnapshot);
+                }
             });
     }
+}
+
+/**
+ * Convenience factory creating a globally-persisted `AssistantSessionStore` (`extension_data`)
+ * backed by its own dedicated `TrajectoryStore` (`agentic_assistant_trajectories`) so switching
+ * SillyTavern chats never wipes Workbench sessions or `assistant:<id>` trajectories.
+ */
+export function createGlobalAssistantSessionStore(
+    options: Omit<AssistantSessionStoreOptions, 'persistenceMode'> & { bridge: HostBridge },
+): AssistantSessionStore {
+    return new AssistantSessionStore({
+        ...options,
+        trajectoryStore: options.trajectoryStore ?? new TrajectoryStore(),
+        persistenceMode: 'extension_data',
+        storageKey: options.storageKey ?? ASSISTANT_SESSIONS_STORAGE_KEY,
+        trajectoryStorageKey: options.trajectoryStorageKey ?? ASSISTANT_TRAJECTORIES_STORAGE_KEY,
+    });
 }

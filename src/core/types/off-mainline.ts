@@ -86,6 +86,8 @@ export interface UndoRecord {
     afterSummary: string;
     snapshot: Record<string, unknown>;
     target?: MessageTarget;
+    /** Originating chat key for chat-bound mutations (blocks accidental cross-chat undo). */
+    chatKey?: string;
     timestamp: number;
     reverted: boolean;
 }

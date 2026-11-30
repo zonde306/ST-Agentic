@@ -116,6 +116,7 @@ import {
     buildAssistantCanonicalContent,
     buildAssistantUserContent,
     canonicalPartToMediaAttachment,
+    createGlobalAssistantSessionStore,
     formatFoldedAssistantToolPlaceholder,
     isFoldedAssistantToolContent,
     mediaAttachmentToCanonicalPart,
@@ -146,7 +147,11 @@ import {
     type AssistantToolDefinition,
 } from './tools-chat';
 import {
+    ASSISTANT_UNDO_GLOBAL_STORAGE_KEY,
+    createExtensionDataUndoAdapter,
     createUndoKindDispatcher,
+    isChatBoundUndoRecord,
+    resolveCurrentChatKey,
     UndoStore,
     type UndoExecutor,
     type UndoRevertResult,
@@ -178,6 +183,8 @@ export interface AssistantRunnerOptions {
     updateSettings?: (updater: (prev: Settings) => Settings) => Promise<Settings> | Settings;
     resolveConnection?: (connectionId: string) => ApiConnection | undefined;
     getActiveTarget?: () => MessageTarget;
+    /** Optional provider returning a stable identifier for the active ST chat (for cross-chat Undo safety). */
+    getChatKey?: () => string | null | undefined;
     getVariableSchema?: () => DynamicVariableSchema | undefined;
     getStatusSnapshot?: () => Record<string, unknown>;
     extraTools?: readonly AssistantToolDefinition[];
@@ -721,10 +728,11 @@ export function createAssistantUndoExecutor(deps: {
     store: ChatDataStore;
     vfs: VirtualFileSystem;
     updateSettings?: (updater: (prev: Settings) => Settings) => Promise<Settings> | Settings;
+    getChatKey?: () => string | null | undefined;
 }): UndoExecutor {
-    const { bridge, store, vfs, updateSettings } = deps;
+    const { bridge, store, vfs, updateSettings, getChatKey } = deps;
 
-    return createUndoKindDispatcher({
+    const dispatcher = createUndoKindDispatcher({
         chat_message: async (record: UndoRecord) => {
             const snap = record.snapshot;
             const action = snap.action;
@@ -1365,6 +1373,18 @@ export function createAssistantUndoExecutor(deps: {
             throw new Error(`Unsupported st_setting undo action: "${String(action)}".`);
         },
     });
+
+    return async (record: UndoRecord): Promise<void> => {
+        if (record.chatKey && isChatBoundUndoRecord(record)) {
+            const currentChatKey = resolveCurrentChatKey(bridge, getChatKey);
+            if (currentChatKey && currentChatKey !== record.chatKey) {
+                throw new Error(
+                    `无法跨聊天撤销此记录：该操作绑定于原聊天（${record.chatKey}），当前聊天为（${currentChatKey}）。请先切换回原聊天后再执行撤销。`,
+                );
+            }
+        }
+        await dispatcher(record);
+    };
 }
 
 /**
@@ -1393,6 +1413,7 @@ export class AssistantRunner {
     ) => Promise<Settings> | Settings;
     private readonly customConnectionResolver?: (connectionId: string) => ApiConnection | undefined;
     private readonly activeTargetProvider?: () => MessageTarget;
+    private readonly chatKeyProvider?: () => string | null | undefined;
     private readonly variableSchemaProvider?: () => DynamicVariableSchema | undefined;
     private readonly statusSnapshotProvider?: () => Record<string, unknown>;
     private readonly maxToolResultBytes?: number;
@@ -1406,6 +1427,7 @@ export class AssistantRunner {
 
     private readonly listeners = new Set<() => void>();
     private readonly activeControllers = new Map<string, AbortController>();
+    private readonly activeTurnInterruptHandlers = new Map<string, () => void>();
     private readonly suspendedApprovals = new Map<string, SuspendedApprovalRound>();
     private readonly compactingSessions = new Set<string>();
     private chatEpoch = 0;
@@ -1436,7 +1458,13 @@ export class AssistantRunner {
                 now: options.now,
             });
         this.approvalGate = options.approvalGate ?? new ApprovalGate({ now: options.now });
-        this.undoStore = options.undoStore ?? new UndoStore({ now: options.now });
+        this.chatKeyProvider = options.getChatKey;
+        this.undoStore =
+            options.undoStore
+            ?? new UndoStore({
+                getCurrentChatKey: () => resolveCurrentChatKey(this.bridge, this.chatKeyProvider),
+                now: options.now,
+            });
         this.spillStore = options.spillStore ?? new TransientToolSpillStore();
         this.maxToolResultBytes = options.maxToolResultBytes;
         this.compactionSummaryTimeoutMs = Math.max(
@@ -1514,6 +1542,7 @@ export class AssistantRunner {
             store: this.store,
             vfs: this.vfs,
             updateSettings: this.settingsUpdater,
+            getChatKey: this.chatKeyProvider,
         });
     }
 
@@ -1535,10 +1564,22 @@ export class AssistantRunner {
 
     /**
      * Reset all in-flight runs, pending approvals, and spill caches when SillyTavern
-     * switches chats, bumping `chatEpoch` so aborted turns cannot write into the new chat.
+     * switches chats. For globally persisted (`'extension_data'`) sessions, active runs
+     * synchronously persist a resumable `interruptedCheckpoint ('user_stop')` on the
+     * global session before aborting old-chat tool flight; for chat-scoped `'metadata'`
+     * sessions, bumping `chatEpoch` prevents stale writes into the new chat's metadata.
      */
     public onChatChanged(): void {
         this.chatEpoch += 1;
+        if (this.sessionStore.getPersistenceMode() === 'extension_data') {
+            for (const handler of Array.from(this.activeTurnInterruptHandlers.values())) {
+                try {
+                    handler();
+                } catch {
+                    // Best-effort global checkpoint preservation on chat switch.
+                }
+            }
+        }
         this.abort();
         this.clearSpillStore();
         this.approvalGate.clear();
@@ -1547,7 +1588,8 @@ export class AssistantRunner {
     }
 
     private async flushDurableState(expectedEpoch?: number): Promise<void> {
-        if (expectedEpoch !== undefined && this.chatEpoch !== expectedEpoch) {
+        const isGlobal = this.sessionStore.getPersistenceMode() === 'extension_data';
+        if (!isGlobal && expectedEpoch !== undefined && this.chatEpoch !== expectedEpoch) {
             return;
         }
         if (
@@ -2189,7 +2231,9 @@ export class AssistantRunner {
 
         const cleanupExternalSignal = this.linkExternalSignal(controller, options.signal);
         const turnChatEpoch = this.chatEpoch;
+        const isGlobalSessionStore = this.sessionStore.getPersistenceMode() === 'extension_data';
         const isStaleChat = (): boolean => this.chatEpoch !== turnChatEpoch;
+        let checkpointSavedOnChatChange = false;
 
         const resume = config.resumeState;
         if (!resume) {
@@ -2354,9 +2398,9 @@ export class AssistantRunner {
 
         const syncAssistantBubble = (
             patch?: Partial<AssistantMessage>,
-            syncOptions?: { streamingDelta?: boolean },
+            syncOptions?: { streamingDelta?: boolean; allowOnStaleChat?: boolean },
         ): void => {
-            if (isStaleChat()) {
+            if (isStaleChat() && !syncOptions?.allowOnStaleChat) {
                 return;
             }
             const activity = buildActivity();
@@ -2417,8 +2461,9 @@ export class AssistantRunner {
         const saveCheckpoint = (
             reason: AssistantInterruptedCheckpoint['reason'],
             extra?: { errorMessage?: string },
+            saveOptions?: { allowOnStaleChat?: boolean },
         ): void => {
-            if (isStaleChat()) {
+            if (isStaleChat() && !saveOptions?.allowOnStaleChat) {
                 return;
             }
             const bubbleBaseContent = contentBuffer.slice(0, committedContentPrefixLen);
@@ -2438,6 +2483,34 @@ export class AssistantRunner {
                 createdAt: this.now(),
             });
         };
+
+        const chatChangeInterruptHandler = (): void => {
+            if (!isGlobalSessionStore || checkpointSavedOnChatChange) {
+                return;
+            }
+            const latestSession = this.sessionStore.getSession(sessionId);
+            if (!latestSession) {
+                return;
+            }
+            if (latestSession.messages[latestSession.messages.length - 1]?.id !== assistantMessageId) {
+                return;
+            }
+            checkpointSavedOnChatChange = true;
+            activeRetryStatus = undefined;
+            saveCheckpoint('user_stop', undefined, { allowOnStaleChat: true });
+            syncAssistantBubble(
+                {
+                    interrupted: true,
+                    errorCode: 'user_stop',
+                    canContinue: true,
+                    retryStatus: undefined,
+                },
+                { allowOnStaleChat: true },
+            );
+        };
+        if (isGlobalSessionStore) {
+            this.activeTurnInterruptHandlers.set(sessionId, chatChangeInterruptHandler);
+        }
 
         try {
             const currentSession = this.sessionStore.getSession(sessionId) ?? session;
@@ -3763,6 +3836,10 @@ export class AssistantRunner {
         } catch (error) {
             activeRetryStatus = undefined;
             if (isStaleChat()) {
+                if (isGlobalSessionStore) {
+                    chatChangeInterruptHandler();
+                    await this.flushDurableStateSafe();
+                }
                 return canonicalClone(assistantMessage);
             }
             if (
@@ -3802,6 +3879,9 @@ export class AssistantRunner {
             throw new Error(redactedErr);
         } finally {
             cleanupExternalSignal();
+            if (this.activeTurnInterruptHandlers.get(sessionId) === chatChangeInterruptHandler) {
+                this.activeTurnInterruptHandlers.delete(sessionId);
+            }
             if (this.activeControllers.get(sessionId) === controller) {
                 this.activeControllers.delete(sessionId);
             }
@@ -4475,10 +4555,18 @@ export class AssistantRunner {
 
     /**
      * `AssistantRuntimeBridge.applyUndo` adapter delegating to `undo(undoId)`.
+     * Throws on executor failures (e.g. cross-chat undo guard) so the UI surfaces
+     * the exact blocking reason instead of showing a false success toast.
      */
     public async applyUndo(undoId: string): Promise<UndoRecord | null> {
         const result = await this.undo(undoId);
-        return result.ok ? (result.record ?? null) : null;
+        if (!result.ok) {
+            if (result.status === 'failed') {
+                throw new Error(result.error ?? `Undo failed for "${undoId}".`);
+            }
+            return null;
+        }
+        return result.record ?? null;
     }
 
     // ========================================================================
@@ -4926,6 +5014,7 @@ export class AssistantRunner {
         target: MessageTarget;
         signal: AbortSignal;
     }): AssistantToolContext {
+        const chatKey = resolveCurrentChatKey(this.bridge, this.chatKeyProvider) ?? undefined;
         return {
             sessionId: params.session.id,
             toolCallId: params.toolCallId,
@@ -4941,6 +5030,7 @@ export class AssistantRunner {
             getLatestSettings: this.settingsProvider,
             ...(this.settingsUpdater ? { updateSettings: this.settingsUpdater } : {}),
             target: params.target,
+            ...(chatKey ? { chatKey } : {}),
             signal: params.signal,
             getVariableSchema: this.variableSchemaProvider,
             captureUndo: true,
@@ -5194,4 +5284,63 @@ export class AssistantRunner {
             }
         }
     }
+}
+
+export interface GlobalAssistantRuntimeHandle {
+    runner: AssistantRunner;
+    sessionStore: AssistantSessionStore;
+    trajectoryStore: TrajectoryStore;
+    undoStore: UndoStore;
+    /** Hydrate global undo records, Workbench sessions, and `assistant:*` trajectories (plus legacy chat migration). */
+    load: () => Promise<void>;
+}
+
+/**
+ * Factory creating a globally-persisted Workbench runtime (`extension_data` storage for
+ * sessions, dedicated `assistantTrajectoryStore`, and global `UndoStore` with cross-chat guards)
+ * so SillyTavern `CHAT_CHANGED` events never wipe Workbench sessions or `assistant:<id>` trajectories.
+ */
+export function createGlobalAssistantRuntime(
+    options: Omit<AssistantRunnerOptions, 'trajectoryStore' | 'sessionStore' | 'undoStore'> & {
+        trajectoryStore?: TrajectoryStore;
+        undoStore?: UndoStore;
+        storageKey?: string;
+        trajectoryStorageKey?: string;
+    },
+): GlobalAssistantRuntimeHandle {
+    const assistantTrajectoryStore = options.trajectoryStore ?? new TrajectoryStore();
+    const undoStore =
+        options.undoStore
+        ?? new UndoStore({
+            persistence: createExtensionDataUndoAdapter(
+                (key, fallback) => options.bridge.loadExtensionData(key, fallback),
+                (key, value) => options.bridge.saveExtensionData(key, value),
+            ),
+            storageKey: ASSISTANT_UNDO_GLOBAL_STORAGE_KEY,
+            getCurrentChatKey: () => resolveCurrentChatKey(options.bridge, options.getChatKey),
+            now: options.now,
+        });
+    const sessionStore = createGlobalAssistantSessionStore({
+        bridge: options.bridge,
+        trajectoryStore: assistantTrajectoryStore,
+        storageKey: options.storageKey,
+        trajectoryStorageKey: options.trajectoryStorageKey,
+        now: options.now,
+    });
+    const runner = new AssistantRunner({
+        ...options,
+        trajectoryStore: assistantTrajectoryStore,
+        sessionStore,
+        undoStore,
+    });
+    return {
+        runner,
+        sessionStore,
+        trajectoryStore: assistantTrajectoryStore,
+        undoStore,
+        load: async () => {
+            await undoStore.load();
+            await sessionStore.load();
+        },
+    };
 }

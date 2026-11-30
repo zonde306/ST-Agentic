@@ -42,6 +42,7 @@ import {
     type AssistantToolContext,
     type AssistantToolDefinition,
 } from './tools-chat';
+import { isChatBoundUndoRecord, resolveCurrentChatKey } from './undo-store';
 
 const JSON_PATCH_OP_SCHEMA = z.object({
     op: z.enum(['add', 'remove', 'replace', 'move', 'copy', 'test']),
@@ -515,6 +516,18 @@ async function captureVfsSnapshot(
     };
 }
 
+function resolveChatBoundKey(
+    ctx: AssistantToolContext,
+    kind: Parameters<typeof isChatBoundUndoRecord>[0]['kind'],
+    snapshot: Record<string, unknown>,
+): string | undefined {
+    if (!isChatBoundUndoRecord({ kind, snapshot })) {
+        return undefined;
+    }
+    const key = ctx.chatKey?.trim() || resolveCurrentChatKey(ctx.bridge) || undefined;
+    return key;
+}
+
 function recordVfsUndo(
     ctx: AssistantToolContext,
     toolName: string,
@@ -524,6 +537,14 @@ function recordVfsUndo(
     if (ctx.captureUndo === false) {
         return undefined;
     }
+    const undoSnapshot = {
+        path: snapshot.path,
+        existed: snapshot.existed,
+        hadOverride: snapshot.hadOverride,
+        isLorebook: snapshot.path.startsWith('/lorebooks/'),
+        previousContent: snapshot.previousContent,
+    };
+    const chatKey = resolveChatBoundKey(ctx, 'vfs_file', undoSnapshot);
     const rec = ctx.undoStore.push({
         sessionId: ctx.sessionId,
         toolCallId: ctx.toolCallId,
@@ -535,14 +556,9 @@ function recordVfsUndo(
             ? truncateSummary(snapshot.previousContent ?? '')
             : '(file did not exist)',
         afterSummary: truncateSummary(afterContent),
-        snapshot: {
-            path: snapshot.path,
-            existed: snapshot.existed,
-            hadOverride: snapshot.hadOverride,
-            isLorebook: snapshot.path.startsWith('/lorebooks/'),
-            previousContent: snapshot.previousContent,
-        },
+        snapshot: undoSnapshot,
         target: ctx.target,
+        ...(chatKey ? { chatKey } : {}),
     });
     return rec.id;
 }
@@ -636,6 +652,11 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                 updated = await adapter.patch(args.json_patch, { scope });
             }
 
+            const varUndoSnapshot = {
+                previousVars: beforeVars,
+                scope,
+            };
+            const varChatKey = resolveChatBoundKey(ctx, 'variables', varUndoSnapshot);
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -648,11 +669,9 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                         scope: `vfs:${filePath}`,
                         beforeSummary: truncateSummary(JSON.stringify(beforeVars)),
                         afterSummary: truncateSummary(JSON.stringify(updated)),
-                        snapshot: {
-                            previousVars: beforeVars,
-                            scope,
-                        },
+                        snapshot: varUndoSnapshot,
                         target: ctx.target,
+                        ...(varChatKey ? { chatKey: varChatKey } : {}),
                     }).id;
 
             return finalizeMutationToolResult(
@@ -960,6 +979,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                 swipeId: created.swipeId ?? 0,
             };
 
+            const createChatKey = resolveChatBoundKey(ctx, 'chat_message', { action: 'create' });
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -983,6 +1003,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                               syncTrajectory,
                           },
                           target,
+                          ...(createChatKey ? { chatKey: createChatKey } : {}),
                       }).id;
 
             return finalizeMutationToolResult(
@@ -1067,6 +1088,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                 ctx.trajectoryStore.restoreBeforeMessage(target.messageId, DEFAULT_MAIN_AGENT_ID);
             }
 
+            const editChatKey = resolveChatBoundKey(ctx, 'chat_message', { action: 'edit' });
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -1087,6 +1109,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                             syncTrajectory,
                         },
                         target,
+                        ...(editChatKey ? { chatKey: editChatKey } : {}),
                     }).id;
 
             return finalizeMutationToolResult(
@@ -1241,6 +1264,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                               .join(' | '),
                       );
 
+            const deleteChatKey = resolveChatBoundKey(ctx, 'chat_message', { action: 'delete' });
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -1266,6 +1290,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                               messageId: firstRemoved.messageId,
                               swipeId: firstRemoved.snapshot.swipeId ?? 0,
                           },
+                          ...(deleteChatKey ? { chatKey: deleteChatKey } : {}),
                       }).id;
 
             return finalizeMutationToolResult(
@@ -1332,6 +1357,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                 );
             }
 
+            const toggleChatKey = resolveChatBoundKey(ctx, 'chat_message', { action: 'toggle_hide' });
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -1351,6 +1377,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                             newHidden: args.hidden,
                         },
                         target,
+                        ...(toggleChatKey ? { chatKey: toggleChatKey } : {}),
                     }).id;
 
             return finalizeMutationToolResult(
@@ -1410,6 +1437,9 @@ export function createAdjustTools(): AssistantToolDefinition[] {
             );
             await ctx.bridge.refreshMessageView(target);
 
+            const overrideChatKey = resolveChatBoundKey(ctx, 'chat_message', {
+                action: 'override_display',
+            });
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -1430,6 +1460,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                             previousOverrideSource: prev?.source ?? null,
                         },
                         target,
+                        ...(overrideChatKey ? { chatKey: overrideChatKey } : {}),
                     }).id;
 
             return finalizeMutationToolResult(
@@ -1510,6 +1541,9 @@ export function createAdjustTools(): AssistantToolDefinition[] {
             const before = readAuthorsNoteWithFallback(ctx);
             const after = await writeAuthorsNoteWithFallback(ctx, patch);
 
+            const noteChatKey = resolveChatBoundKey(ctx, 'chat_message', {
+                action: 'chat_authors_note',
+            });
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -1528,6 +1562,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                               nextNote: canonicalClone(after),
                           },
                           target: ctx.target,
+                          ...(noteChatKey ? { chatKey: noteChatKey } : {}),
                       }).id;
 
             return finalizeMutationToolResult(
@@ -1634,6 +1669,9 @@ export function createAdjustTools(): AssistantToolDefinition[] {
             if (args.scenario !== undefined) fileRefs.push('/chat/character/scenario.md');
             if (args.mes_example !== undefined) fileRefs.push('/chat/character/example_dialogue.md');
 
+            const charOverrideChatKey = resolveChatBoundKey(ctx, 'chat_message', {
+                action: 'chat_char_override',
+            });
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -1652,6 +1690,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                               patchedKeys: touchedKeys,
                           },
                           target: ctx.target,
+                          ...(charOverrideChatKey ? { chatKey: charOverrideChatKey } : {}),
                       }).id;
 
             return finalizeMutationToolResult(
@@ -1742,6 +1781,9 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                 );
             }
 
+            const bindChatKey = resolveChatBoundKey(ctx, 'worldinfo', {
+                action: 'wi_bind_chat_book',
+            });
             const undoId =
                 ctx.captureUndo === false
                     ? undefined
@@ -1763,6 +1805,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                               created,
                           },
                           target: ctx.target,
+                          ...(bindChatKey ? { chatKey: bindChatKey } : {}),
                       }).id;
 
             return finalizeMutationToolResult(
