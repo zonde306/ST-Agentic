@@ -23,7 +23,6 @@ import {
     type Layer1TurnGroup,
     TrajectoryStore,
     type TrajectoryMessageTransformState,
-    applyIngestRegexText,
     buildAutoPromptMacroOverrides,
     buildSideGenMacroOverrides,
     estimateRequestTokens,
@@ -35,6 +34,7 @@ import {
 } from '@/core/context';
 import {
     RegexPipeline,
+    applyRegexRules,
     applyRegexRulesWithReport,
     type RegexSender,
 } from '@/core/regex';
@@ -1233,9 +1233,13 @@ export class SideGenService implements ToolSideGenApi {
         const nextChunk = prevChunk + 1;
         const maxArchiveTurns = turns.length - 1;
 
+        const cleanedArchivableTurns = this.cleanTurnsForCompaction(
+            turns.slice(0, maxArchiveTurns),
+        );
+
         let chosenArchiveCount = 1;
         while (chosenArchiveCount < maxArchiveTurns) {
-            const previewArchived = turns.slice(0, chosenArchiveCount);
+            const previewArchived = cleanedArchivableTurns.slice(0, chosenArchiveCount);
             const previewRetained = turns.slice(chosenArchiveCount).flatMap((t) => t.messages);
             const previewSummary = buildDeterministicSideSummary(
                 nextChunk,
@@ -1253,7 +1257,7 @@ export class SideGenService implements ToolSideGenApi {
             chosenArchiveCount += 1;
         }
 
-        const archivedTurns = turns.slice(0, chosenArchiveCount);
+        const archivedTurns = cleanedArchivableTurns.slice(0, chosenArchiveCount);
         const retainedTurns = turns.slice(chosenArchiveCount);
 
         let summaryText: string;
@@ -2523,7 +2527,65 @@ export class SideGenService implements ToolSideGenApi {
         text: string,
         sender: Extract<RegexSender, 'user' | 'assistant'>,
     ): string {
-        return applyIngestRegexText(text, sender, this.resolveRegexSource());
+        if (!text) {
+            return text;
+        }
+        const regex = this.resolveRegexSource();
+        if (!regex) {
+            return text;
+        }
+        return regex instanceof RegexPipeline
+            ? regex.run(text, { stage: 'ingest', sender, scope: 'sidegen' })
+            : applyRegexRules(text, regex, { stage: 'ingest', sender, scope: 'sidegen' });
+    }
+
+    private applyCompactRegex(
+        text: string,
+        sender: Extract<RegexSender, 'user' | 'assistant'>,
+    ): string {
+        if (!text) {
+            return text;
+        }
+        const regex = this.resolveRegexSource();
+        if (!regex) {
+            return text;
+        }
+        return regex instanceof RegexPipeline
+            ? regex.run(text, { stage: 'compact', sender, scope: 'sidegen' })
+            : applyRegexRules(text, regex, { stage: 'compact', sender, scope: 'sidegen' });
+    }
+
+    private cleanTurnsForCompaction(turns: readonly Layer1TurnGroup[]): Layer1TurnGroup[] {
+        return turns.map((turn) => ({
+            ...turn,
+            messages: turn.messages.map((msg) => {
+                if (msg.role !== 'user' && msg.role !== 'assistant') {
+                    return msg;
+                }
+                const sender: Extract<RegexSender, 'user' | 'assistant'> =
+                    msg.role === 'user' ? 'user' : 'assistant';
+                if (typeof msg.content === 'string') {
+                    const cleaned = this.applyCompactRegex(msg.content, sender);
+                    return cleaned === msg.content ? msg : { ...msg, content: cleaned };
+                }
+                if (Array.isArray(msg.content)) {
+                    let changed = false;
+                    const nextParts = msg.content.map((part) => {
+                        if (part.type !== 'text') {
+                            return part;
+                        }
+                        const cleaned = this.applyCompactRegex(part.text, sender);
+                        if (cleaned !== part.text) {
+                            changed = true;
+                            return { ...part, text: cleaned };
+                        }
+                        return part;
+                    });
+                    return changed ? { ...msg, content: nextParts } : msg;
+                }
+                return msg;
+            }),
+        }));
     }
 
     private applyDisplayRegex(
@@ -2538,8 +2600,8 @@ export class SideGenService implements ToolSideGenApi {
             return text;
         }
         const report = regex instanceof RegexPipeline
-            ? regex.runWithReport(text, { stage: 'display', sender })
-            : applyRegexRulesWithReport(text, regex, { stage: 'display', sender });
+            ? regex.runWithReport(text, { stage: 'display', sender, scope: 'sidegen' })
+            : applyRegexRulesWithReport(text, regex, { stage: 'display', sender, scope: 'sidegen' });
         if (report.appliedRuleIds.length === 0) {
             return text;
         }

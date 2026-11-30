@@ -176,6 +176,8 @@ export interface TriggerRule {
 
 export type RegexStage = 'display' | 'ingest' | 'lore_read' | 'compact';
 
+export type RegexScope = 'main' | 'workbench' | 'sidegen';
+
 export interface RegexRule {
     id: string;
     name: string;
@@ -187,6 +189,11 @@ export interface RegexRule {
      * When present and non-empty, the rule executes in every listed stage.
      */
     stages?: RegexStage[];
+    /**
+     * Dialogue execution scope for `display`/`ingest`/`compact` stages.
+     * Defaults to `'main'` when omitted. Rules executing in `lore_read` are unaffected by scope.
+     */
+    scope?: RegexScope;
     applyToUser: boolean;
     applyToAssistant: boolean;
     enabled: boolean;

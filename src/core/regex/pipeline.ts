@@ -1,4 +1,4 @@
-import type { RegexRule, RegexStage } from '../types';
+import type { RegexRule, RegexScope, RegexStage } from '../types';
 import {
     compileRegexPattern,
     shouldApplyRegexRule,
@@ -10,7 +10,28 @@ import {
 export interface RegexExecutionOptions {
     stage: RegexStage;
     sender?: RegexSender;
+    /**
+     * Active dialogue scope (`'main' | 'workbench' | 'sidegen'`), defaulting to `'main'`.
+     * Ignored for `stage === 'lore_read'` so World Info lore rules remain scope-agnostic.
+     */
+    scope?: RegexScope;
     onError?: (rule: RegexRule, error: string) => void;
+}
+
+/**
+ * Determine whether a regex rule matches the active dialogue scope.
+ * Rules executing in `lore_read` are unaffected by dialogue scope; for `display`,
+ * `ingest`, and `compact`, omitted rule/execution scopes default to `'main'`.
+ */
+export function ruleMatchesScope(
+    rule: Pick<RegexRule, 'scope'>,
+    stage: RegexStage,
+    scope: RegexScope = 'main',
+): boolean {
+    if (stage === 'lore_read') {
+        return true;
+    }
+    return (rule.scope ?? 'main') === scope;
 }
 
 /** Outcome of executing a single compiled regex rule against input text. */
@@ -113,6 +134,9 @@ export function applyRegexRulesWithReport(
 
     for (const rule of rules) {
         if (!shouldApplyRegexRule(rule, options.stage, options.sender)) {
+            continue;
+        }
+        if (!ruleMatchesScope(rule, options.stage, options.scope ?? 'main')) {
             continue;
         }
 

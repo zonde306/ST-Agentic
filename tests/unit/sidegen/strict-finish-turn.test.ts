@@ -540,6 +540,7 @@ describe('SideGenService — A1.3 Async Custom/EJS Prompts, Transparent finish_t
                 pattern: '/\\s*\\[OOC:[^\\]]*\\]/g',
                 replace: '',
                 stage: 'ingest',
+                scope: 'sidegen',
                 applyToUser: true,
                 applyToAssistant: false,
                 enabled: true,
@@ -550,6 +551,7 @@ describe('SideGenService — A1.3 Async Custom/EJS Prompts, Transparent finish_t
                 pattern: '/<!--\\s*status:[\\s\\S]*?-->/g',
                 replace: '',
                 stage: 'ingest',
+                scope: 'sidegen',
                 applyToUser: false,
                 applyToAssistant: true,
                 enabled: true,
@@ -560,6 +562,7 @@ describe('SideGenService — A1.3 Async Custom/EJS Prompts, Transparent finish_t
                 pattern: '/<think>[\\s\\S]*?<\\/think>/g',
                 replace: '',
                 stage: 'ingest',
+                scope: 'sidegen',
                 applyToUser: false,
                 applyToAssistant: true,
                 enabled: true,
@@ -570,6 +573,7 @@ describe('SideGenService — A1.3 Async Custom/EJS Prompts, Transparent finish_t
                 pattern: '/<think>([\\s\\S]*?)<\\/think>/g',
                 replace: '[思考($1) · {{user}}]',
                 stage: 'display',
+                scope: 'sidegen',
                 applyToUser: false,
                 applyToAssistant: true,
                 enabled: true,
@@ -580,7 +584,30 @@ describe('SideGenService — A1.3 Async Custom/EJS Prompts, Transparent finish_t
                 pattern: '/<!--\\s*status:([\\s\\S]*?)\\s*-->/g',
                 replace: '[状态:$1]',
                 stage: 'display',
+                scope: 'sidegen',
                 applyToUser: false,
+                applyToAssistant: true,
+                enabled: true,
+            },
+            // Main-scope and workbench-scope rules MUST NOT run inside SideGen (#14)
+            {
+                id: 'rx_main_only_should_not_run',
+                name: 'Main scope rule (implicit main)',
+                pattern: '/码头/g',
+                replace: 'MAIN_LEAK',
+                stage: 'display',
+                applyToUser: true,
+                applyToAssistant: true,
+                enabled: true,
+            },
+            {
+                id: 'rx_workbench_only_should_not_run',
+                name: 'Workbench scope rule',
+                pattern: '/暗号/g',
+                replace: 'WB_LEAK',
+                stage: 'ingest',
+                scope: 'workbench',
+                applyToUser: true,
                 applyToAssistant: true,
                 enabled: true,
             },
@@ -709,6 +736,7 @@ describe('SideGenService — A1.3 Async Custom/EJS Prompts, Transparent finish_t
             pattern: '暗号',
             replace: 'MASKED',
             stage: 'ingest',
+            scope: 'sidegen',
             applyToUser: true,
             applyToAssistant: true,
             enabled: true,
@@ -738,5 +766,63 @@ describe('SideGenService — A1.3 Async Custom/EJS Prompts, Transparent finish_t
         const plainLayer1 = plainTrajectory.getMessages(toSideThreadId('side:rx-plain'));
         expect(plainLayer1[0].content).toBe('你好');
         expect(plainLayer1[1].content).toBe('完毕');
+    });
+
+    it('applies only sidegen-scoped compact regex during SideGen compaction (#14)', async () => {
+        const regexRules: RegexRule[] = [
+            {
+                id: 'rx_side_compact',
+                name: 'Strip sidegen compact tag',
+                pattern: '/<side-compact>[\\s\\S]*?<\\/side-compact>/g',
+                replace: '',
+                stage: 'compact',
+                scope: 'sidegen',
+                applyToUser: true,
+                applyToAssistant: true,
+                enabled: true,
+            },
+            {
+                id: 'rx_main_compact_ignored',
+                name: 'Main compact rule ignored by SideGen',
+                pattern: '/KEEP_MAIN/g',
+                replace: 'STRIPPED_BY_MAIN',
+                stage: 'compact',
+                scope: 'main',
+                applyToUser: true,
+                applyToAssistant: true,
+                enabled: true,
+            },
+        ];
+
+        const { service, trajectoryStore } = createSideGenHarness(
+            [
+                { content: '第一轮答复 <side-compact>冗余元数据</side-compact> KEEP_MAIN' },
+                { content: '第二轮答复 保留最新' },
+            ],
+            {
+                connection: { strictToolLoop: false, stream: false },
+                regexRules,
+            },
+        );
+
+        await service.createSession({
+            id: 'side:compact-scope',
+            title: '压缩作用域测试',
+            systemPrompt: '系统',
+        });
+
+        await service.send('side:compact-scope', '第一轮提问 <side-compact>用户噪点</side-compact>');
+        await service.send('side:compact-scope', '第二轮提问');
+
+        const compactRes = await service.compactSession('side:compact-scope');
+        expect(compactRes.compacted).toBe(true);
+
+        const compactedMsgs = trajectoryStore.getMessages(toSideThreadId('side:compact-scope'));
+        const summaryHeader = String(compactedMsgs[0]?.content ?? '');
+        expect(summaryHeader).toContain('第一轮答复');
+        expect(summaryHeader).toContain('KEEP_MAIN');
+        expect(summaryHeader).not.toContain('冗余元数据');
+        expect(summaryHeader).not.toContain('用户噪点');
+        expect(summaryHeader).not.toContain('STRIPPED_BY_MAIN');
     });
 });

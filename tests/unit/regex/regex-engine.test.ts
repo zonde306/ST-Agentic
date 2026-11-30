@@ -6,6 +6,7 @@ import {
     applyRegexRulesWithReport,
     compileRegexPattern,
     RegexPipeline,
+    ruleMatchesScope,
     ruleMatchesStage,
     shouldApplyRegexRule,
     testRegexRule,
@@ -333,5 +334,99 @@ describe('src/core/regex engine', () => {
         });
         expect(preset.regexRules[0]?.stage).toBe('compact');
         expect(preset.regexRules[0]?.stages).toEqual(['compact', 'display']);
+    });
+
+    it('isolates display/ingest/compact rules by RegexScope while keeping lore_read scope-agnostic (#14)', () => {
+        const mainImplicitRule = makeRule({
+            id: 'rx_main_default',
+            stage: 'display',
+            pattern: '/\\[MAIN\\]/g',
+            replace: '(M)',
+            applyToAssistant: true,
+        });
+        const workbenchRule = makeRule({
+            id: 'rx_workbench',
+            stage: 'display',
+            scope: 'workbench',
+            pattern: '/\\[WB\\]/g',
+            replace: '(W)',
+            applyToAssistant: true,
+        });
+        const sidegenIngestRule = makeRule({
+            id: 'rx_sidegen_ingest',
+            stage: 'ingest',
+            scope: 'sidegen',
+            pattern: '/\\[SG_IN\\]/g',
+            replace: '(SI)',
+            applyToUser: true,
+            applyToAssistant: true,
+        });
+        const sidegenCompactRule = makeRule({
+            id: 'rx_sidegen_compact',
+            stage: 'compact',
+            scope: 'sidegen',
+            pattern: '/\\[SG_CMP\\]/g',
+            replace: '',
+            applyToAssistant: true,
+        });
+        const loreReadRule = makeRule({
+            id: 'rx_lore_scoped',
+            stage: 'lore_read',
+            scope: 'workbench',
+            pattern: '/<!--lore-->/g',
+            replace: '',
+            applyToUser: false,
+            applyToAssistant: false,
+        });
+
+        expect(ruleMatchesScope(mainImplicitRule, 'display')).toBe(true);
+        expect(ruleMatchesScope(mainImplicitRule, 'display', 'main')).toBe(true);
+        expect(ruleMatchesScope(mainImplicitRule, 'display', 'workbench')).toBe(false);
+        expect(ruleMatchesScope(mainImplicitRule, 'display', 'sidegen')).toBe(false);
+        expect(ruleMatchesScope(workbenchRule, 'display', 'workbench')).toBe(true);
+        expect(ruleMatchesScope(workbenchRule, 'display', 'main')).toBe(false);
+        expect(ruleMatchesScope(sidegenCompactRule, 'compact', 'sidegen')).toBe(true);
+        expect(ruleMatchesScope(sidegenCompactRule, 'compact', 'main')).toBe(false);
+        // lore_read is always unaffected by dialogue scope
+        expect(ruleMatchesScope(loreReadRule, 'lore_read', 'main')).toBe(true);
+        expect(ruleMatchesScope(loreReadRule, 'lore_read', 'sidegen')).toBe(true);
+        expect(ruleMatchesScope(loreReadRule, 'lore_read', 'workbench')).toBe(true);
+
+        const rules = [
+            mainImplicitRule,
+            workbenchRule,
+            sidegenIngestRule,
+            sidegenCompactRule,
+            loreReadRule,
+        ];
+        const pipeline = new RegexPipeline(rules);
+
+        const sample = '[MAIN] [WB] [SG_IN] [SG_CMP] <!--lore-->';
+
+        // Default execution scope is 'main'
+        expect(pipeline.run(sample, { stage: 'display', sender: 'assistant' })).toBe(
+            '(M) [WB] [SG_IN] [SG_CMP] <!--lore-->',
+        );
+        // Explicit 'workbench' scope runs ONLY workbench rule
+        expect(
+            pipeline.run(sample, { stage: 'display', sender: 'assistant', scope: 'workbench' }),
+        ).toBe('[MAIN] (W) [SG_IN] [SG_CMP] <!--lore-->');
+        // Explicit 'sidegen' scope skips main/workbench display rules, runs sidegen ingest/compact
+        expect(
+            pipeline.run(sample, { stage: 'display', sender: 'assistant', scope: 'sidegen' }),
+        ).toBe(sample);
+        expect(
+            pipeline.run(sample, { stage: 'ingest', sender: 'user', scope: 'sidegen' }),
+        ).toBe('[MAIN] [WB] (SI) [SG_CMP] <!--lore-->');
+        expect(
+            pipeline.run(sample, { stage: 'compact', sender: 'assistant', scope: 'sidegen' }),
+        ).toBe('[MAIN] [WB] [SG_IN]  <!--lore-->');
+        // lore_read ignores dialogue scope regardless of passed scope
+        expect(
+            pipeline.run(sample, { stage: 'lore_read', sender: 'lore', scope: 'main' }),
+        ).toBe('[MAIN] [WB] [SG_IN] [SG_CMP] ');
+        expect(
+            pipeline.run(sample, { stage: 'lore_read', sender: 'lore', scope: 'sidegen' }),
+        ).toBe('[MAIN] [WB] [SG_IN] [SG_CMP] ');
     });
 });
