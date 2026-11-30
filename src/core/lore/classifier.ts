@@ -4,6 +4,7 @@ import {
     extractIfConditions,
     isEjsForceDisabledEntry,
     isEjsSpecialEntry,
+    parseFileDecorator,
 } from './decorators';
 
 /** SillyTavern World Info insertion position constants. */
@@ -163,11 +164,16 @@ export function buildLoreOverrideKey(world: string, uid: number | string): strin
     return `${world}/${String(uid)}`;
 }
 
-/** Build the canonical VFS path for a World Info entry (`/lorebooks/...` or `/skills/...`). */
+/** Build the canonical VFS path for a World Info entry (custom `@@file`, `/skills/...`, or `/lorebooks/...`). */
 export function buildLoreVfsPath(
     entry: Pick<RawLoreEntry, 'world' | 'uid' | 'comment'>,
     decorators: readonly ParsedDecorator[] = [],
 ): string {
+    const fileSpec = parseFileDecorator(decorators);
+    if (fileSpec) {
+        return fileSpec.path;
+    }
+
     const skillDecorator = decorators.find((d) => d.name === '@@skill');
     if (skillDecorator) {
         const rawSkillName = skillDecorator.args[0]?.trim() || entry.comment || `skill-${entry.uid}`;
@@ -308,12 +314,14 @@ export function buildCoreManifest(options: CoreManifestOptions): CoreManifestRes
     }
     charEntries.sort((a, b) => a.path.localeCompare(b.path));
 
-    const sortedCoreEntries = [...options.coreEntries].sort(
-        (a, b) =>
-            b.entry.order - a.entry.order
-            || a.entry.world.localeCompare(b.entry.world)
-            || a.entry.uid - b.entry.uid,
-    );
+    const sortedCoreEntries = [...options.coreEntries]
+        .filter((item) => parseFileDecorator(item.decorators)?.perm !== 'w')
+        .sort(
+            (a, b) =>
+                b.entry.order - a.entry.order
+                || a.entry.world.localeCompare(b.entry.world)
+                || a.entry.uid - b.entry.uid,
+        );
 
     const lines: string[] = ['<core-manifest>'];
 
@@ -413,6 +421,11 @@ function determineCategory(
         return { category: 'system_rule', reason: 'decorator:@@system' };
     }
 
+    const fileSpec = parseFileDecorator(decorators);
+    if (fileSpec && fileSpec.perm === 'w') {
+        return { category: 'dynamic_or_trigger', reason: 'decorator:@@file(write_only)' };
+    }
+
     const controlDecorator = decorators.find((d) => isCategory4DecoratorName(d.name));
     if (controlDecorator) {
         return { category: 'dynamic_or_trigger', reason: `decorator:${controlDecorator.name}` };
@@ -457,6 +470,10 @@ function determineCategory(
             && DYNAMIC_EXPR_PATTERN.test(cleanContent)
         ) {
             return { category: 'dynamic_or_trigger', reason: 'dynamic_at_depth' };
+        }
+
+        if (fileSpec) {
+            return { category: 'core_manifest', reason: 'constant_file_mount' };
         }
 
         if (

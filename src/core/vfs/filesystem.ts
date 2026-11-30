@@ -5,6 +5,7 @@ import { ChatDataStore } from '@/core/store';
 import type {
     LoreReadHook,
     MessageTarget,
+    RawLoreEntry,
     ScopedPermissions,
     SideClueDoc,
     SideClueMeta,
@@ -58,10 +59,18 @@ import {
 } from './fs-mounts';
 import {
     LOREBOOK_MOUNT,
+    LoreFileMount,
     SKILLS_MOUNT,
     SkillsMount,
     WorldInfoMount,
+    collectWritableLoreFilePaths,
+    type LoreBookEntriesInput,
+    type ResolvedLoreFileMount,
 } from './fs-worldinfo';
+import {
+    readBridgeLorebooksSync,
+    resolveLoreFileMountSync,
+} from './sync-reader';
 import {
     SIDE_MOUNT,
     SideMount,
@@ -335,6 +344,7 @@ export class VirtualFileSystem {
     private readonly characterMount: HybridMount;
     private readonly personaMount: HybridMount;
     private readonly worldInfoMount: WorldInfoMount;
+    private readonly loreFileMount: LoreFileMount;
     private readonly skillsMount: SkillsMount;
     private readonly presetMount: PresetMount;
     private readonly globalMount: GlobalMount;
@@ -346,6 +356,7 @@ export class VirtualFileSystem {
     private readonly defaultTarget?: MessageTarget;
     private readonly defaultStaged?: boolean;
     private readonly readTransformCache = new Map<string, string>();
+    private cachedLorebooks: Map<string, RawLoreEntry[]> | null = null;
 
     constructor(options: VirtualFileSystemOptions) {
         this.bridge = options.bridge;
@@ -373,12 +384,23 @@ export class VirtualFileSystem {
         );
         const templateEvaluator: VfsTemplateEvaluator = (text, evalOpts) =>
             this.evaluateTemplateText(text, evalOpts);
+        const recordLoadedLorebooks = (books: Map<string, RawLoreEntry[]>) => {
+            this.cachedLorebooks = books;
+        };
         this.chatMount = new ChatMount(this.bridge, this.variablesMount, templateEvaluator);
         this.worldInfoMount = new WorldInfoMount(
             this.bridge,
             this.store,
             options.loreReadHook,
             templateEvaluator,
+            recordLoadedLorebooks,
+        );
+        this.loreFileMount = new LoreFileMount(
+            this.bridge,
+            this.store,
+            options.loreReadHook,
+            templateEvaluator,
+            recordLoadedLorebooks,
         );
         this.skillsMount = new SkillsMount(this.bridge, templateEvaluator);
         this.presetMount = new PresetMount(options.getPresetFiles ?? (() => ({})));
@@ -401,9 +423,57 @@ export class VirtualFileSystem {
         ]);
     }
 
-    /** Inject or replace the `LoreReadHook` used when reading `/lorebooks/*` files. */
+    /** Inject or replace the `LoreReadHook` used when reading `/lorebooks/*` and `@@file` mounts. */
     setLoreReadHook(hook?: LoreReadHook): void {
         this.worldInfoMount.setLoreReadHook(hook);
+        this.loreFileMount.setLoreReadHook(hook);
+    }
+
+    /** Refresh the cached `@@file` mount table from `HostBridge.listEnabledLorebooks()`. */
+    async refreshFileMounts(): Promise<ResolvedLoreFileMount[]> {
+        const mounts = await this.loreFileMount.loadMounts();
+        return Array.from(mounts.values());
+    }
+
+    /** Return the latest synchronous lorebook snapshot available from the bridge or VFS cache. */
+    getCachedLorebooksSync(): Map<string, RawLoreEntry[]> {
+        return readBridgeLorebooksSync(this.bridge, this.cachedLorebooks) ?? new Map();
+    }
+
+    /**
+     * Return all writable (`perm` in `['rw', 'w']`) `@@file` mount paths in canonical
+     * sorted order so `AgentRunner` can auto-whitelist them for writes.
+     */
+    getWritableFileMountPaths(
+        entriesOrBooks?: LoreBookEntriesInput,
+    ): string[] {
+        const source: LoreBookEntriesInput | null =
+            entriesOrBooks ?? readBridgeLorebooksSync(this.bridge, this.cachedLorebooks);
+        if (!source) {
+            return [];
+        }
+        return collectWritableLoreFilePaths(source);
+    }
+
+    /**
+     * Synchronously read a custom `@@file` mount (for `{{file::/custom/path}}` macros).
+     * Returns `undefined` when `path` is not mounted via `@@file`, `''` when write-only (`perm=w`),
+     * or the clean body text (with leading `@@...` stripped and causal branch overlay applied).
+     */
+    readLoreFileSync(
+        path: string,
+        opts?: { target?: MessageTarget; staged?: boolean },
+    ): string | undefined {
+        const lorebooks = readBridgeLorebooksSync(this.bridge, this.cachedLorebooks);
+        if (!lorebooks) {
+            return undefined;
+        }
+        return resolveLoreFileMountSync(path, {
+            lorebooks,
+            store: this.store,
+            target: opts?.target ?? this.defaultTarget,
+            staged: opts?.staged ?? this.defaultStaged,
+        });
     }
 
     /** Update the preset files provider feeding `/preset/*`. */
@@ -430,6 +500,10 @@ export class VirtualFileSystem {
     async stat(path: string, opts?: VfsTargetOptions): Promise<VfsEntryStat | null> {
         const merged = this.mergeReadOpts(opts);
         const routed = this.route(path);
+        const loreResolved = await this.loreFileMount.resolvePath(routed.normalizedPath);
+        if (loreResolved.mount) {
+            return this.loreFileMount.statMount(loreResolved.mount, merged);
+        }
         if (routed.isVirtualStateDir) {
             return {
                 path: `/${STATE_MOUNT}`,
@@ -448,16 +522,42 @@ export class VirtualFileSystem {
                 GLOBAL_MOUNT,
             );
         }
-        return await routed.mount.stat(routed.relPath, merged);
+        const statResult = await routed.mount.stat(routed.relPath, merged);
+        if (statResult !== null) {
+            return statResult;
+        }
+        if (loreResolved.isDirectory) {
+            return this.loreFileMount.buildSyntheticDirStat(
+                routed.normalizedPath,
+                loreResolved.dirWritable,
+            );
+        }
+        return null;
     }
 
     async exists(path: string, opts?: VfsTargetOptions): Promise<boolean> {
         return (await this.stat(path, opts)) !== null;
     }
 
+    async listFiles(opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        const merged = this.mergeReadOpts(opts);
+        return sortStats(await this.collectAllFileStats(merged));
+    }
+
     async listDir(dirPath: string = '/', opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
         const merged = this.mergeReadOpts(opts);
         const routed = this.route(dirPath);
+        const loreFileRelDir = routed.normalizedPath === '/' ? '' : routed.normalizedPath.slice(1);
+        const skipLoreFileDir =
+            routed.normalizedPath === `/${LOREBOOK_MOUNT}`
+            || routed.normalizedPath.startsWith(`/${LOREBOOK_MOUNT}/`)
+            || routed.normalizedPath === `/${DOCS_MOUNT}`
+            || routed.normalizedPath.startsWith(`/${DOCS_MOUNT}/`)
+            || routed.normalizedPath === `/${HISTORY_MOUNT}`
+            || routed.normalizedPath.startsWith(`/${HISTORY_MOUNT}/`);
+        const loreFileEntries = skipLoreFileDir
+            ? []
+            : await this.loreFileMount.listDir(loreFileRelDir, merged);
 
         if (routed.normalizedPath === '/') {
             const workspaceItems = await this.workspaceMount.listDir('', merged);
@@ -487,6 +587,7 @@ export class VirtualFileSystem {
                 writable: true,
                 mount: STATE_MOUNT,
             });
+            mergeLoreFileDirEntries(mergedMap, loreFileEntries);
             return sortStats(Array.from(mergedMap.values()));
         }
 
@@ -506,6 +607,7 @@ export class VirtualFileSystem {
             for (const item of varEntries) {
                 combined.set(item.name, item);
             }
+            mergeLoreFileDirEntries(combined, loreFileEntries);
             return sortStats(Array.from(combined.values()));
         }
 
@@ -524,14 +626,29 @@ export class VirtualFileSystem {
                 combined.set(item.name, item);
             }
             combined.set(globalVarsStat.name, globalVarsStat);
+            mergeLoreFileDirEntries(combined, loreFileEntries);
             return sortStats(Array.from(combined.values()));
         }
 
-        return await routed.mount.listDir(routed.relPath, merged);
+        const baseEntries = await routed.mount.listDir(routed.relPath, merged);
+        if (loreFileEntries.length === 0) {
+            return baseEntries;
+        }
+        const combined = new Map<string, VfsEntryStat>();
+        for (const item of baseEntries) {
+            combined.set(item.name, item);
+        }
+        mergeLoreFileDirEntries(combined, loreFileEntries);
+        return sortStats(Array.from(combined.values()));
     }
 
     async readFile(path: string, opts?: VfsReadOptions): Promise<string> {
         const routed = this.route(path);
+        const merged = this.mergeReadOpts(opts);
+        const loreResolved = await this.loreFileMount.resolvePath(routed.normalizedPath);
+        if (loreResolved.mount) {
+            return await this.loreFileMount.readMount(loreResolved.mount, merged);
+        }
         if (
             routed.isVirtualStateDir
             || routed.isVirtualGlobalDir
@@ -542,7 +659,9 @@ export class VirtualFileSystem {
         if (routed.normalizedPath === '/') {
             throw new VfsError('Path is a directory: /', 'EISDIR', '/');
         }
-        const merged = this.mergeReadOpts(opts);
+        if (loreResolved.isDirectory) {
+            throw new VfsError(`Path is a directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
+        }
         if (routed.isGlobalVariables) {
             return await this.variablesMount.readFileForScope('global', merged);
         }
@@ -561,10 +680,18 @@ export class VirtualFileSystem {
 
     async writeFile(path: string, content: string, opts?: VfsWriteOptions): Promise<void> {
         const routed = this.route(path);
+        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        const loreResolved = await this.loreFileMount.resolvePath(routed.normalizedPath);
+        if (loreResolved.mount) {
+            await this.loreFileMount.writeMount(loreResolved.mount, content, mergedWriteOpts);
+            return;
+        }
         if (routed.isVirtualStateDir || routed.isVirtualGlobalDir || !routed.relPath) {
             throw new VfsError(`Cannot write to directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
-        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        if (loreResolved.isDirectory) {
+            throw new VfsError(`Cannot write to directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
+        }
         if (routed.isGlobalVariables) {
             await this.variablesMount.writeFileForScope(
                 'global',
@@ -579,13 +706,21 @@ export class VirtualFileSystem {
 
     async appendFile(path: string, content: string, opts?: VfsWriteOptions): Promise<void> {
         const routed = this.route(path);
+        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        const loreResolved = await this.loreFileMount.resolvePath(routed.normalizedPath);
+        if (loreResolved.mount) {
+            await this.loreFileMount.appendMount(loreResolved.mount, content, mergedWriteOpts);
+            return;
+        }
         if (routed.isVirtualStateDir || routed.isVirtualGlobalDir || !routed.relPath) {
+            throw new VfsError(`Cannot append to directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
+        }
+        if (loreResolved.isDirectory) {
             throw new VfsError(`Cannot append to directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
         if (!routed.mount.writable) {
             throw new VfsReadOnlyError(routed.normalizedPath);
         }
-        const mergedWriteOpts = this.mergeWriteOpts(opts);
         if (routed.isGlobalVariables) {
             const current = await this.variablesMount.readFileForScope('global', {
                 ...this.mergeReadOpts(opts),
@@ -624,10 +759,17 @@ export class VirtualFileSystem {
         opts?: VfsEditOptions,
     ): Promise<ToolEditResult> {
         const routed = this.route(path);
+        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        const loreResolved = await this.loreFileMount.resolvePath(routed.normalizedPath);
+        if (loreResolved.mount) {
+            return await this.loreFileMount.editMount(loreResolved.mount, oldText, newText, mergedWriteOpts);
+        }
         if (routed.isVirtualStateDir || routed.isVirtualGlobalDir || !routed.relPath) {
             throw new VfsError(`Cannot edit directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
-        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        if (loreResolved.isDirectory) {
+            throw new VfsError(`Cannot edit directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
+        }
         if (routed.isGlobalVariables) {
             return await this.variablesMount.editFileForScope(
                 'global',
@@ -642,10 +784,17 @@ export class VirtualFileSystem {
 
     async deleteFile(path: string, opts?: VfsWriteOptions): Promise<boolean> {
         const routed = this.route(path);
+        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        const loreResolved = await this.loreFileMount.resolvePath(routed.normalizedPath);
+        if (loreResolved.mount) {
+            return await this.loreFileMount.deleteMount(loreResolved.mount, mergedWriteOpts);
+        }
         if (routed.isVirtualStateDir || routed.isVirtualGlobalDir || !routed.relPath) {
             throw new VfsError(`Cannot delete directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
         }
-        const mergedWriteOpts = this.mergeWriteOpts(opts);
+        if (loreResolved.isDirectory) {
+            throw new VfsError(`Cannot delete directory: ${routed.normalizedPath}`, 'EISDIR', routed.normalizedPath);
+        }
         if (routed.isGlobalVariables) {
             return await this.variablesMount.deleteFileForScope('global', mergedWriteOpts);
         }
@@ -947,6 +1096,7 @@ export class VirtualFileSystem {
             this.historyMount,
             this.sideMount,
             this.docsMount,
+            this.loreFileMount,
         ];
     }
 
@@ -978,7 +1128,11 @@ export class VirtualFileSystem {
         }
         const targetMounts = this.selectMountsForPrefix(prefix);
         const docLists = await Promise.all(targetMounts.map((m) => m.collectSearchDocs(opts)));
-        const all = docLists.flat();
+        const dedupedByPath = new Map<string, VfsSearchDocument>();
+        for (const doc of docLists.flat()) {
+            dedupedByPath.set(doc.path, doc);
+        }
+        const all = Array.from(dedupedByPath.values());
 
         const includeGlobalVars =
             prefix === '/' || prefix === `/${GLOBAL_MOUNT}`;
@@ -1022,16 +1176,28 @@ export class VirtualFileSystem {
             return [this.variablesMount];
         }
         if (prefix === `/${STATE_MOUNT}`) {
-            return [this.variablesMount, this.stateProjectionMount, this.workspaceMount];
+            return [
+                this.variablesMount,
+                this.stateProjectionMount,
+                this.workspaceMount,
+                this.loreFileMount,
+            ];
         }
 
         const slash = prefix.indexOf('/', 1);
         const firstSeg = slash >= 0 ? prefix.slice(1, slash) : prefix.slice(1);
         const named = this.namedMounts.get(firstSeg);
         if (named) {
-            return [named];
+            if (
+                named === this.docsMount
+                || named === this.historyMount
+                || named === this.worldInfoMount
+            ) {
+                return [named];
+            }
+            return [named, this.loreFileMount];
         }
-        return [this.workspaceMount];
+        return [this.workspaceMount, this.loreFileMount];
     }
 
     private shouldEvaluatePlainMount(mount: VfsMount): boolean {
@@ -1176,6 +1342,24 @@ export class VirtualFileSystem {
             target,
             staged,
         };
+    }
+}
+
+function mergeLoreFileDirEntries(
+    targetMap: Map<string, VfsEntryStat>,
+    loreFileEntries: readonly VfsEntryStat[],
+): void {
+    for (const item of loreFileEntries) {
+        const existing = targetMap.get(item.name);
+        if (!existing) {
+            targetMap.set(item.name, item);
+            continue;
+        }
+        if (item.kind === 'file') {
+            targetMap.set(item.name, item);
+        } else if (existing.kind === 'directory' && item.writable && !existing.writable) {
+            targetMap.set(item.name, { ...existing, writable: true });
+        }
     }
 }
 

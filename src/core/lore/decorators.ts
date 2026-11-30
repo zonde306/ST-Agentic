@@ -1,5 +1,13 @@
 import type { EjsEvaluateOptions, HostBridge } from '@/core/bridge';
-import type { ParsedDecorator, RawLoreEntry, ToolVisibility } from '@/core/types';
+import type {
+    LoreFileMountSpec,
+    LoreFilePermission,
+    LoreFileWriteMode,
+    ParsedDecorator,
+    RawLoreEntry,
+    ToolVisibility,
+} from '@/core/types';
+import { normalizeVfsPath } from '@/core/utils';
 
 /** Legacy ST-CustomGeneration `@@` decorators supported for lossless migration and parsing. */
 export const LEGACY_DECORATORS = [
@@ -67,6 +75,7 @@ export const AGENTIC_DECORATORS = [
     '@@script',
     '@@group',
     '@@system',
+    '@@file',
 ] as const;
 
 /** Complete set of recognized `@@` decorator names. */
@@ -88,6 +97,7 @@ export const AGENTIC_CONTROL_DECORATORS: ReadonlySet<string> = new Set([
     '@@tool',
     '@@script',
     '@@group',
+    '@@file',
     // Legacy compatibility aliases
     '@@replace_prompt',
     '@@replace_pattern',
@@ -659,6 +669,253 @@ export function parseToolDecoratorMeta(
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         ...(sourceWorld ? { sourceWorld } : {}),
     };
+}
+
+export type LoreFileParseResult =
+    | { ok: true; spec: LoreFileMountSpec }
+    | { ok: false; error: string };
+
+const RESERVED_EXACT_FILE_PATHS: ReadonlySet<string> = new Set([
+    '/',
+    '/output.md',
+    '/state/variables.json',
+    '/state/global_variables.json',
+    '/state/chat_variables.json',
+    '/chat/variables.json',
+    '/global/variables.json',
+    '/state/last_user.md',
+    '/state/last_assistant.md',
+    '/state',
+    '/chat',
+    '/character',
+    '/persona',
+    '/skills',
+    '/preset',
+    '/global',
+    '/side',
+    '/docs',
+    '/history',
+    '/lorebooks',
+]);
+
+const RESERVED_FILE_PATH_PREFIXES = ['/docs/', '/history/', '/lorebooks/'] as const;
+
+/** Check whether a normalized VFS path is reserved and disallowed as a `@@file` mount target. */
+export function isReservedFileMountPath(normalizedPath: string): boolean {
+    const lower = normalizedPath.toLowerCase();
+    if (RESERVED_EXACT_FILE_PATHS.has(lower)) {
+        return true;
+    }
+    return RESERVED_FILE_PATH_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+function parseLoreFilePermission(raw: string | undefined): LoreFilePermission | null {
+    if (raw === undefined) {
+        return 'r';
+    }
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'r' || normalized === 'rw' || normalized === 'w') {
+        return normalized;
+    }
+    return null;
+}
+
+function parseLoreFileWriteMode(raw: string | undefined): LoreFileWriteMode | null {
+    if (raw === undefined) {
+        return 'overlay';
+    }
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'overlay' || normalized === 'permanent') {
+        return normalized;
+    }
+    return null;
+}
+
+function resolveDecoratorListInput(
+    input: Pick<RawLoreEntry, 'content' | 'decorators'> | readonly ParsedDecorator[],
+): readonly ParsedDecorator[] {
+    return Array.isArray(input)
+        ? input
+        : DecoratorParser.parseEntry(input as Pick<RawLoreEntry, 'content' | 'decorators'>).decorators;
+}
+
+/**
+ * Parse and validate a `@@file` decorator from parsed decorators or a `RawLoreEntry`.
+ * Returns `null` when no `@@file` decorator is present, `{ ok: false, error }` when
+ * invalid (missing path, `..` traversal, reserved path, or unknown `perm`/`write`),
+ * or `{ ok: true, spec }` when valid.
+ */
+export function parseFileDecoratorDetailed(
+    input: Pick<RawLoreEntry, 'content' | 'decorators'> | readonly ParsedDecorator[],
+): LoreFileParseResult | null {
+    const decorators = resolveDecoratorListInput(input);
+    const fileDec = decorators.find((d) => d.name === '@@file');
+    if (!fileDec) {
+        return null;
+    }
+
+    const rawPath = (
+        getParamCaseInsensitive(fileDec.params, 'path')
+        ?? fileDec.args[0]
+        ?? ''
+    ).trim();
+    if (!rawPath) {
+        return { ok: false, error: '@@file requires a non-empty VFS path.' };
+    }
+    if (rawPath.endsWith('/') || rawPath.endsWith('\\')) {
+        return {
+            ok: false,
+            error: `@@file path must point to a file, not a directory: "${rawPath}".`,
+        };
+    }
+
+    let normalizedPath: string;
+    try {
+        normalizedPath = normalizeVfsPath(rawPath);
+    } catch (error) {
+        return {
+            ok: false,
+            error: error instanceof Error ? error.message : `Invalid @@file path: "${rawPath}".`,
+        };
+    }
+
+    if (isReservedFileMountPath(normalizedPath)) {
+        return {
+            ok: false,
+            error: `@@file cannot mount at reserved system path "${normalizedPath}".`,
+        };
+    }
+
+    const rawPerm =
+        getParamCaseInsensitive(fileDec.params, 'perm')
+        ?? getParamCaseInsensitive(fileDec.params, 'mode');
+    const perm = parseLoreFilePermission(rawPerm);
+    if (!perm) {
+        return {
+            ok: false,
+            error: `Invalid @@file perm/mode "${rawPerm}"; expected "r", "rw", or "w".`,
+        };
+    }
+
+    const rawWrite =
+        getParamCaseInsensitive(fileDec.params, 'write')
+        ?? getParamCaseInsensitive(fileDec.params, 'persist');
+    const writeMode = parseLoreFileWriteMode(rawWrite);
+    if (!writeMode) {
+        return {
+            ok: false,
+            error: `Invalid @@file write/persist "${rawWrite}"; expected "overlay" or "permanent".`,
+        };
+    }
+
+    return {
+        ok: true,
+        spec: {
+            path: normalizedPath,
+            perm,
+            writeMode,
+        },
+    };
+}
+
+/** Return the validated `LoreFileMountSpec` for an entry/decorators, or `null` if absent or invalid. */
+export function parseFileDecorator(
+    input: Pick<RawLoreEntry, 'content' | 'decorators'> | readonly ParsedDecorator[],
+): LoreFileMountSpec | null {
+    const result = parseFileDecoratorDetailed(input);
+    return result?.ok ? result.spec : null;
+}
+
+/** Check whether an entry/decorators declares a valid `@@file` mount. */
+export function hasFileDecorator(
+    input: Pick<RawLoreEntry, 'content' | 'decorators'> | readonly ParsedDecorator[],
+): boolean {
+    return parseFileDecorator(input) !== null;
+}
+
+/**
+ * Split raw World Info content into its exact leading `@@` decorator header lines
+ * (preserving original line endings and sibling decorators) and the body text.
+ */
+export function splitLeadingDecoratorHeader(
+    rawContent: string,
+    preparsedDecorators?: readonly string[],
+): { header: string; body: string } {
+    const content = rawContent ?? '';
+    if (!content.startsWith('@@')) {
+        if (preparsedDecorators && preparsedDecorators.length > 0) {
+            const lines = preparsedDecorators
+                .map((d) => d.trim())
+                .filter(Boolean)
+                .map((d) => (d.startsWith('@@') ? d : `@@${d}`));
+            return {
+                header: lines.length > 0 ? `${lines.join('\n')}\n` : '',
+                body: content,
+            };
+        }
+        return { header: '', body: content };
+    }
+
+    let lineStart = 0;
+    let bodyStart = 0;
+    let fallbacked = false;
+    let foundAny = false;
+
+    while (lineStart < content.length) {
+        if (!content.startsWith('@@', lineStart)) {
+            break;
+        }
+
+        const rawLineEnd = content.indexOf('\n', lineStart);
+        const lineEnd = rawLineEnd === -1 ? content.length : rawLineEnd;
+        const nextLineStart = rawLineEnd === -1 ? content.length : rawLineEnd + 1;
+
+        const line = content.slice(lineStart, lineEnd).replace(/\r$/, '');
+        const isEscaped = line.startsWith('@@@');
+        if (isEscaped && !fallbacked) {
+            break;
+        }
+
+        const candidate = isEscaped ? line.slice(1) : line;
+        const parsed = parseDecoratorLine(candidate);
+
+        if (parsed && KNOWN_DECORATORS.has(parsed.name)) {
+            foundAny = true;
+            fallbacked = false;
+            bodyStart = nextLineStart;
+        } else {
+            fallbacked = true;
+        }
+
+        if (rawLineEnd === -1) {
+            break;
+        }
+        lineStart = nextLineStart;
+    }
+
+    if (!foundAny) {
+        return { header: '', body: content };
+    }
+
+    return {
+        header: content.slice(0, bodyStart),
+        body: content.slice(bodyStart),
+    };
+}
+
+/** Combine a preserved leading `@@` decorator header block with new body content. */
+export function composeWithDecoratorHeader(header: string, newBody: string): string {
+    if (!header) {
+        return newBody;
+    }
+    if (header.endsWith('\n')) {
+        return `${header}${newBody}`;
+    }
+    if (!newBody) {
+        return header;
+    }
+    const lineEnding = header.includes('\r\n') ? '\r\n' : '\n';
+    return `${header}${lineEnding}${newBody}`;
 }
 
 /**

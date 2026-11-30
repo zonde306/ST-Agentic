@@ -2,6 +2,24 @@ import type { RawLoreEntry } from './messages';
 
 export type ToolVisibility = 'public' | 'lorebook';
 
+export type LoreFilePermission = 'r' | 'rw' | 'w';
+
+export type LoreFileWriteMode = 'overlay' | 'permanent';
+
+export interface LoreFileMountSpec {
+    /** Normalized VFS mount path (always begins with `/`). */
+    path: string;
+    /** Access permission (`'r'` default, `'rw'`, or `'w'` write-only). */
+    perm: LoreFilePermission;
+    /** Write persistence mode (`'overlay'` default or `'permanent'` native WI write). */
+    writeMode: LoreFileWriteMode;
+}
+
+export interface LoreFileDescriptor extends LoreFileMountSpec {
+    entry: RawLoreEntry;
+    sourceWorld?: string;
+}
+
 export type WICategory =
     | 'system_rule'
     | 'core_manifest'

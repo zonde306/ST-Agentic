@@ -3,12 +3,14 @@ import {
     buildLoreVfsPath,
     DecoratorParser,
     extractIfConditions,
+    parseFileDecoratorDetailed,
     parseToolDecoratorMeta,
 } from '@/core/lore';
 import type {
     AgentProfile,
     BarrierPolicy,
     ClassifiedLoreEntry,
+    LoreFileDescriptor,
     ParsedDecorator,
     PipelinePhase,
     Preset,
@@ -36,6 +38,7 @@ export interface CompiledWorldInfoArtifacts {
     derivedAgentsByRuleId: Record<string, AgentProfile>;
     subAgents: SubAgentDescriptor[];
     toolEntries: LoreToolDescriptor[];
+    fileEntries?: LoreFileDescriptor[];
     schemaEntries: RawLoreEntry[];
     warnings: string[];
 }
@@ -473,6 +476,7 @@ export class DecoratorCompiler {
         const derivedAgents: Record<string, AgentProfile> = {};
         const derivedAgentsByRuleId: Record<string, AgentProfile> = {};
         const toolEntries: LoreToolDescriptor[] = [];
+        const fileEntries: LoreFileDescriptor[] = [];
         const schemaEntries: RawLoreEntry[] = [];
         const warnings: string[] = [];
 
@@ -508,6 +512,9 @@ export class DecoratorCompiler {
 
             if (compiled.toolEntry) {
                 toolEntries.push(compiled.toolEntry);
+            }
+            if (compiled.fileEntry) {
+                fileEntries.push(compiled.fileEntry);
             }
             if (compiled.schemaEntry) {
                 schemaEntries.push(compiled.schemaEntry);
@@ -570,6 +577,7 @@ export class DecoratorCompiler {
             derivedAgentsByRuleId,
             subAgents,
             toolEntries,
+            fileEntries,
             schemaEntries,
             warnings,
         };
@@ -582,6 +590,7 @@ export class DecoratorCompiler {
         trigger?: TriggerRule;
         derivedAgent?: AgentProfile;
         toolEntry?: LoreToolDescriptor;
+        fileEntry?: LoreFileDescriptor;
         schemaEntry?: RawLoreEntry;
         warnings: string[];
     } | null {
@@ -592,15 +601,43 @@ export class DecoratorCompiler {
         }
 
         const warnings: string[] = [];
+        const sourceWorld = entry.world?.trim() || undefined;
+        let fileEntry: LoreFileDescriptor | undefined;
+        const fileResult = parseFileDecoratorDetailed(decorators);
+        if (fileResult) {
+            if (fileResult.ok) {
+                fileEntry = {
+                    ...fileResult.spec,
+                    entry,
+                    ...(sourceWorld ? { sourceWorld } : {}),
+                };
+            } else {
+                const entryLabel = entry.comment?.trim() || `${entry.world}#${entry.uid}`;
+                warnings.push(`Invalid @@file in "${entryLabel}": ${fileResult.error}`);
+            }
+        }
+        const withFileEntry = <
+            T extends {
+                trigger?: TriggerRule;
+                derivedAgent?: AgentProfile;
+                toolEntry?: LoreToolDescriptor;
+                schemaEntry?: RawLoreEntry;
+                warnings: string[];
+            },
+        >(
+            result: T,
+        ) => (fileEntry ? { ...result, fileEntry } : result);
 
         // Ignore @@agent (handled by extractSubAgentDescriptors) and @@skill / @@system
         if (decorators.some((d) => d.name === '@@agent')) {
-            return null;
+            return fileEntry || warnings.length > 0
+                ? { ...(fileEntry ? { fileEntry } : {}), warnings }
+                : null;
         }
 
         const toolMeta = parseToolDecoratorMeta(entry, decorators);
         if (toolMeta) {
-            return {
+            return withFileEntry({
                 toolEntry: {
                     name: toolMeta.name,
                     entry,
@@ -610,7 +647,7 @@ export class DecoratorCompiler {
                     ...(toolMeta.timeoutMs !== undefined ? { timeoutMs: toolMeta.timeoutMs } : {}),
                 },
                 warnings,
-            };
+            });
         }
 
         const triggerDec = decorators.find((d) => d.name === '@@trigger');
@@ -628,16 +665,15 @@ export class DecoratorCompiler {
 
         // Standalone @@json_schema / @@zod_schema (not attached to @@variables* or @@trigger)
         if (schemaDec && !varsDec && !triggerDec) {
-            return {
+            return withFileEntry({
                 schemaEntry: entry,
                 warnings,
-            };
+            });
         }
 
         const vfsPath = buildLoreVfsPath(entry, decorators);
         const ruleId = buildWorldInfoTriggerRuleId(entry.world, entry.uid);
         const label = entry.comment?.trim() || `${entry.world}#${entry.uid}`;
-        const sourceWorld = entry.world?.trim() || undefined;
         const sourceMeta = {
             ...(sourceWorld ? { sourceWorld } : {}),
             ...(typeof entry.uid === 'number' && Number.isFinite(entry.uid)
@@ -706,7 +742,7 @@ export class DecoratorCompiler {
                     scriptCode,
                     enabled: true,
                 };
-                return { trigger, warnings };
+                return withFileEntry({ trigger, warnings });
             }
 
             const { schemaSource, instructionText } = extractInlineSchema(decorators, parsed.cleanContent);
@@ -781,7 +817,7 @@ export class DecoratorCompiler {
                 enabled: true,
             };
 
-            return { trigger, derivedAgent, warnings };
+            return withFileEntry({ trigger, derivedAgent, warnings });
         }
 
         // 2. Legacy @@replace* -> scoped VFS read_file/edit_file/write_file on /lorebooks/...
@@ -829,7 +865,7 @@ export class DecoratorCompiler {
                 enabled: true,
             };
 
-            return { trigger, derivedAgent, warnings };
+            return withFileEntry({ trigger, derivedAgent, warnings });
         }
 
         // 3. Legacy @@variables* -> /state/variables.json + compiled @@json_schema / @@zod_schema
@@ -886,7 +922,7 @@ export class DecoratorCompiler {
                 enabled: true,
             };
 
-            return { trigger, derivedAgent, warnings };
+            return withFileEntry({ trigger, derivedAgent, warnings });
         }
 
         // 4. Legacy @@append_output* / @@replace_output* -> direct /output.md edits
@@ -943,7 +979,7 @@ export class DecoratorCompiler {
                 enabled: true,
             };
 
-            return { trigger, derivedAgent, warnings };
+            return withFileEntry({ trigger, derivedAgent, warnings });
         }
 
         // 5. Legacy EJS 0-token script triggers (@@evaluate_ejs*, @@replace_ejs*, @@append_output_ejs*, @@replace_output_ejs*)
@@ -980,10 +1016,12 @@ export class DecoratorCompiler {
                 enabled: true,
             };
 
-            return { trigger, warnings };
+            return withFileEntry({ trigger, warnings });
         }
 
-        return null;
+        return fileEntry || warnings.length > 0
+            ? { ...(fileEntry ? { fileEntry } : {}), warnings }
+            : null;
     }
 }
 

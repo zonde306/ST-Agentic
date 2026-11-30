@@ -4,23 +4,37 @@ import { classifyEntry } from '@/core/lore/classifier';
 import {
     DecoratorParser,
     KNOWN_DECORATORS,
+    composeWithDecoratorHeader,
     isEjsEntryEnabled,
     isEjsForceDisabledEntry,
     isEjsSpecialEntry,
+    isReservedFileMountPath,
+    parseFileDecorator,
+    splitLeadingDecoratorHeader,
 } from '@/core/lore/decorators';
 import { ChatDataStore, DATA_NAMESPACES, worldInfoKey } from '@/core/store';
-import type { LoreReadHook, RawLoreEntry, VfsEntryStat } from '@/core/types';
+import type {
+    ClassifiedLoreEntry,
+    LoreFilePermission,
+    LoreFileWriteMode,
+    LoreReadHook,
+    RawLoreEntry,
+    VfsEntryStat,
+    WorldInfoEntryUpsert,
+} from '@/core/types';
 import {
     VfsError,
     type VfsEditOptions,
     type VfsMount,
     VfsNotFoundError,
+    VfsPermissionError,
     type VfsReadOptions,
     VfsReadOnlyError,
     type VfsSearchDocument,
     type VfsTargetOptions,
     type VfsTemplateEvaluator,
     type VfsWriteOptions,
+    basenameOf,
     isPathEditable,
     sanitizeFileName,
     sliceLines,
@@ -31,6 +45,7 @@ import { applyTextEdits, countLines, resolveEditOperations } from './text-ops';
 
 export const LOREBOOK_MOUNT = 'lorebooks';
 export const SKILLS_MOUNT = 'skills';
+export const LORE_FILE_MOUNT = 'lore-file';
 
 const FRONTMATTER_FENCE = '---';
 const UNSAFE_SEGMENT = /[%#?\\]/g;
@@ -338,9 +353,10 @@ export function isLorebookMountableEntry(entry: RawLoreEntry): boolean {
 }
 
 /**
- * Whether a World Info entry should be visible in directory listings, globs, and searches.
+ * Whether a World Info entry should be visible in directory listings, globs, and searches
+ * under `/lorebooks/...`.
  * Non-editable views (`editable === false`) exclude Category ④ (`dynamic_or_trigger`)
- * entries (triggers, scripts, tools, variable mutators, pure EJS logic, etc.).
+ * entries AND `@@file` custom-mounted entries (which live at their declared VFS path instead).
  */
 export function isLorebookVisibleEntry(entry: RawLoreEntry, editable: boolean): boolean {
     if (!isLorebookMountableEntry(entry)) {
@@ -349,12 +365,17 @@ export function isLorebookVisibleEntry(entry: RawLoreEntry, editable: boolean): 
     if (editable) {
         return true;
     }
+    if (parseFileDecorator(entry) !== null) {
+        return false;
+    }
     const classified = classifyEntry(entry);
     return classified.category !== 'dynamic_or_trigger';
 }
 
 /** Build YAML frontmatter + body for a World Info entry. */
 export function withFrontmatter(entry: RawLoreEntry, body: string): string {
+    const hasFileMount = parseFileDecorator(entry) !== null;
+    const decorators = hasFileMount ? getEntryDecorators(entry) : [];
     const meta = yaml.stringify({
         world: entry.world,
         uid: entry.uid,
@@ -368,6 +389,7 @@ export function withFrontmatter(entry: RawLoreEntry, body: string): string {
         probability: entry.probability ?? 100,
         group: entry.group ?? '',
         role: entry.role ?? 0,
+        ...(decorators.length > 0 ? { decorators } : {}),
     });
 
     return `${FRONTMATTER_FENCE}\n${meta}${FRONTMATTER_FENCE}\n\n${body}`;
@@ -494,6 +516,7 @@ export class WorldInfoMount implements VfsMount {
         private readonly store: ChatDataStore,
         loreReadHook?: LoreReadHook,
         private readonly defaultTemplateEvaluator?: VfsTemplateEvaluator,
+        private readonly onBooksLoaded?: (books: Map<string, RawLoreEntry[]>) => void,
     ) {
         this.loreReadHook = loreReadHook;
     }
@@ -539,7 +562,13 @@ export class WorldInfoMount implements VfsMount {
             return null;
         }
 
-        return this.buildEntryStat(resolved.book, entry, opts);
+        const normalizedEntry: RawLoreEntry = entry.world ? entry : { ...entry, world: resolved.book };
+        const canonicalPath = this.entryPath(resolved.book, normalizedEntry);
+        if (parseFileDecorator(normalizedEntry) !== null && !isPathEditable(canonicalPath, opts)) {
+            return null;
+        }
+
+        return this.buildEntryStat(resolved.book, normalizedEntry, opts);
     }
 
     async listDir(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
@@ -578,7 +607,7 @@ export class WorldInfoMount implements VfsMount {
 
     async readFile(relPath: string, opts: VfsReadOptions = {}): Promise<string> {
         const fullPath = `/${LOREBOOK_MOUNT}/${relPath}`;
-        const resolved = await this.resolveEntry(relPath);
+        const resolved = await this.resolveEntry(relPath, opts);
         if (!resolved) {
             throw new VfsNotFoundError(fullPath);
         }
@@ -632,7 +661,7 @@ export class WorldInfoMount implements VfsMount {
 
     async writeFile(relPath: string, content: string, opts: VfsWriteOptions = {}): Promise<void> {
         const fullPath = `/${LOREBOOK_MOUNT}/${relPath}`;
-        const resolved = await this.resolveEntry(relPath);
+        const resolved = await this.resolveEntry(relPath, opts);
         if (!resolved) {
             throw new VfsReadOnlyError(
                 fullPath,
@@ -691,7 +720,7 @@ export class WorldInfoMount implements VfsMount {
         opts: VfsEditOptions = {},
     ): Promise<ToolEditResult> {
         const fullPath = `/${LOREBOOK_MOUNT}/${relPath}`;
-        const resolved = await this.resolveEntry(relPath);
+        const resolved = await this.resolveEntry(relPath, opts);
         if (!resolved) {
             return {
                 ok: false,
@@ -778,7 +807,7 @@ export class WorldInfoMount implements VfsMount {
     }
 
     async deleteFile(relPath: string, opts: VfsWriteOptions = {}): Promise<boolean> {
-        const resolved = await this.resolveEntry(relPath);
+        const resolved = await this.resolveEntry(relPath, opts);
         if (!resolved) {
             return false;
         }
@@ -859,7 +888,9 @@ export class WorldInfoMount implements VfsMount {
     }
 
     private async loadBooks(): Promise<Map<string, RawLoreEntry[]>> {
-        return await this.bridge.listEnabledLorebooks();
+        const books = await this.bridge.listEnabledLorebooks();
+        this.onBooksLoaded?.(books);
+        return books;
     }
 
     private async resolveBook(relPath: string): Promise<ResolvedLorePath | null> {
@@ -904,7 +935,10 @@ export class WorldInfoMount implements VfsMount {
         return entries.find((entry) => entry.comment === name || slugify(entry.comment) === name) ?? null;
     }
 
-    private async resolveEntry(relPath: string): Promise<{ book: string; entry: RawLoreEntry } | null> {
+    private async resolveEntry(
+        relPath: string,
+        opts?: VfsTargetOptions,
+    ): Promise<{ book: string; entry: RawLoreEntry } | null> {
         const resolved = await this.resolveBook(relPath);
         if (!resolved || !resolved.rest || resolved.rest.includes('/')) {
             return null;
@@ -915,7 +949,13 @@ export class WorldInfoMount implements VfsMount {
             return null;
         }
 
-        return { book: resolved.book, entry };
+        const normalizedEntry: RawLoreEntry = entry.world ? entry : { ...entry, world: resolved.book };
+        const canonicalPath = this.entryPath(resolved.book, normalizedEntry);
+        if (parseFileDecorator(normalizedEntry) !== null && !isPathEditable(canonicalPath, opts)) {
+            return null;
+        }
+
+        return { book: resolved.book, entry: normalizedEntry };
     }
 
     private readOverrideEntry(entry: RawLoreEntry, opts?: VfsTargetOptions) {
@@ -1179,5 +1219,662 @@ export class SkillsMount implements VfsMount {
             files.set(fileName, `${entry.frontmatter}\n\n${entry.body}`);
         }
         return files;
+    }
+}
+
+export interface ResolvedLoreFileMount {
+    path: string;
+    perm: LoreFilePermission;
+    writeMode: LoreFileWriteMode;
+    book: string;
+    entry: RawLoreEntry;
+}
+
+export type LoreBookEntriesInput =
+    | Map<string, RawLoreEntry[]>
+    | Record<string, RawLoreEntry[]>
+    | readonly (RawLoreEntry | ClassifiedLoreEntry)[];
+
+function flattenLoreEntries(input: LoreBookEntriesInput): Array<{ book: string; entry: RawLoreEntry }> {
+    const out: Array<{ book: string; entry: RawLoreEntry }> = [];
+    if (input instanceof Map) {
+        for (const [book, entries] of input.entries()) {
+            for (const entry of entries) {
+                const normalized = entry.world ? entry : { ...entry, world: book };
+                out.push({ book: normalized.world || book, entry: normalized });
+            }
+        }
+        return out;
+    }
+    if (Array.isArray(input)) {
+        for (const item of input) {
+            const raw: RawLoreEntry = 'entry' in item ? item.entry : item;
+            out.push({ book: raw.world || 'default', entry: raw });
+        }
+        return out;
+    }
+    for (const [book, entries] of Object.entries(input)) {
+        for (const entry of entries) {
+            const normalized = entry.world ? entry : { ...entry, world: book };
+            out.push({ book: normalized.world || book, entry: normalized });
+        }
+    }
+    return out;
+}
+
+/**
+ * Extract all active, valid `@@file` custom VFS mounts from enabled lorebooks or entries,
+ * keyed by normalized custom VFS path. Resolves duplicate path declarations deterministically
+ * by descending `order`, then lexicographic `world`, then ascending `uid`.
+ */
+export function extractLoreFileMounts(
+    input: LoreBookEntriesInput,
+): Map<string, ResolvedLoreFileMount> {
+    const candidates: ResolvedLoreFileMount[] = [];
+
+    for (const { book, entry } of flattenLoreEntries(input)) {
+        if (entry.disable) {
+            continue;
+        }
+        const parsed = DecoratorParser.parseEntry(entry);
+        if (isEjsForceDisabledEntry(parsed.decorators)) {
+            continue;
+        }
+        const spec = parseFileDecorator(parsed.decorators);
+        if (!spec) {
+            continue;
+        }
+        candidates.push({
+            path: spec.path,
+            perm: spec.perm,
+            writeMode: spec.writeMode,
+            book,
+            entry,
+        });
+    }
+
+    candidates.sort(
+        (a, b) =>
+            (b.entry.order ?? 0) - (a.entry.order ?? 0)
+            || (a.book < b.book ? -1 : a.book > b.book ? 1 : 0)
+            || a.entry.uid - b.entry.uid,
+    );
+
+    const mounts = new Map<string, ResolvedLoreFileMount>();
+    for (const candidate of candidates) {
+        if (!mounts.has(candidate.path)) {
+            mounts.set(candidate.path, candidate);
+        }
+    }
+    return mounts;
+}
+
+/** Collect all writable (`perm` in `['rw', 'w']`) `@@file` paths in canonical UTF-16 sorted order. */
+export function collectWritableLoreFilePaths(input: LoreBookEntriesInput): string[] {
+    const mounts = extractLoreFileMounts(input);
+    const writablePaths: string[] = [];
+    for (const mount of mounts.values()) {
+        if (mount.perm === 'rw' || mount.perm === 'w') {
+            writablePaths.push(mount.path);
+        }
+    }
+    writablePaths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return writablePaths;
+}
+
+function buildPermanentUpsertPayload(
+    entry: RawLoreEntry,
+    fullContent: string,
+): WorldInfoEntryUpsert {
+    return {
+        uid: entry.uid,
+        comment: entry.comment,
+        content: fullContent,
+        keys: [...(entry.keys ?? [])],
+        ...(entry.keysecondary ? { keysecondary: [...entry.keysecondary] } : {}),
+        constant: entry.constant,
+        selective: entry.selective,
+        ...(entry.selectiveLogic !== undefined ? { selectiveLogic: entry.selectiveLogic } : {}),
+        disable: entry.disable,
+        position: entry.position,
+        depth: entry.depth,
+        order: entry.order,
+        role: entry.role,
+        ...(entry.caseSensitive !== undefined ? { caseSensitive: entry.caseSensitive } : {}),
+        ...(entry.matchWholeWords !== undefined ? { matchWholeWords: entry.matchWholeWords } : {}),
+        ...(entry.probability !== undefined ? { probability: entry.probability } : {}),
+        ...(entry.useProbability !== undefined ? { useProbability: entry.useProbability } : {}),
+        ...(entry.group !== undefined ? { group: entry.group } : {}),
+        ...(entry.groupOverride !== undefined ? { groupOverride: entry.groupOverride } : {}),
+        ...(entry.groupWeight !== undefined ? { groupWeight: entry.groupWeight } : {}),
+        ...(entry.useGroupScoring !== undefined ? { useGroupScoring: entry.useGroupScoring } : {}),
+        ...(entry.scanDepth !== undefined ? { scanDepth: entry.scanDepth } : {}),
+        ...(entry.excludeRecursion !== undefined ? { excludeRecursion: entry.excludeRecursion } : {}),
+        ...(entry.preventRecursion !== undefined ? { preventRecursion: entry.preventRecursion } : {}),
+        ...(entry.delayUntilRecursion !== undefined
+            ? { delayUntilRecursion: entry.delayUntilRecursion }
+            : {}),
+        ...(entry.sticky !== undefined ? { sticky: entry.sticky } : {}),
+        ...(entry.cooldown !== undefined ? { cooldown: entry.cooldown } : {}),
+        ...(entry.delay !== undefined ? { delay: entry.delay } : {}),
+        ...(entry.matchPersonaDescription !== undefined
+            ? { matchPersonaDescription: entry.matchPersonaDescription }
+            : {}),
+        ...(entry.matchCharacterDescription !== undefined
+            ? { matchCharacterDescription: entry.matchCharacterDescription }
+            : {}),
+        ...(entry.matchCharacterPersonality !== undefined
+            ? { matchCharacterPersonality: entry.matchCharacterPersonality }
+            : {}),
+        ...(entry.matchCharacterDepthPrompt !== undefined
+            ? { matchCharacterDepthPrompt: entry.matchCharacterDepthPrompt }
+            : {}),
+        ...(entry.matchScenario !== undefined ? { matchScenario: entry.matchScenario } : {}),
+        ...(entry.matchCreatorNotes !== undefined ? { matchCreatorNotes: entry.matchCreatorNotes } : {}),
+        ...(entry.ignoreBudget !== undefined ? { ignoreBudget: entry.ignoreBudget } : {}),
+        ...(entry.triggers ? { triggers: [...entry.triggers] } : {}),
+        ...(entry.outletName !== undefined ? { outletName: entry.outletName } : {}),
+        ...(entry.extensions ? { extensions: structuredClone(entry.extensions) } : {}),
+    };
+}
+
+function toNormalizedAbsolutePath(relPath: string): string {
+    const trimmed = relPath.replace(/^\/+|\/+$/g, '');
+    return trimmed ? `/${trimmed}` : '/';
+}
+
+/**
+ * Custom VFS mount layer for World Info entries carrying `@@file <path> [perm=r|rw|w] [write=overlay|permanent]`.
+ *
+ * Mounts each active `@@file` entry at its declared custom VFS path across all VFS
+ * operations while enforcing `r`/`rw`/`w` permissions and `overlay`/`permanent` persistence.
+ */
+export class LoreFileMount implements VfsMount {
+    public readonly mountName = LORE_FILE_MOUNT;
+    public readonly writable = true;
+    private loreReadHook?: LoreReadHook;
+
+    constructor(
+        private readonly bridge: HostBridge,
+        private readonly store: ChatDataStore,
+        loreReadHook?: LoreReadHook,
+        private readonly defaultTemplateEvaluator?: VfsTemplateEvaluator,
+        private readonly onBooksLoaded?: (books: Map<string, RawLoreEntry[]>) => void,
+    ) {
+        this.loreReadHook = loreReadHook;
+    }
+
+    setLoreReadHook(hook?: LoreReadHook): void {
+        this.loreReadHook = hook;
+    }
+
+    async loadMounts(): Promise<Map<string, ResolvedLoreFileMount>> {
+        const books = await this.bridge.listEnabledLorebooks();
+        this.onBooksLoaded?.(books);
+        return extractLoreFileMounts(books);
+    }
+
+    async findMount(normalizedPath: string): Promise<ResolvedLoreFileMount | null> {
+        if (isReservedFileMountPath(normalizedPath)) {
+            return null;
+        }
+        const mounts = await this.loadMounts();
+        return mounts.get(normalizedPath) ?? null;
+    }
+
+    async resolvePath(
+        normalizedPath: string,
+    ): Promise<{ mount: ResolvedLoreFileMount | null; isDirectory: boolean; dirWritable: boolean }> {
+        if (isReservedFileMountPath(normalizedPath)) {
+            return { mount: null, isDirectory: false, dirWritable: false };
+        }
+        const mounts = await this.loadMounts();
+        const mount = mounts.get(normalizedPath) ?? null;
+        if (mount) {
+            return { mount, isDirectory: false, dirWritable: false };
+        }
+        if (normalizedPath !== '/') {
+            const prefix = `${normalizedPath}/`;
+            let isDirectory = false;
+            let dirWritable = false;
+            for (const candidate of mounts.values()) {
+                if (candidate.path.startsWith(prefix)) {
+                    isDirectory = true;
+                    if (candidate.perm === 'rw' || candidate.perm === 'w') {
+                        dirWritable = true;
+                        break;
+                    }
+                }
+            }
+            if (isDirectory) {
+                return { mount: null, isDirectory: true, dirWritable };
+            }
+        }
+        return { mount: null, isDirectory: false, dirWritable: false };
+    }
+
+    async hasDirectory(normalizedDir: string): Promise<boolean> {
+        const mounts = await this.loadMounts();
+        return this.hasDirectoryInMap(mounts, normalizedDir);
+    }
+
+    statMount(mount: ResolvedLoreFileMount, opts?: VfsTargetOptions): VfsEntryStat {
+        return this.buildMountStat(mount, opts);
+    }
+
+    buildSyntheticDirStat(normalizedDir: string, writable: boolean): VfsEntryStat {
+        return {
+            path: normalizedDir,
+            name: basenameOf(normalizedDir),
+            kind: 'directory',
+            size: 0,
+            writable,
+            mount: LORE_FILE_MOUNT,
+        };
+    }
+
+    async stat(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat | null> {
+        const normalizedPath = toNormalizedAbsolutePath(relPath);
+        const resolved = await this.resolvePath(normalizedPath);
+        if (resolved.mount) {
+            return this.buildMountStat(resolved.mount, opts);
+        }
+        if (resolved.isDirectory) {
+            return this.buildSyntheticDirStat(normalizedPath, resolved.dirWritable);
+        }
+        return null;
+    }
+
+    async listDir(relPath: string, opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        const normalizedDir = toNormalizedAbsolutePath(relPath);
+        const mounts = await this.loadMounts();
+        const dirPrefix = normalizedDir === '/' ? '/' : `${normalizedDir}/`;
+        const dirs = new Map<string, boolean>();
+        const files: VfsEntryStat[] = [];
+
+        for (const mount of mounts.values()) {
+            if (!mount.path.startsWith(dirPrefix)) {
+                continue;
+            }
+            const remainder = mount.path.slice(dirPrefix.length);
+            if (!remainder) {
+                continue;
+            }
+            const slashIdx = remainder.indexOf('/');
+            if (slashIdx < 0) {
+                files.push(this.buildMountStat(mount, opts));
+            } else {
+                const subDirName = remainder.slice(0, slashIdx);
+                const isChildWritable = mount.perm === 'rw' || mount.perm === 'w';
+                dirs.set(subDirName, (dirs.get(subDirName) ?? false) || isChildWritable);
+            }
+        }
+
+        const stats: VfsEntryStat[] = [...files];
+        for (const [subDirName, dirWritable] of dirs.entries()) {
+            stats.push({
+                path: normalizedDir === '/' ? `/${subDirName}` : `${normalizedDir}/${subDirName}`,
+                name: subDirName,
+                kind: 'directory',
+                size: 0,
+                writable: dirWritable,
+                mount: LORE_FILE_MOUNT,
+            });
+        }
+
+        return sortStats(stats);
+    }
+
+    async readFile(relPath: string, opts: VfsReadOptions = {}): Promise<string> {
+        const normalizedPath = toNormalizedAbsolutePath(relPath);
+        const mount = await this.findMount(normalizedPath);
+        if (!mount) {
+            throw new VfsNotFoundError(normalizedPath);
+        }
+        return await this.readMount(mount, opts);
+    }
+
+    async readMount(mount: ResolvedLoreFileMount, opts: VfsReadOptions = {}): Promise<string> {
+        if (mount.perm === 'w') {
+            throw new VfsPermissionError(
+                mount.path,
+                `Write-only @@file mount "${mount.path}" cannot be read (perm=w).`,
+            );
+        }
+
+        const normalizedEntry = mount.entry;
+        const rawContent = getWorldInfoBaseBody(normalizedEntry);
+        const override = this.readOverrideEntry(normalizedEntry, opts);
+        const overriddenContent = override ? unescapeAt(override.content) : undefined;
+        const editable = isPathEditable(mount.path, opts);
+        const hasEditableOption = opts.editable !== undefined || opts.canEditPath !== undefined;
+
+        let body: string;
+        if (opts.raw) {
+            body = overriddenContent ?? rawContent;
+        } else if (this.loreReadHook) {
+            body = await this.loreReadHook({
+                world: normalizedEntry.world,
+                uid: normalizedEntry.uid,
+                path: mount.path,
+                comment: normalizedEntry.comment ?? '',
+                target: opts.target,
+                rawContent,
+                overriddenContent,
+                ...(hasEditableOption ? { editable } : {}),
+                ...(opts.writable !== undefined ? { writable: opts.writable } : {}),
+                ...(opts.transformSessionId !== undefined ? { sessionId: opts.transformSessionId } : {}),
+                ...(opts.transformAgentId !== undefined ? { agentId: opts.transformAgentId } : {}),
+                ...(opts.transformPhase !== undefined ? { phase: opts.transformPhase } : {}),
+                ...(opts.transformSessionBag !== undefined ? { sessionBag: opts.transformSessionBag } : {}),
+            });
+        } else if (this.defaultTemplateEvaluator) {
+            body = await this.defaultTemplateEvaluator(overriddenContent ?? rawContent, {
+                ...opts,
+                editable,
+                path: mount.path,
+                mount: LORE_FILE_MOUNT,
+            });
+        } else {
+            body = overriddenContent ?? rawContent;
+        }
+
+        return sliceLines(body, opts.startLine, opts.endLine);
+    }
+
+    async writeFile(relPath: string, content: string, opts: VfsWriteOptions = {}): Promise<void> {
+        const normalizedPath = toNormalizedAbsolutePath(relPath);
+        const mount = await this.findMount(normalizedPath);
+        if (!mount) {
+            throw new VfsNotFoundError(normalizedPath);
+        }
+        await this.writeMount(mount, content, opts);
+    }
+
+    async writeMount(
+        mount: ResolvedLoreFileMount,
+        content: string,
+        opts: VfsWriteOptions = {},
+    ): Promise<void> {
+        if (mount.perm === 'r') {
+            throw new VfsReadOnlyError(
+                mount.path,
+                `Read-only @@file mount "${mount.path}" cannot be modified (perm=r).`,
+            );
+        }
+
+        const normalizedEntry = mount.entry;
+        const key = worldInfoKey(normalizedEntry.world, normalizedEntry.uid);
+
+        if (mount.writeMode === 'permanent') {
+            const author = this.bridge.author;
+            if (!author || typeof author.upsertWorldInfoEntry !== 'function') {
+                throw new VfsReadOnlyError(
+                    mount.path,
+                    `Permanent @@file write to "${mount.path}" requires HostBridge.author.upsertWorldInfoEntry.`,
+                );
+            }
+
+            const { header } = splitLeadingDecoratorHeader(
+                normalizedEntry.content ?? '',
+                normalizedEntry.decorators,
+            );
+            const safeBody = escapeAt(content);
+            const fullPermanentContent = composeWithDecoratorHeader(header, safeBody);
+            await author.upsertWorldInfoEntry(
+                mount.book,
+                buildPermanentUpsertPayload(normalizedEntry, fullPermanentContent),
+            );
+
+            // Clear any stale branch/staged worldinfo overlay now that native WI is authoritative.
+            this.store.removeBase(DATA_NAMESPACES.WORLDINFO, key);
+            this.bridge.clearLorebookCache?.();
+            return;
+        }
+
+        const storedBody = escapeAt(content);
+        const existingOverride = this.readOverrideEntry(normalizedEntry, opts);
+
+        if (isSameAsWorldInfoBaseContent(content, normalizedEntry)) {
+            if (existingOverride) {
+                this.store.erase(
+                    DATA_NAMESPACES.WORLDINFO,
+                    key,
+                    opts.source ?? 'vfs-restore',
+                    { target: opts.target, staged: opts.staged },
+                );
+            }
+            return;
+        }
+
+        if (
+            existingOverride
+            && normalizeWorldInfoLineEndings(existingOverride.content) === normalizeWorldInfoLineEndings(storedBody)
+        ) {
+            return;
+        }
+
+        this.store.set(
+            DATA_NAMESPACES.WORLDINFO,
+            key,
+            opts.source ?? 'vfs',
+            storedBody,
+            { target: opts.target, staged: opts.staged },
+        );
+    }
+
+    async appendFile(relPath: string, content: string, opts: VfsWriteOptions = {}): Promise<void> {
+        const normalizedPath = toNormalizedAbsolutePath(relPath);
+        const mount = await this.findMount(normalizedPath);
+        if (!mount) {
+            throw new VfsNotFoundError(normalizedPath);
+        }
+        await this.appendMount(mount, content, opts);
+    }
+
+    async appendMount(
+        mount: ResolvedLoreFileMount,
+        content: string,
+        opts: VfsWriteOptions = {},
+    ): Promise<void> {
+        if (mount.perm === 'r') {
+            throw new VfsReadOnlyError(
+                mount.path,
+                `Read-only @@file mount "${mount.path}" cannot be appended (perm=r).`,
+            );
+        }
+        const current = this.currentStoredBody(mount.entry, opts);
+        await this.writeMount(mount, `${current}${content}`, opts);
+    }
+
+    async editFile(
+        relPath: string,
+        oldText: string,
+        newText: string,
+        opts: VfsEditOptions = {},
+    ): Promise<ToolEditResult> {
+        const normalizedPath = toNormalizedAbsolutePath(relPath);
+        const mount = await this.findMount(normalizedPath);
+        if (!mount) {
+            return {
+                ok: false,
+                code: 'ENOENT',
+                path: normalizedPath,
+                message: `@@file mount not found: ${normalizedPath}`,
+            };
+        }
+        return await this.editMount(mount, oldText, newText, opts);
+    }
+
+    async editMount(
+        mount: ResolvedLoreFileMount,
+        oldText: string,
+        newText: string,
+        opts: VfsEditOptions = {},
+    ): Promise<ToolEditResult> {
+        if (mount.perm === 'r') {
+            throw new VfsReadOnlyError(
+                mount.path,
+                `Read-only @@file mount "${mount.path}" cannot be edited (perm=r).`,
+            );
+        }
+
+        const currentBody = this.currentStoredBody(mount.entry, opts);
+        const ops = resolveEditOperations(oldText, newText, opts);
+        const applied = applyTextEdits({
+            path: mount.path,
+            content: currentBody,
+            edits: ops,
+            lineOffset: 0,
+        });
+
+        if (!applied.ok || applied.updatedContent === undefined) {
+            return applied;
+        }
+
+        const updatedBody = applied.updatedContent;
+        if (normalizeWorldInfoLineEndings(updatedBody) === normalizeWorldInfoLineEndings(currentBody)) {
+            return {
+                ok: true,
+                path: mount.path,
+                message: `No changes applied to ${mount.path}`,
+                replacements: 0,
+                changedRanges: [],
+                totalLines: countLines(currentBody),
+                bytes: utf8ByteLength(currentBody),
+            };
+        }
+
+        await this.writeMount(mount, updatedBody, opts);
+        return {
+            ok: true,
+            path: mount.path,
+            message:
+                mount.writeMode === 'permanent'
+                    ? `Permanently updated ${mount.path}`
+                    : `Updated override for ${mount.path}`,
+            replacements: applied.replacements,
+            changedRanges: applied.changedRanges,
+            totalLines: countLines(updatedBody),
+            bytes: utf8ByteLength(updatedBody),
+        };
+    }
+
+    async deleteFile(relPath: string, opts: VfsWriteOptions = {}): Promise<boolean> {
+        const normalizedPath = toNormalizedAbsolutePath(relPath);
+        const mount = await this.findMount(normalizedPath);
+        if (!mount) {
+            return false;
+        }
+        return await this.deleteMount(mount, opts);
+    }
+
+    async deleteMount(
+        mount: ResolvedLoreFileMount,
+        opts: VfsWriteOptions = {},
+    ): Promise<boolean> {
+        if (mount.perm === 'r') {
+            throw new VfsReadOnlyError(
+                mount.path,
+                `Read-only @@file mount "${mount.path}" cannot be deleted (perm=r).`,
+            );
+        }
+        if (mount.writeMode === 'permanent') {
+            throw new VfsReadOnlyError(
+                mount.path,
+                `Permanent @@file mount "${mount.path}" cannot be deleted via VFS to protect the native World Info entry.`,
+            );
+        }
+
+        return this.store.erase(
+            DATA_NAMESPACES.WORLDINFO,
+            worldInfoKey(mount.entry.world, mount.entry.uid),
+            opts.source ?? 'vfs-delete',
+            { target: opts.target, staged: opts.staged },
+        );
+    }
+
+    async listFiles(opts?: VfsTargetOptions): Promise<VfsEntryStat[]> {
+        const mounts = await this.loadMounts();
+        const stats: VfsEntryStat[] = [];
+        for (const mount of mounts.values()) {
+            stats.push(this.buildMountStat(mount, opts));
+        }
+        return sortStats(stats);
+    }
+
+    async collectSearchDocs(opts?: VfsTargetOptions): Promise<VfsSearchDocument[]> {
+        const mounts = await this.loadMounts();
+        const docs: VfsSearchDocument[] = [];
+        for (const mount of mounts.values()) {
+            if (mount.perm === 'w') {
+                // Write-only @@file entries must never leak content via search/grep.
+                continue;
+            }
+            const normalizedEntry = mount.entry;
+            const body = this.currentStoredBody(normalizedEntry, opts);
+            docs.push({
+                path: mount.path,
+                title: normalizedEntry.comment || basenameOf(mount.path),
+                content: body,
+                contentLineOffset: 0,
+                keys: (normalizedEntry.keys ?? []).join(' '),
+                keysecondary: (normalizedEntry.keysecondary ?? []).join(' '),
+                world: mount.book,
+                uid: String(normalizedEntry.uid),
+            });
+        }
+        return docs;
+    }
+
+    private hasDirectoryInMap(
+        mounts: Map<string, ResolvedLoreFileMount>,
+        normalizedDir: string,
+    ): boolean {
+        const prefix = normalizedDir === '/' ? '/' : `${normalizedDir}/`;
+        for (const path of mounts.keys()) {
+            if (path.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private readOverrideEntry(entry: RawLoreEntry, opts?: VfsTargetOptions) {
+        const key = worldInfoKey(entry.world, entry.uid);
+        if (opts?.staged === false) {
+            return this.store.get(DATA_NAMESPACES.WORLDINFO, key, { target: opts.target });
+        }
+        return this.store.getPending(DATA_NAMESPACES.WORLDINFO, key, { target: opts?.target });
+    }
+
+    private currentStoredBody(entry: RawLoreEntry, opts?: VfsTargetOptions): string {
+        const raw = getWorldInfoBaseBody(entry);
+        const override = this.readOverrideEntry(entry, opts);
+        return override ? unescapeAt(override.content) : raw;
+    }
+
+    private buildMountStat(mount: ResolvedLoreFileMount, opts?: VfsTargetOptions): VfsEntryStat {
+        const normalizedEntry = mount.entry;
+        const override = this.readOverrideEntry(normalizedEntry, opts);
+        const isReadable = mount.perm !== 'w';
+        const body = isReadable ? this.currentStoredBody(normalizedEntry, opts) : '';
+        const title = (normalizedEntry.comment ?? '').trim();
+        const keys = (normalizedEntry.keys ?? []).map((k) => k.trim()).filter(Boolean);
+        const keysecondary = (normalizedEntry.keysecondary ?? []).map((k) => k.trim()).filter(Boolean);
+
+        return {
+            path: mount.path,
+            name: basenameOf(mount.path),
+            kind: 'file',
+            size: isReadable ? utf8ByteLength(body) : 0,
+            writable: mount.perm === 'rw' || mount.perm === 'w',
+            mount: LORE_FILE_MOUNT,
+            source: override ? override.source : `lorebook:${mount.book}`,
+            overridden: Boolean(override),
+            ...(title ? { title } : {}),
+            ...(keys.length > 0 ? { keys } : {}),
+            ...(keysecondary.length > 0 ? { keysecondary } : {}),
+        };
     }
 }

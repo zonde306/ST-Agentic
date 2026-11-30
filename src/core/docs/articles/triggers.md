@@ -58,6 +58,7 @@ ST-Agentic 的自动化逻辑可以放在**预设触发器规则（`TriggerRule`
 | `@@tool` | `<toolName> allowNetwork=true\|false` | 把世界书条目编译为自定义 JS 工具（正文使用 `export default defineTool(...)`） |
 | `@@group` | `<groupName>` | 指定同 `phase`/`order`/`profile` 的 Agent 触发器合并分组名 |
 | `@@system` | — | 将该世界书条目标记为系统规则层（`system_rule`） |
+| `@@file` | `<path>` 或 `path=<path>`，`perm\|mode=r\|rw\|w`（默认 `r`），`write\|persist=overlay\|permanent`（默认 `overlay`） | 将该世界书条目挂载到自定义 VFS 路径（自动规范化前导 `/` 并拒绝 `..` 与系统保留路径）；非编辑视图下从 `/lorebooks/*` 隐藏并在 `<core-manifest>` / `<lore-hint>` / `{{file::/path}}` 中解析为自定义路径；`overlay` 写入分支隔离的 `worldinfo` 覆写层，`permanent` 经 `HostBridge.author` 永久写回原生条目（自动保留行首 `@@` 装饰器头并禁止 VFS 删除） |
 
 ### 原生与兼容装饰器（`ST_NATIVE_DECORATORS` & `LEGACY_DECORATORS`）
 

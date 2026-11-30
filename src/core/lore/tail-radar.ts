@@ -10,6 +10,7 @@ import type {
     SideClueRadarScanResult,
 } from '@/core/types';
 import { classifyEntry, WORLD_INFO_LOGIC } from './classifier';
+import { parseFileDecorator } from './decorators';
 import {
     LoreReadEvaluator,
     type LoreEvaluateOptions,
@@ -865,6 +866,9 @@ export class TailRadar {
         for (const item of entries) {
             const classified = isClassifiedEntry(item) ? item : classifyEntry(item);
             if (classified.category !== 'on_demand_archive' || classified.entry.disable) {
+                continue;
+            }
+            if (parseFileDecorator(classified.decorators)?.perm === 'w') {
                 continue;
             }
             archiveEntries.push(classified);
