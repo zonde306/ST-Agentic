@@ -1,5 +1,10 @@
 import { extractSubAgentDescriptors, type SubAgentDescriptor } from '@/core/agents';
-import { buildLoreVfsPath, DecoratorParser, extractIfConditions } from '@/core/lore';
+import {
+    buildLoreVfsPath,
+    DecoratorParser,
+    extractIfConditions,
+    parseToolDecoratorMeta,
+} from '@/core/lore';
 import type {
     AgentProfile,
     BarrierPolicy,
@@ -9,6 +14,7 @@ import type {
     Preset,
     RawLoreEntry,
     ScopedPermissions,
+    ToolVisibility,
     TriggerCondition,
     TriggerEventType,
     TriggerRule,
@@ -20,6 +26,8 @@ export interface LoreToolDescriptor {
     entry: RawLoreEntry;
     allowNetwork: boolean;
     timeoutMs?: number;
+    visibility?: ToolVisibility;
+    sourceWorld?: string;
 }
 
 export interface CompiledWorldInfoArtifacts {
@@ -590,25 +598,16 @@ export class DecoratorCompiler {
             return null;
         }
 
-        const toolDec = decorators.find((d) => d.name === '@@tool');
-        if (toolDec) {
-            const name = (toolDec.args[0] || entry.comment || `lore_tool_${entry.uid}`).trim();
-            const allowNetwork =
-                toolDec.params.allowNetwork === undefined
-                    ? true
-                    : toolDec.params.allowNetwork.toLowerCase() !== 'false';
-            const rawTimeout = toolDec.params.timeoutMs ?? toolDec.params.timeout;
-            const parsedTimeout = rawTimeout !== undefined ? Number(rawTimeout) : NaN;
-            const timeoutMs =
-                Number.isFinite(parsedTimeout) && parsedTimeout > 0
-                    ? Math.min(Math.max(1, Math.floor(parsedTimeout)), 600_000)
-                    : undefined;
+        const toolMeta = parseToolDecoratorMeta(entry, decorators);
+        if (toolMeta) {
             return {
                 toolEntry: {
-                    name,
+                    name: toolMeta.name,
                     entry,
-                    allowNetwork,
-                    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+                    allowNetwork: toolMeta.allowNetwork,
+                    visibility: toolMeta.visibility,
+                    ...(toolMeta.sourceWorld ? { sourceWorld: toolMeta.sourceWorld } : {}),
+                    ...(toolMeta.timeoutMs !== undefined ? { timeoutMs: toolMeta.timeoutMs } : {}),
                 },
                 warnings,
             };

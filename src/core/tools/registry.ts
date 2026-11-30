@@ -5,7 +5,7 @@ import {
     DEFAULT_MAX_TOOL_RESULT_BYTES,
     type TransientToolSpillStore,
 } from '@/core/context';
-import type { BuiltinToolConfig, CanonicalToolSchema } from '@/core/types';
+import type { BuiltinToolConfig, CanonicalToolSchema, ToolVisibility } from '@/core/types';
 import { canonicalClone, stripJsonSchemaMeta } from '@/core/utils';
 import { createAbortError, isAbortError, throwIfAborted } from './script-sandbox';
 
@@ -17,6 +17,10 @@ export interface ToolDefinition<TParams extends z.ZodTypeAny = z.ZodTypeAny> {
     strict?: boolean;
     source?: 'builtin' | 'custom_js' | 'slash_bridge' | 'agent' | string;
     allowedAgents?: string[];
+    /** Tool scope visibility: `'public'` (default) or `'lorebook'` (restricted to same-lorebook callers). */
+    visibility?: ToolVisibility;
+    /** Originating World Info lorebook name for `@@tool` entries. */
+    sourceWorld?: string;
 }
 
 export interface ToolValidationIssue {

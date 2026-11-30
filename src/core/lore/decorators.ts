@@ -1,5 +1,5 @@
 import type { EjsEvaluateOptions, HostBridge } from '@/core/bridge';
-import type { ParsedDecorator, RawLoreEntry } from '@/core/types';
+import type { ParsedDecorator, RawLoreEntry, ToolVisibility } from '@/core/types';
 
 /** Legacy ST-CustomGeneration `@@` decorators supported for lossless migration and parsing. */
 export const LEGACY_DECORATORS = [
@@ -511,6 +511,154 @@ export function extractIfConditions(decorators: readonly ParsedDecorator[]): str
 /** Check whether `@@private` is declared on the entry. */
 export function hasPrivateDecorator(decorators: readonly ParsedDecorator[]): boolean {
     return decorators.some((d) => d.name === '@@private');
+}
+
+const MAX_TOOL_DECORATOR_TIMEOUT_MS = 600_000;
+
+export interface ParsedToolDecoratorMeta {
+    name: string;
+    visibility: ToolVisibility;
+    allowNetwork: boolean;
+    timeoutMs?: number;
+    sourceWorld?: string;
+}
+
+function getParamCaseInsensitive(
+    params: Record<string, string>,
+    key: string,
+): string | undefined {
+    if (Object.hasOwn(params, key)) {
+        return params[key];
+    }
+    const lowerKey = key.toLowerCase();
+    for (const [k, v] of Object.entries(params)) {
+        if (k.toLowerCase() === lowerKey) {
+            return v;
+        }
+    }
+    return undefined;
+}
+
+function parseToolVisibilityValue(raw: string | undefined): ToolVisibility | undefined {
+    if (raw === undefined) {
+        return undefined;
+    }
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'private' || normalized === 'lorebook') {
+        return 'lorebook';
+    }
+    if (normalized === 'public') {
+        return 'public';
+    }
+    return undefined;
+}
+
+function parseBooleanFlagValue(raw: string | undefined): boolean | undefined {
+    if (raw === undefined) {
+        return undefined;
+    }
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1' || normalized === 'yes') {
+        return true;
+    }
+    if (normalized === 'false' || normalized === '0' || normalized === 'no') {
+        return false;
+    }
+    return undefined;
+}
+
+/**
+ * Resolve the visibility (`'public'` or `'lorebook'`) of a `@@tool` decorator.
+ * Recognizes `@@tool <name> private`, `@@tool <name> private=true`,
+ * `@@tool <name> visibility=private` (or `visibility=lorebook`), and standalone
+ * `@@private` declared alongside `@@tool <name>` in the same entry.
+ */
+export function resolveToolVisibility(
+    toolDec: ParsedDecorator,
+    allDecorators: readonly ParsedDecorator[] = [],
+): ToolVisibility {
+    const explicitVisibility = parseToolVisibilityValue(
+        getParamCaseInsensitive(toolDec.params, 'visibility'),
+    );
+    if (explicitVisibility !== undefined) {
+        return explicitVisibility;
+    }
+
+    const explicitPrivate = parseBooleanFlagValue(
+        getParamCaseInsensitive(toolDec.params, 'private'),
+    );
+    if (explicitPrivate !== undefined) {
+        return explicitPrivate ? 'lorebook' : 'public';
+    }
+
+    const lowerArgs = toolDec.args.map((arg) => arg.trim().toLowerCase());
+    if (
+        lowerArgs[0] === 'private'
+        || lowerArgs.slice(1).some((arg) => arg === 'private' || arg === 'lorebook')
+    ) {
+        return 'lorebook';
+    }
+    if (lowerArgs.slice(1).some((arg) => arg === 'public')) {
+        return 'public';
+    }
+
+    if (hasPrivateDecorator(allDecorators)) {
+        return 'lorebook';
+    }
+
+    return 'public';
+}
+
+/**
+ * Extract structured `@@tool` metadata (`name`, `visibility`, `allowNetwork`,
+ * `timeoutMs`, `sourceWorld`) from a World Info entry and its parsed decorators.
+ * Returns `null` when the entry does not declare `@@tool`.
+ */
+export function parseToolDecoratorMeta(
+    entry: Pick<RawLoreEntry, 'world' | 'uid' | 'comment' | 'content' | 'decorators'>,
+    decorators?: readonly ParsedDecorator[],
+): ParsedToolDecoratorMeta | null {
+    const resolved = resolveParsedDecorators(entry, decorators);
+    const toolDec = resolved.find((d) => d.name === '@@tool');
+    if (!toolDec) {
+        return null;
+    }
+
+    const nameArg = toolDec.args.find((arg, idx) => {
+        const lower = arg.trim().toLowerCase();
+        if (idx === 0) {
+            return lower !== 'private';
+        }
+        return lower !== 'private' && lower !== 'lorebook' && lower !== 'public';
+    });
+    const explicitNameParam = getParamCaseInsensitive(toolDec.params, 'name')?.trim();
+    const name = (nameArg || explicitNameParam || entry.comment || `lore_tool_${entry.uid}`).trim();
+
+    const allowNetworkParam = getParamCaseInsensitive(toolDec.params, 'allowNetwork');
+    const allowNetwork =
+        allowNetworkParam === undefined
+            ? true
+            : allowNetworkParam.trim().toLowerCase() !== 'false';
+
+    const rawTimeout =
+        getParamCaseInsensitive(toolDec.params, 'timeoutMs')
+        ?? getParamCaseInsensitive(toolDec.params, 'timeout');
+    const parsedTimeout = rawTimeout !== undefined ? Number(rawTimeout) : NaN;
+    const timeoutMs =
+        Number.isFinite(parsedTimeout) && parsedTimeout > 0
+            ? Math.min(Math.max(1, Math.floor(parsedTimeout)), MAX_TOOL_DECORATOR_TIMEOUT_MS)
+            : undefined;
+
+    const visibility = resolveToolVisibility(toolDec, resolved);
+    const sourceWorld = entry.world?.trim() || undefined;
+
+    return {
+        name,
+        visibility,
+        allowNetwork,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(sourceWorld ? { sourceWorld } : {}),
+    };
 }
 
 /**

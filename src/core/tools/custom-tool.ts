@@ -1,22 +1,8 @@
-import { DecoratorParser } from '@/core/lore';
+import { DecoratorParser, parseToolDecoratorMeta } from '@/core/lore';
 import type { CustomToolConfig, RawLoreEntry } from '@/core/types';
 import type { ToolDefinition, ToolRegistry } from './registry';
 import { type ScriptSandbox, throwIfAborted } from './script-sandbox';
 import { compileSlashBridgeTool } from './slash-tool';
-
-const MAX_CUSTOM_TOOL_TIMEOUT_MS = 600_000;
-
-function parseDecoratorTimeoutMs(params: Record<string, string>): number | undefined {
-    const raw = params.timeoutMs ?? params.timeout;
-    if (raw === undefined) {
-        return undefined;
-    }
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-        return undefined;
-    }
-    return Math.min(Math.max(1, Math.floor(parsed)), MAX_CUSTOM_TOOL_TIMEOUT_MS);
-}
 
 export interface CompileCustomToolOptions {
     sandboxId?: string;
@@ -91,35 +77,33 @@ export async function compileLoreToolEntry(
     options: CompileCustomToolOptions = {},
 ): Promise<ToolDefinition[]> {
     const parsed = DecoratorParser.parseEntry(entry);
-    const toolDec = parsed.decorators.find((d) => d.name === '@@tool');
-    if (!toolDec) {
+    const toolMeta = parseToolDecoratorMeta(entry, parsed.decorators);
+    if (!toolMeta) {
         throw new Error(`Lorebook entry "${entry.world}/${entry.uid}" does not contain a @@tool decorator.`);
     }
 
-    const name = (toolDec.args[0] || entry.comment || `lore_tool_${entry.uid}`).trim();
-    const allowNetworkParam = toolDec.params.allowNetwork;
-    const allowNetwork =
-        allowNetworkParam === undefined
-            ? true
-            : allowNetworkParam.toLowerCase() !== 'false';
-    const decoratorTimeoutMs = parseDecoratorTimeoutMs(toolDec.params);
-
     const config: CustomToolConfig = {
         id: `lore:${entry.world}:${entry.uid}`,
-        name,
+        name: toolMeta.name,
         kind: 'js',
-        description: entry.comment?.trim() || name,
+        description: entry.comment?.trim() || toolMeta.name,
         enabled: !entry.disable,
         code: parsed.cleanContent,
-        allowNetwork,
+        allowNetwork: toolMeta.allowNetwork,
     };
 
-    return await compileCustomToolConfig(config, sandbox, {
+    const compiled = await compileCustomToolConfig(config, sandbox, {
         ...options,
-        ...(options.timeoutMs === undefined && decoratorTimeoutMs !== undefined
-            ? { timeoutMs: decoratorTimeoutMs }
+        ...(options.timeoutMs === undefined && toolMeta.timeoutMs !== undefined
+            ? { timeoutMs: toolMeta.timeoutMs }
             : {}),
     });
+
+    return compiled.map((tool) => ({
+        ...tool,
+        visibility: toolMeta.visibility,
+        ...(toolMeta.sourceWorld ? { sourceWorld: toolMeta.sourceWorld } : {}),
+    }));
 }
 
 /**

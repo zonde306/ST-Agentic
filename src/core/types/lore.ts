@@ -1,5 +1,7 @@
 import type { RawLoreEntry } from './messages';
 
+export type ToolVisibility = 'public' | 'lorebook';
+
 export type WICategory =
     | 'system_rule'
     | 'core_manifest'
