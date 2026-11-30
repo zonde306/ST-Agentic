@@ -117,6 +117,7 @@ import type {
     RadarScanResult,
     RawLoreEntry,
     RegexRule,
+    ResumeSegmentLog,
     RoundRetryLog,
     ScopedPermissions,
     Settings,
@@ -412,6 +413,17 @@ export interface AgentRunnerDependencies {
     onPostprocessResponse?: (ctx: AgentPostprocessResponseContext) => Promise<void> | void;
 }
 
+export interface AgentResumeTraceState {
+    runId?: string;
+    startedAt?: number;
+    priorDurationMs?: number;
+    priorUsage?: TokenUsage;
+    priorToolSteps?: ToolStepLog[];
+    priorAssistantRounds?: AssistantRoundLog[];
+    priorRetryEvents?: RoundRetryLog[];
+    resumeSegments?: ResumeSegmentLog[];
+}
+
 export interface AgentRunInput {
     agent: AgentProfile | string;
     target: MessageTarget;
@@ -475,6 +487,8 @@ export interface AgentRunInput {
     requireOutputFile?: boolean;
     /** Prior in-flight turn messages used when resuming from an `InterruptedTurnCheckpoint`. */
     resumeMessages?: readonly CanonicalMessage[];
+    /** Prior trace/telemetry state restored on Continue so tool steps continue in-place. */
+    resumeTraceState?: AgentResumeTraceState;
     /** Prior `Read-Set` snapshot restored on resume without scanning `TrajectoryStore`. */
     initialReadSet?: ReadonlyMap<string, string> | Record<string, string>;
     /** Isolated per-turn `injectPrompt` / `getPromptsInjected` session shared across phases. */
@@ -2135,9 +2149,23 @@ export class AgentRunner {
         }
 
         this.runSequence += 1;
-        const runId = `run_${target.messageId}_${target.swipeId}_${this.runSequence}`;
+        const resumeState = input.resumeTraceState;
+        const requestedResumeRunId = resumeState?.runId?.trim();
+        const runId = requestedResumeRunId || `run_${target.messageId}_${target.swipeId}_${this.runSequence}`;
         registerRunId(runId);
-        const startedAt = Date.now();
+        const runStartedAt = Date.now();
+        const startedAt =
+            typeof resumeState?.startedAt === 'number' && Number.isFinite(resumeState.startedAt)
+                ? resumeState.startedAt
+                : runStartedAt;
+        const priorDurationMs =
+            typeof resumeState?.priorDurationMs === 'number'
+            && Number.isFinite(resumeState.priorDurationMs)
+            && resumeState.priorDurationMs > 0
+                ? Math.floor(resumeState.priorDurationMs)
+                : 0;
+        const computeActiveDurationMs = (now = Date.now()): number =>
+            priorDurationMs + Math.max(0, now - runStartedAt);
 
         const regex = this.resolveRegexSource(input.regex, preset);
         const loreEntries =
@@ -2314,15 +2342,27 @@ export class AgentRunner {
             trajectoryStore: this.trajectoryStore,
         });
 
-        const toolSteps: ToolStepLog[] = [];
-        const assistantRounds: AssistantRoundLog[] = [];
+        const toolSteps: ToolStepLog[] = resumeState?.priorToolSteps?.length
+            ? canonicalClone(resumeState.priorToolSteps)
+            : [];
+        const assistantRounds: AssistantRoundLog[] = resumeState?.priorAssistantRounds?.length
+            ? canonicalClone(resumeState.priorAssistantRounds)
+            : [];
         let activeAssistantRound: AssistantRoundLog | null = null;
         let previousRoundSnapshot: InterruptedPreviousRoundSnapshot | undefined;
-        const retryEvents: RoundRetryLog[] = [];
+        const retryEvents: RoundRetryLog[] = resumeState?.priorRetryEvents?.length
+            ? canonicalClone(resumeState.priorRetryEvents)
+            : [];
+        const resumeSegments: ResumeSegmentLog[] = resumeState?.resumeSegments?.length
+            ? canonicalClone(resumeState.resumeSegments)
+            : [];
         const buildTraceRetryFields = () => ({
             retryCount: retryEvents.length,
             roundMaxRetries: maxRoundRetries,
             ...(retryEvents.length > 0 ? { retryEvents: canonicalClone(retryEvents) } : {}),
+            ...(resumeSegments.length > 0
+                ? { resumeSegments: canonicalClone(resumeSegments) }
+                : {}),
         });
         const getSnapshotAssistantRounds = (): AssistantRoundLog[] => {
             const list = assistantRounds.map((r) => canonicalClone(r));
@@ -2376,20 +2416,45 @@ export class AgentRunner {
             }
             activeAssistantRound = null;
         };
-        let cumulativeUsage: TokenUsage = {
-            inputTokens: 0,
-            cachedTokens: 0,
-            outputTokens: 0,
-            totalTokens: 0,
-            cacheHitRate: 0,
-        };
+        let cumulativeUsage: TokenUsage = resumeState?.priorUsage
+            ? normalizeUsage(resumeState.priorUsage)
+            : {
+                  inputTokens: 0,
+                  cachedTokens: 0,
+                  outputTokens: 0,
+                  totalTokens: 0,
+                  cacheHitRate: 0,
+              };
         let lastRequestSnapshot: AgentRunTrace['requestSnapshot'] | undefined;
         let lastContent = '';
         let lastReasoning = '';
         let lastOutputPreview = '';
         let activeToolStep: ToolStepLog | null = null;
-        let roundsCompleted = 0;
+        let maxPriorRoundIndex = -1;
+        for (const r of assistantRounds) {
+            if (typeof r.roundIndex === 'number' && Number.isFinite(r.roundIndex)) {
+                maxPriorRoundIndex = Math.max(maxPriorRoundIndex, Math.floor(r.roundIndex));
+            }
+        }
+        for (const s of toolSteps) {
+            if (typeof s.roundIndex === 'number' && Number.isFinite(s.roundIndex)) {
+                maxPriorRoundIndex = Math.max(maxPriorRoundIndex, Math.floor(s.roundIndex));
+            }
+        }
+        let roundsCompleted = maxPriorRoundIndex + 1;
         let latestResponseModel: string | undefined;
+        for (let i = assistantRounds.length - 1; i >= 0 && !latestResponseModel; i -= 1) {
+            const candidate = assistantRounds[i]?.responseModel?.trim();
+            if (candidate) {
+                latestResponseModel = candidate;
+            }
+        }
+        for (let i = toolSteps.length - 1; i >= 0 && !latestResponseModel; i -= 1) {
+            const candidate = toolSteps[i]?.responseModel?.trim();
+            if (candidate) {
+                latestResponseModel = candidate;
+            }
+        }
         const getEffectiveResponseModel = (): string | undefined =>
             latestResponseModel ?? activeAssistantRound?.responseModel;
 
@@ -2425,7 +2490,7 @@ export class AgentRunner {
                         : {}),
                     status: 'running',
                     startedAt,
-                    durationMs: Math.max(0, now - startedAt),
+                    durationMs: computeActiveDurationMs(now),
                     usage: { ...cumulativeUsage },
                     toolSteps: canonicalClone(liveSteps),
                     assistantRounds: getSnapshotAssistantRounds(),
@@ -2441,13 +2506,13 @@ export class AgentRunner {
         this.traceLogger.emit({
             kind: 'phase_started',
             target: { ...target },
-            timestamp: startedAt,
+            timestamp: runStartedAt,
             phase: input.phase,
             runId,
             agentProfileId: agent.id,
         });
 
-        publishRunningTrace(startedAt);
+        publishRunningTrace(runStartedAt);
 
         const canEditFiles = canonicalTools.some((tool) => tool.name === 'edit_file');
         const toolCtx = createToolExecutionContext({
@@ -2538,6 +2603,15 @@ export class AgentRunner {
                 phase: resolvedCheckpointPhase,
                 ...(resolvedCheckpointTriggerId ? { triggerId: resolvedCheckpointTriggerId } : {}),
                 runId,
+                startedAt,
+                priorDurationMs: computeActiveDurationMs(createdAt),
+                priorUsage: canonicalClone(cumulativeUsage),
+                priorToolSteps: canonicalClone(toolSteps),
+                priorAssistantRounds: getSnapshotAssistantRounds(),
+                ...(retryEvents.length > 0 ? { priorRetryEvents: canonicalClone(retryEvents) } : {}),
+                ...(resumeSegments.length > 0
+                    ? { resumeSegments: canonicalClone(resumeSegments) }
+                    : {}),
                 completedTurnMessages: snapshotCompleted,
                 readSetSnapshot: Object.fromEntries(effectiveReadSet.entries()),
                 stagedSnapshot: this.store.snapshotStagedData(target),
@@ -2584,7 +2658,7 @@ export class AgentRunner {
                     status: aborted ? 'aborted' : 'error',
                     startedAt,
                     endedAt,
-                    durationMs: Math.max(0, endedAt - startedAt),
+                    durationMs: computeActiveDurationMs(endedAt),
                     usage: cumulativeUsage,
                     toolSteps: canonicalClone(toolSteps),
                     assistantRounds: getSnapshotAssistantRounds(),
@@ -2622,7 +2696,7 @@ export class AgentRunner {
                     target,
                     staged,
                     source: 'salvage',
-                    emitRenderEvent: true,
+                    emitRenderEvent: reason !== 'user_stop',
                 });
                 this.traceLogger.emit({
                     kind: 'output_preview',
@@ -2689,7 +2763,7 @@ export class AgentRunner {
                     interruptedReason: reason,
                     startedAt,
                     endedAt,
-                    durationMs: Math.max(0, endedAt - startedAt),
+                    durationMs: computeActiveDurationMs(endedAt),
                     usage: cumulativeUsage,
                     toolSteps: canonicalClone(toolSteps),
                     assistantRounds: getSnapshotAssistantRounds(),
@@ -3518,7 +3592,7 @@ export class AgentRunner {
                         status: 'completed',
                         startedAt,
                         endedAt,
-                        durationMs: Math.max(0, endedAt - startedAt),
+                        durationMs: computeActiveDurationMs(endedAt),
                         usage: cumulativeUsage,
                         toolSteps: canonicalClone(toolSteps),
                         assistantRounds: getSnapshotAssistantRounds(),
@@ -3587,7 +3661,7 @@ export class AgentRunner {
                         status: 'error',
                         startedAt,
                         endedAt,
-                        durationMs: Math.max(0, endedAt - startedAt),
+                        durationMs: computeActiveDurationMs(endedAt),
                         usage: cumulativeUsage,
                         toolSteps: canonicalClone(toolSteps),
                         assistantRounds: getSnapshotAssistantRounds(),
@@ -3746,13 +3820,17 @@ export class AgentRunner {
                         };
 
                         if (shouldRunPresetPreprocess && effectiveSandbox && presetPreprocess) {
-                            await effectiveSandbox.evaluateScript(
-                                presetPreprocess.code,
-                                preprocessToolCtx,
-                                {
-                                    id: `${runSandboxScope}:preprocess:r${roundIndexForTurn + 1}:a${roundRetriesUsed}`,
-                                    signal,
-                                },
+                            await racePromiseWithAbort(
+                                effectiveSandbox.evaluateScript(
+                                    presetPreprocess.code,
+                                    preprocessToolCtx,
+                                    {
+                                        id: `${runSandboxScope}:preprocess:r${roundIndexForTurn + 1}:a${roundRetriesUsed}`,
+                                        signal,
+                                    },
+                                ),
+                                signal,
+                                'Preset preprocess script aborted',
                             );
                             throwIfAborted(signal);
                         }
@@ -4061,13 +4139,17 @@ export class AgentRunner {
                                 const prevText = postOutput.text;
                                 const prevContent = postOutput.content;
                                 const prevReasoning = postOutput.reasoningContent;
-                                const rawReturn = await effectiveSandbox.evaluateScript(
-                                    presetPostprocess.code,
-                                    postToolCtx,
-                                    {
-                                        id: `${runSandboxScope}:postprocess:r${roundIndexForTurn + 1}:a${roundRetriesUsed}`,
-                                        signal,
-                                    },
+                                const rawReturn = await racePromiseWithAbort(
+                                    effectiveSandbox.evaluateScript(
+                                        presetPostprocess.code,
+                                        postToolCtx,
+                                        {
+                                            id: `${runSandboxScope}:postprocess:r${roundIndexForTurn + 1}:a${roundRetriesUsed}`,
+                                            signal,
+                                        },
+                                    ),
+                                    signal,
+                                    'Preset postprocess script aborted',
                                 );
                                 throwIfAborted(signal);
                                 reconcileInPlaceOutput(prevText, prevContent);
@@ -5308,6 +5390,9 @@ export class AgentRunner {
                     }
                 }
 
+                // Capture assistantRounds BEFORE locking this round so rollback-resume can cleanly drop it too.
+                const preBatchAssistantRounds = canonicalClone(assistantRounds);
+
                 // Lock this intermediate assistant round before guardrail / tool execution.
                 lockAssistantRound({
                     roundIndex: roundIndexForTurn,
@@ -5333,6 +5418,8 @@ export class AgentRunner {
                     stagedSnapshot: this.store.snapshotStagedData(target),
                     outputText: preBatchOutputText,
                     rolledBackToolSummary: summarizeToolBatch(turnOutput.toolCalls),
+                    toolStepsSnapshot: canonicalClone(toolSteps),
+                    assistantRoundsSnapshot: preBatchAssistantRounds,
                 };
 
                 toolRoundsExecuted += 1;
@@ -5424,15 +5511,19 @@ export class AgentRunner {
                                     finishTurnSpec.definition.parameters,
                                 );
                                 if (!parsedFinish.ok) {
-                                    execResult = await registry.executeToolCall(
-                                        toolCall.name,
-                                        toolCall.arguments,
-                                        toolCtx,
-                                        {
-                                            toolCallId: toolCall.id,
-                                            spillStore: registry.getSpillStore() ?? this.spillStore,
-                                            scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
-                                        },
+                                    execResult = await racePromiseWithAbort(
+                                        registry.executeToolCall(
+                                            toolCall.name,
+                                            toolCall.arguments,
+                                            toolCtx,
+                                            {
+                                                toolCallId: toolCall.id,
+                                                spillStore: registry.getSpillStore() ?? this.spillStore,
+                                                scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
+                                            },
+                                        ),
+                                        signal,
+                                        'Tool execution aborted',
                                     );
                                 } else if (turnFinishFixFeedback) {
                                     execResult = {
@@ -5488,15 +5579,19 @@ export class AgentRunner {
                                         durationMs: Math.max(0, Date.now() - stepStartedAt),
                                     };
                                 } else {
-                                    execResult = await registry.executeToolCall(
-                                        toolCall.name,
-                                        toolCall.arguments,
-                                        toolCtx,
-                                        {
-                                            toolCallId: toolCall.id,
-                                            spillStore: registry.getSpillStore() ?? this.spillStore,
-                                            scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
-                                        },
+                                    execResult = await racePromiseWithAbort(
+                                        registry.executeToolCall(
+                                            toolCall.name,
+                                            toolCall.arguments,
+                                            toolCtx,
+                                            {
+                                                toolCallId: toolCall.id,
+                                                spillStore: registry.getSpillStore() ?? this.spillStore,
+                                                scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
+                                            },
+                                        ),
+                                        signal,
+                                        'Tool execution aborted',
                                     );
                                 }
                             }
@@ -5552,15 +5647,19 @@ export class AgentRunner {
                                         durationMs: Math.max(0, Date.now() - stepStartedAt),
                                     };
                                 } else {
-                                    execResult = await registry.executeToolCall(
-                                        toolCall.name,
-                                        toolCall.arguments,
-                                        toolCtx,
-                                        {
-                                            toolCallId: toolCall.id,
-                                            spillStore: registry.getSpillStore() ?? this.spillStore,
-                                            scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
-                                        },
+                                    execResult = await racePromiseWithAbort(
+                                        registry.executeToolCall(
+                                            toolCall.name,
+                                            toolCall.arguments,
+                                            toolCtx,
+                                            {
+                                                toolCallId: toolCall.id,
+                                                spillStore: registry.getSpillStore() ?? this.spillStore,
+                                                scopeId: `${agent.id}:${target.messageId}#${target.swipeId}`,
+                                            },
+                                        ),
+                                        signal,
+                                        'Tool execution aborted',
                                     );
                                 }
                             }

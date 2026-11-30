@@ -69,7 +69,14 @@ export class TraceLogger {
         const existingIndex = this.traces.findIndex((item) => item.runId === snapshot.runId);
 
         if (existingIndex >= 0) {
-            this.traces[existingIndex] = snapshot;
+            const previous = this.traces[existingIndex];
+            if (previous.status !== 'running' && snapshot.status === 'running') {
+                // Move resumed run to the newest end so it stays at the top of `listTraces({ order: 'desc' })`.
+                this.traces.splice(existingIndex, 1);
+                this.traces.push(snapshot);
+            } else {
+                this.traces[existingIndex] = snapshot;
+            }
         } else {
             this.traces.push(snapshot);
             while (this.traces.length > this.maxTraces) {

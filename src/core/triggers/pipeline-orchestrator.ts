@@ -9,6 +9,7 @@ import {
     type AgentGenerationErrorHookContext,
     type AgentPostprocessResponseContext,
     type AgentPreprocessMessagesContext,
+    type AgentResumeTraceState,
     type AgentRunResult,
     type SubAgentDescriptor,
 } from '@/core/agents';
@@ -45,6 +46,7 @@ import {
     WatermarkCompactor,
     type ChunkSummarizer,
     type CompactionOptions,
+    type InterruptedTurnCheckpoint,
     type WatermarkCompactionResult,
 } from '@/core/context';
 import { LLMTransportError } from '@/core/llm';
@@ -88,6 +90,7 @@ import type {
     Preset,
     RawLoreEntry,
     RegexRule,
+    ResumeSegmentLog,
     RoundRetryLog,
     ScopedPermissions,
     Settings,
@@ -786,6 +789,7 @@ export class PipelineOrchestrator {
                 env.effectiveAgents[cp.agentId]
                 ?? env.effectiveAgents[preset.mainAgentId]
                 ?? createDefaultMainAgent({ id: preset.mainAgentId });
+            const resumeTraceState = buildResumeTraceStateFromCheckpoint(cp, useRollback);
 
             const mainRun = await this.agentRunner.run({
                 agent: mainAgent,
@@ -798,6 +802,7 @@ export class PipelineOrchestrator {
                     ...effectiveCompletedMessages,
                     { role: 'user', content: recoveryPrompt },
                 ],
+                resumeTraceState,
                 initialReadSet: effectiveReadSet,
                 loreEntries: env.loreEntries,
                 subAgents: env.subAgents,
@@ -910,7 +915,11 @@ export class PipelineOrchestrator {
         signal: AbortSignal,
         options?: { includeDisabled?: boolean },
     ): Promise<CompiledTurnEnvironment> {
-        const loreEntries = await this.loadRawLoreEntries();
+        const loreEntries = await racePromiseWithAbortSignal(
+            this.loadRawLoreEntries(),
+            signal,
+            'Lorebook loading aborted',
+        );
         throwIfAborted(signal);
 
         const compiled = this.decoratorCompiler.compile(loreEntries, {
@@ -922,7 +931,11 @@ export class PipelineOrchestrator {
             ...preset.agents,
         };
         const allTriggers = mergePresetAndCompiledTriggers(preset.triggers, compiled.triggers);
-        const globalVarSchema = await this.compileGlobalVariableSchema(compiled.schemaEntries);
+        const globalVarSchema = await racePromiseWithAbortSignal(
+            this.compileGlobalVariableSchema(compiled.schemaEntries),
+            signal,
+            'Variable schema compilation aborted',
+        );
         throwIfAborted(signal);
 
         return {
@@ -978,7 +991,7 @@ export class PipelineOrchestrator {
             this.bridge.emitHostEvent?.('agentic_generation_error', errorPayload);
         }
 
-        await this.dispatchEventHooks('turn_interrupted', interruptedPayload, {
+        const hookPromise = this.dispatchEventHooks('turn_interrupted', interruptedPayload, {
             target,
             phase,
             staged: true,
@@ -986,6 +999,12 @@ export class PipelineOrchestrator {
         }).catch((hookErr) => {
             console.warn('[ST-Agentic] turn_interrupted event hook error:', hookErr);
         });
+        if (error.reason === 'user_stop') {
+            // Do not block user-initiated stop on slow event hooks.
+            void hookPromise;
+        } else {
+            await hookPromise;
+        }
 
         throw error;
     }
@@ -1380,6 +1399,7 @@ export class PipelineOrchestrator {
         const { userText, assistantText } = this.readTurnExchangeText(target);
         const checkpointPhase: PipelinePhase = cp.phase ?? 'after_turn';
         const checkpointAgentId = cp.agentId;
+        const resumeTraceState = buildResumeTraceStateFromCheckpoint(cp, useRollback);
 
         this.traceLogger.emit({
             kind: 'turn_resumed',
@@ -1438,6 +1458,7 @@ export class PipelineOrchestrator {
                             ...effectiveCompletedMessages,
                             { role: 'user', content: recoveryPrompt },
                         ],
+                        resumeTraceState,
                         initialReadSet: effectiveReadSet,
                         overrideAgentProfileId: checkpointAgentId,
                         overrideTriggerId: cpScopeTriggerId,
@@ -2596,7 +2617,7 @@ export class PipelineOrchestrator {
             error: params.reason,
         };
         this.bridge.emitHostEvent?.('agentic_turn_aborted', payload);
-        await this.dispatchEventHooks('turn_aborted', payload, {
+        void this.dispatchEventHooks('turn_aborted', payload, {
             target: params.target,
             phase: params.phase,
             staged: false,
@@ -3219,6 +3240,7 @@ export class PipelineOrchestrator {
             taskId?: string;
             checkpointScope?: { phase: PipelinePhase; triggerId?: string };
             resumeMessages?: readonly CanonicalMessage[];
+            resumeTraceState?: AgentResumeTraceState;
             initialReadSet?: Record<string, string>;
             overrideAgentProfileId?: string;
             overrideTriggerId?: string;
@@ -3366,6 +3388,7 @@ export class PipelineOrchestrator {
             ...(ctx.resumeMessages
                 ? {
                     resumeMessages: ctx.resumeMessages,
+                    ...(ctx.resumeTraceState ? { resumeTraceState: ctx.resumeTraceState } : {}),
                     ...(ctx.initialReadSet ? { initialReadSet: ctx.initialReadSet } : {}),
                 }
                 : { userInput: promptInput }),
@@ -4191,6 +4214,48 @@ function wrapSideGenWithSourceWorld(
         compactSession: (sessionId) => sideGen.compactSession(sessionId),
         deleteSession: (sessionId) => sideGen.deleteSession(sessionId),
         clues: sideGen.clues,
+    };
+}
+
+function buildResumeTraceStateFromCheckpoint(
+    cp: InterruptedTurnCheckpoint,
+    useRollback: boolean,
+): AgentResumeTraceState {
+    const prevRound = useRollback ? cp.previousRoundSnapshot : undefined;
+    const effectivePriorToolSteps = prevRound?.toolStepsSnapshot
+        ? canonicalClone(prevRound.toolStepsSnapshot)
+        : cp.priorToolSteps
+            ? canonicalClone(cp.priorToolSteps)
+            : [];
+    const effectivePriorAssistantRounds = prevRound?.assistantRoundsSnapshot
+        ? canonicalClone(prevRound.assistantRoundsSnapshot)
+        : cp.priorAssistantRounds
+            ? canonicalClone(cp.priorAssistantRounds)
+            : [];
+    const existingSegments = (cp.resumeSegments ?? [])
+        .filter((seg) => seg.beforeStepIndex <= effectivePriorToolSteps.length)
+        .map((seg) => canonicalClone(seg));
+    const newSegment: ResumeSegmentLog = {
+        beforeStepIndex: effectivePriorToolSteps.length,
+        resumedAt: Date.now(),
+        reason: cp.reason,
+        ...(prevRound ? { rolledBackLastRound: true } : {}),
+        ...(prevRound?.rolledBackToolSummary
+            ? { rolledBackToolSummary: prevRound.rolledBackToolSummary }
+            : {}),
+    };
+
+    return {
+        ...(cp.runId ? { runId: cp.runId } : {}),
+        ...(cp.startedAt !== undefined ? { startedAt: cp.startedAt } : {}),
+        ...(cp.priorDurationMs !== undefined ? { priorDurationMs: cp.priorDurationMs } : {}),
+        ...(cp.priorUsage ? { priorUsage: canonicalClone(cp.priorUsage) } : {}),
+        priorToolSteps: effectivePriorToolSteps,
+        priorAssistantRounds: effectivePriorAssistantRounds,
+        ...(cp.priorRetryEvents?.length
+            ? { priorRetryEvents: canonicalClone(cp.priorRetryEvents) }
+            : {}),
+        resumeSegments: [...existingSegments, newSegment],
     };
 }
 

@@ -663,4 +663,163 @@ describe('TrajectoryStore', () => {
             ),
         ).toBeDefined();
     });
+
+    it('serializes and restores #20 prior tool-call chain, telemetry, resumeSegments, and rollback snapshots losslessly', () => {
+        const store = new TrajectoryStore();
+        const target = { messageId: 7, swipeId: 0 };
+
+        store.saveInterruptedCheckpoint({
+            agentId: 'main',
+            target,
+            reason: 'length',
+            errorMessage: 'Hit max_tokens',
+            phase: 'main_turn',
+            runId: 'run_7_0_1',
+            startedAt: 1000,
+            priorDurationMs: 420,
+            priorUsage: {
+                inputTokens: 1000,
+                cachedTokens: 600,
+                outputTokens: 150,
+                totalTokens: 1150,
+                cacheHitRate: 0.6,
+            },
+            priorToolSteps: [
+                {
+                    stepIndex: 0,
+                    roundIndex: 0,
+                    ttftMs: 110,
+                    responseModel: 'claude-sonnet-4',
+                    toolCallId: 'tc_0',
+                    toolName: 'read_file',
+                    args: { path: '/memory/a.md' },
+                    result: '{"ok":true}',
+                    ok: true,
+                    status: 'completed',
+                    durationMs: 12,
+                    startedAt: 1050,
+                },
+                {
+                    stepIndex: 1,
+                    roundIndex: 1,
+                    ttftMs: 95,
+                    responseModel: 'claude-sonnet-4',
+                    toolCallId: 'tc_1',
+                    toolName: 'write_file',
+                    args: { path: '/output.md', content: 'draft' },
+                    result: '{"ok":true}',
+                    ok: true,
+                    status: 'completed',
+                    durationMs: 8,
+                    startedAt: 1200,
+                },
+            ],
+            priorAssistantRounds: [
+                {
+                    roundIndex: 0,
+                    beforeStepIndex: 0,
+                    reasoning: '先读笔记',
+                    ttftMs: 110,
+                    responseModel: 'claude-sonnet-4',
+                    isFinishTurn: false,
+                    timestamp: 1010,
+                },
+                {
+                    roundIndex: 1,
+                    beforeStepIndex: 1,
+                    reasoning: '写入初稿',
+                    ttftMs: 95,
+                    responseModel: 'claude-sonnet-4',
+                    isFinishTurn: false,
+                    timestamp: 1180,
+                },
+            ],
+            priorRetryEvents: [
+                {
+                    round: 1,
+                    attempt: 1,
+                    maxAttempts: 2,
+                    reason: 'HTTP 503',
+                    delayMs: 250,
+                    timestamp: 1005,
+                },
+            ],
+            resumeSegments: [
+                {
+                    beforeStepIndex: 1,
+                    resumedAt: 1150,
+                    reason: 'error',
+                    rolledBackLastRound: true,
+                    rolledBackToolSummary: 'write_file',
+                },
+            ],
+            completedTurnMessages: [{ role: 'user', content: 'write chapter' }],
+            readSetSnapshot: { '/memory/a.md': 'h1' },
+            stagedSnapshot: {},
+            previousRoundSnapshot: {
+                completedTurnMessages: [{ role: 'user', content: 'write chapter' }],
+                readSetSnapshot: { '/memory/a.md': 'h1' },
+                stagedSnapshot: {},
+                outputText: '',
+                rolledBackToolSummary: 'write_file',
+                toolStepsSnapshot: [
+                    {
+                        stepIndex: 0,
+                        roundIndex: 0,
+                        ttftMs: 110,
+                        responseModel: 'claude-sonnet-4',
+                        toolCallId: 'tc_0',
+                        toolName: 'read_file',
+                        args: { path: '/memory/a.md' },
+                        result: '{"ok":true}',
+                        ok: true,
+                        status: 'completed',
+                        durationMs: 12,
+                        startedAt: 1050,
+                    },
+                ],
+                assistantRoundsSnapshot: [
+                    {
+                        roundIndex: 0,
+                        beforeStepIndex: 0,
+                        reasoning: '先读笔记',
+                        ttftMs: 110,
+                        responseModel: 'claude-sonnet-4',
+                        isFinishTurn: false,
+                        timestamp: 1010,
+                    },
+                ],
+            },
+            createdAt: 1420,
+        });
+
+        const roundTripped = TrajectoryStore.deserialize(JSON.parse(JSON.stringify(store.serialize())));
+        const cp = roundTripped.getInterruptedCheckpoint(target);
+        expect(cp).toBeDefined();
+        expect(cp?.runId).toBe('run_7_0_1');
+        expect(cp?.startedAt).toBe(1000);
+        expect(cp?.priorDurationMs).toBe(420);
+        expect(cp?.priorUsage).toEqual({
+            inputTokens: 1000,
+            cachedTokens: 600,
+            outputTokens: 150,
+            totalTokens: 1150,
+            cacheHitRate: 0.6,
+        });
+        expect(cp?.priorToolSteps).toHaveLength(2);
+        expect(cp?.priorToolSteps?.[1].stepIndex).toBe(1);
+        expect(cp?.priorAssistantRounds).toHaveLength(2);
+        expect(cp?.priorRetryEvents).toHaveLength(1);
+        expect(cp?.resumeSegments).toEqual([
+            {
+                beforeStepIndex: 1,
+                resumedAt: 1150,
+                reason: 'error',
+                rolledBackLastRound: true,
+                rolledBackToolSummary: 'write_file',
+            },
+        ]);
+        expect(cp?.previousRoundSnapshot?.toolStepsSnapshot).toHaveLength(1);
+        expect(cp?.previousRoundSnapshot?.assistantRoundsSnapshot).toHaveLength(1);
+    });
 });

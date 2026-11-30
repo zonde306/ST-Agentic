@@ -1,6 +1,7 @@
 import type { HostBridge, PromptTransformSource } from '@/core/bridge';
 import { DEFAULT_MAIN_AGENT_ID } from '@/core/config';
 import {
+    type AssistantRoundLog,
     type BranchKey,
     type CanonicalContentPart,
     type CanonicalMessage,
@@ -9,6 +10,10 @@ import {
     type MessageTarget,
     type NamespaceDataMap,
     type PipelinePhase,
+    type ResumeSegmentLog,
+    type RoundRetryLog,
+    type TokenUsage,
+    type ToolStepLog,
     parseBranchKey,
     toBranchKey,
 } from '@/core/types';
@@ -115,6 +120,10 @@ export interface InterruptedPreviousRoundSnapshot {
     stagedSnapshot: NamespaceDataMap;
     outputText: string;
     rolledBackToolSummary?: string;
+    /** Snapshot of `ToolStepLog[]` prior to executing the last tool batch (for rollback-resume). */
+    toolStepsSnapshot?: ToolStepLog[];
+    /** Snapshot of `AssistantRoundLog[]` prior to executing the last tool batch (for rollback-resume). */
+    assistantRoundsSnapshot?: AssistantRoundLog[];
 }
 
 export interface InterruptedCheckpointScope {
@@ -132,6 +141,20 @@ export interface InterruptedTurnCheckpoint {
     phase?: PipelinePhase;
     triggerId?: string;
     runId?: string;
+    /** Original run start timestamp preserved across Continue resumes. */
+    startedAt?: number;
+    /** Cumulative active execution duration (ms) accrued across prior segments (excluding pause time). */
+    priorDurationMs?: number;
+    /** Cumulative token usage accrued across prior segments. */
+    priorUsage?: TokenUsage;
+    /** Completed tool steps from prior segments preserved on Continue. */
+    priorToolSteps?: ToolStepLog[];
+    /** Assistant round logs from prior segments preserved on Continue. */
+    priorAssistantRounds?: AssistantRoundLog[];
+    /** Round retry events from prior segments preserved on Continue. */
+    priorRetryEvents?: RoundRetryLog[];
+    /** Existing resume segment dividers from prior Continue hops. */
+    resumeSegments?: ResumeSegmentLog[];
     completedTurnMessages: CanonicalMessage[];
     readSetSnapshot: Record<string, string>;
     stagedSnapshot: NamespaceDataMap;
@@ -1211,6 +1234,12 @@ function storePreviousRoundSnapshot(
         ...(typeof snapshot.rolledBackToolSummary === 'string'
             ? { rolledBackToolSummary: snapshot.rolledBackToolSummary }
             : {}),
+        ...(Array.isArray(snapshot.toolStepsSnapshot)
+            ? { toolStepsSnapshot: canonicalClone(snapshot.toolStepsSnapshot) }
+            : {}),
+        ...(Array.isArray(snapshot.assistantRoundsSnapshot)
+            ? { assistantRoundsSnapshot: canonicalClone(snapshot.assistantRoundsSnapshot) }
+            : {}),
     };
 }
 
@@ -1224,6 +1253,12 @@ function clonePreviousRoundSnapshot(
         outputText: snapshot.outputText,
         ...(snapshot.rolledBackToolSummary !== undefined
             ? { rolledBackToolSummary: snapshot.rolledBackToolSummary }
+            : {}),
+        ...(snapshot.toolStepsSnapshot !== undefined
+            ? { toolStepsSnapshot: canonicalClone(snapshot.toolStepsSnapshot) }
+            : {}),
+        ...(snapshot.assistantRoundsSnapshot !== undefined
+            ? { assistantRoundsSnapshot: canonicalClone(snapshot.assistantRoundsSnapshot) }
             : {}),
     };
 }
@@ -1250,6 +1285,12 @@ function deserializePreviousRoundSnapshot(
         ? canonicalClone(raw.stagedSnapshot as NamespaceDataMap)
         : {};
     const outputText = typeof raw.outputText === 'string' ? raw.outputText : '';
+    const toolStepsSnapshot = Array.isArray(raw.toolStepsSnapshot)
+        ? canonicalClone(raw.toolStepsSnapshot as ToolStepLog[])
+        : undefined;
+    const assistantRoundsSnapshot = Array.isArray(raw.assistantRoundsSnapshot)
+        ? canonicalClone(raw.assistantRoundsSnapshot as AssistantRoundLog[])
+        : undefined;
 
     return {
         completedTurnMessages,
@@ -1259,7 +1300,79 @@ function deserializePreviousRoundSnapshot(
         ...(typeof raw.rolledBackToolSummary === 'string'
             ? { rolledBackToolSummary: raw.rolledBackToolSummary }
             : {}),
+        ...(toolStepsSnapshot !== undefined ? { toolStepsSnapshot } : {}),
+        ...(assistantRoundsSnapshot !== undefined ? { assistantRoundsSnapshot } : {}),
     };
+}
+
+function sanitizePriorUsage(raw: unknown): TokenUsage | undefined {
+    if (!isPlainObjectRecord(raw)) {
+        return undefined;
+    }
+    const inputTokens =
+        typeof raw.inputTokens === 'number' && Number.isFinite(raw.inputTokens)
+            ? Math.max(0, raw.inputTokens)
+            : 0;
+    const cachedTokens =
+        typeof raw.cachedTokens === 'number' && Number.isFinite(raw.cachedTokens)
+            ? Math.max(0, raw.cachedTokens)
+            : 0;
+    const outputTokens =
+        typeof raw.outputTokens === 'number' && Number.isFinite(raw.outputTokens)
+            ? Math.max(0, raw.outputTokens)
+            : 0;
+    const totalTokens =
+        typeof raw.totalTokens === 'number' && Number.isFinite(raw.totalTokens)
+            ? Math.max(0, raw.totalTokens)
+            : inputTokens + outputTokens;
+    const cacheHitRate =
+        typeof raw.cacheHitRate === 'number' && Number.isFinite(raw.cacheHitRate)
+            ? raw.cacheHitRate
+            : inputTokens > 0
+                ? cachedTokens / inputTokens
+                : 0;
+    return {
+        inputTokens,
+        cachedTokens,
+        outputTokens,
+        totalTokens,
+        cacheHitRate,
+    };
+}
+
+function sanitizeResumeSegments(raw: unknown): ResumeSegmentLog[] | undefined {
+    if (!Array.isArray(raw)) {
+        return undefined;
+    }
+    const list: ResumeSegmentLog[] = [];
+    for (const item of raw) {
+        if (!isPlainObjectRecord(item)) {
+            continue;
+        }
+        const beforeStepIndex =
+            typeof item.beforeStepIndex === 'number' && Number.isFinite(item.beforeStepIndex)
+                ? Math.max(0, Math.floor(item.beforeStepIndex))
+                : 0;
+        const resumedAt =
+            typeof item.resumedAt === 'number' && Number.isFinite(item.resumedAt)
+                ? item.resumedAt
+                : 0;
+        const reason: InterruptedReason =
+            typeof item.reason === 'string'
+            && VALID_INTERRUPTED_REASONS.has(item.reason as InterruptedReason)
+                ? (item.reason as InterruptedReason)
+                : 'error';
+        list.push({
+            beforeStepIndex,
+            resumedAt,
+            reason,
+            ...(item.rolledBackLastRound === true ? { rolledBackLastRound: true } : {}),
+            ...(typeof item.rolledBackToolSummary === 'string'
+                ? { rolledBackToolSummary: item.rolledBackToolSummary }
+                : {}),
+        });
+    }
+    return list;
 }
 
 function storeInterruptedCheckpoint(cp: InterruptedTurnCheckpoint): InterruptedTurnCheckpoint {
@@ -1272,6 +1385,14 @@ function storeInterruptedCheckpoint(cp: InterruptedTurnCheckpoint): InterruptedT
         typeof cp.runId === 'string' && cp.runId.trim().length > 0
             ? cp.runId.trim()
             : undefined;
+    const startedAt =
+        typeof cp.startedAt === 'number' && Number.isFinite(cp.startedAt)
+            ? cp.startedAt
+            : undefined;
+    const priorDurationMs =
+        typeof cp.priorDurationMs === 'number' && Number.isFinite(cp.priorDurationMs)
+            ? Math.max(0, Math.floor(cp.priorDurationMs))
+            : undefined;
     return {
         agentId: cp.agentId,
         target: { messageId: cp.target.messageId, swipeId: cp.target.swipeId },
@@ -1280,6 +1401,21 @@ function storeInterruptedCheckpoint(cp: InterruptedTurnCheckpoint): InterruptedT
         ...(phase !== undefined ? { phase } : {}),
         ...(triggerId !== undefined ? { triggerId } : {}),
         ...(runId !== undefined ? { runId } : {}),
+        ...(startedAt !== undefined ? { startedAt } : {}),
+        ...(priorDurationMs !== undefined ? { priorDurationMs } : {}),
+        ...(cp.priorUsage !== undefined ? { priorUsage: canonicalClone(cp.priorUsage) } : {}),
+        ...(Array.isArray(cp.priorToolSteps)
+            ? { priorToolSteps: canonicalClone(cp.priorToolSteps) }
+            : {}),
+        ...(Array.isArray(cp.priorAssistantRounds)
+            ? { priorAssistantRounds: canonicalClone(cp.priorAssistantRounds) }
+            : {}),
+        ...(Array.isArray(cp.priorRetryEvents)
+            ? { priorRetryEvents: canonicalClone(cp.priorRetryEvents) }
+            : {}),
+        ...(Array.isArray(cp.resumeSegments)
+            ? { resumeSegments: canonicalClone(cp.resumeSegments) }
+            : {}),
         completedTurnMessages: cp.completedTurnMessages.map(freezeCanonicalMessage),
         readSetSnapshot: canonicalClone(cp.readSetSnapshot ?? {}),
         stagedSnapshot: canonicalClone(cp.stagedSnapshot ?? {}),
@@ -1299,6 +1435,21 @@ function cloneInterruptedCheckpoint(cp: InterruptedTurnCheckpoint): InterruptedT
         ...(cp.phase !== undefined ? { phase: cp.phase } : {}),
         ...(cp.triggerId !== undefined ? { triggerId: cp.triggerId } : {}),
         ...(cp.runId !== undefined ? { runId: cp.runId } : {}),
+        ...(cp.startedAt !== undefined ? { startedAt: cp.startedAt } : {}),
+        ...(cp.priorDurationMs !== undefined ? { priorDurationMs: cp.priorDurationMs } : {}),
+        ...(cp.priorUsage !== undefined ? { priorUsage: canonicalClone(cp.priorUsage) } : {}),
+        ...(cp.priorToolSteps !== undefined
+            ? { priorToolSteps: canonicalClone(cp.priorToolSteps) }
+            : {}),
+        ...(cp.priorAssistantRounds !== undefined
+            ? { priorAssistantRounds: canonicalClone(cp.priorAssistantRounds) }
+            : {}),
+        ...(cp.priorRetryEvents !== undefined
+            ? { priorRetryEvents: canonicalClone(cp.priorRetryEvents) }
+            : {}),
+        ...(cp.resumeSegments !== undefined
+            ? { resumeSegments: canonicalClone(cp.resumeSegments) }
+            : {}),
         completedTurnMessages: cp.completedTurnMessages.map((msg) => canonicalClone(msg)),
         readSetSnapshot: canonicalClone(cp.readSetSnapshot),
         stagedSnapshot: canonicalClone(cp.stagedSnapshot),
@@ -1345,6 +1496,25 @@ function deserializeInterruptedCheckpoint(
         typeof raw.runId === 'string' && raw.runId.trim().length > 0
             ? raw.runId.trim()
             : undefined;
+    const startedAt =
+        typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt)
+            ? raw.startedAt
+            : undefined;
+    const priorDurationMs =
+        typeof raw.priorDurationMs === 'number' && Number.isFinite(raw.priorDurationMs)
+            ? Math.max(0, Math.floor(raw.priorDurationMs))
+            : undefined;
+    const priorUsage = sanitizePriorUsage(raw.priorUsage);
+    const priorToolSteps = Array.isArray(raw.priorToolSteps)
+        ? canonicalClone(raw.priorToolSteps as ToolStepLog[])
+        : undefined;
+    const priorAssistantRounds = Array.isArray(raw.priorAssistantRounds)
+        ? canonicalClone(raw.priorAssistantRounds as AssistantRoundLog[])
+        : undefined;
+    const priorRetryEvents = Array.isArray(raw.priorRetryEvents)
+        ? canonicalClone(raw.priorRetryEvents as RoundRetryLog[])
+        : undefined;
+    const resumeSegments = sanitizeResumeSegments(raw.resumeSegments);
     const completedTurnMessages = Array.isArray(raw.completedTurnMessages)
         ? raw.completedTurnMessages.map(freezeCanonicalMessage)
         : [];
@@ -1377,6 +1547,13 @@ function deserializeInterruptedCheckpoint(
         ...(phase !== undefined ? { phase } : {}),
         ...(triggerId !== undefined ? { triggerId } : {}),
         ...(runId !== undefined ? { runId } : {}),
+        ...(startedAt !== undefined ? { startedAt } : {}),
+        ...(priorDurationMs !== undefined ? { priorDurationMs } : {}),
+        ...(priorUsage !== undefined ? { priorUsage } : {}),
+        ...(priorToolSteps !== undefined ? { priorToolSteps } : {}),
+        ...(priorAssistantRounds !== undefined ? { priorAssistantRounds } : {}),
+        ...(priorRetryEvents !== undefined ? { priorRetryEvents } : {}),
+        ...(resumeSegments !== undefined ? { resumeSegments } : {}),
         completedTurnMessages,
         readSetSnapshot: canonicalClone(readSetSnapshot),
         stagedSnapshot,

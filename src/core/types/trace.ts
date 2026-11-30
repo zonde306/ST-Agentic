@@ -66,6 +66,19 @@ export interface AssistantRoundLog {
     timestamp: number;
 }
 
+export interface ResumeSegmentLog {
+    /** Index in `AgentRunTrace.toolSteps` immediately before which this resumed segment starts. */
+    beforeStepIndex: number;
+    /** Epoch timestamp (ms) when Continue/Resume started. */
+    resumedAt: number;
+    /** Reason the preceding execution segment was interrupted. */
+    reason: InterruptedReason;
+    /** True when Continue rolled back the last tool round before resuming. */
+    rolledBackLastRound?: boolean;
+    /** Summary of the rolled-back tool batch when `rolledBackLastRound` is true. */
+    rolledBackToolSummary?: string;
+}
+
 export interface AgentRunTrace {
     runId: string;
     target: MessageTarget;
@@ -87,6 +100,8 @@ export interface AgentRunTrace {
     usage: TokenUsage;
     toolSteps: ToolStepLog[];
     assistantRounds?: AssistantRoundLog[];
+    /** Resume segment boundaries marking each Continue hop along the preserved tool-call chain. */
+    resumeSegments?: ResumeSegmentLog[];
     assistantSummary?: string;
     taskId?: string;
     hasRollbackableRound?: boolean;
