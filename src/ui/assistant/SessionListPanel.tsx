@@ -51,7 +51,10 @@ function SessionListRow({
     getContextMenu,
     children,
 }: SessionListRowProps) {
-    const ctxProps = useContextMenuTrigger(getContextMenu, { disabled: isEditing });
+    const ctxProps = useContextMenuTrigger(getContextMenu, {
+        disabled: isEditing,
+        allowNestedControls: true,
+    });
     return (
         <div
             role="listitem"
@@ -66,7 +69,7 @@ function SessionListRow({
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: '4px',
-                padding: '4px 6px 4px 10px',
+                padding: '4px 10px',
             }}
             {...ctxProps}
         >
@@ -123,15 +126,6 @@ export function SessionListPanel({
         }
     }, [editingSessionId]);
 
-    const handleStartRename = (
-        event: TargetedMouseEvent<HTMLButtonElement>,
-        session: AssistantSession,
-    ) => {
-        event.stopPropagation();
-        setEditingSessionId(session.id);
-        setTitleDraft(session.title);
-    };
-
     const handleCancelRename = (event?: TargetedMouseEvent<HTMLButtonElement>) => {
         event?.stopPropagation();
         setEditingSessionId(null);
@@ -165,18 +159,6 @@ export function SessionListPanel({
             event.preventDefault();
             void handleCommitRename(session);
         }
-    };
-
-    const handleDeleteClick = (
-        event: TargetedMouseEvent<HTMLButtonElement>,
-        sessionId: string,
-    ) => {
-        event.stopPropagation();
-        if (editingSessionId === sessionId) {
-            setEditingSessionId(null);
-            setTitleDraft('');
-        }
-        onDeleteSession(sessionId);
     };
 
     return (
@@ -356,7 +338,6 @@ export function SessionListPanel({
                                         </button>
                                     </div>
                                 ) : (
-                                    <>
                                         <button
                                             type="button"
                                             data-assistant-session-select={session.id}
@@ -409,31 +390,6 @@ export function SessionListPanel({
                                                 </span>
                                             </div>
                                         </button>
-
-                                        <div class="ag-ast-session-item-actions">
-                                            <button
-                                                type="button"
-                                                data-assistant-session-rename={session.id}
-                                                aria-label={`重命名会话：${session.title}`}
-                                                title="重命名此会话"
-                                                class="ag-btn ag-btn-ghost ag-btn-sm ag-ast-session-icon-btn"
-                                                onClick={(e) => handleStartRename(e, session)}
-                                            >
-                                                <IconEdit size={14} />
-                                            </button>
-
-                                            <button
-                                                type="button"
-                                                data-assistant-session-delete={session.id}
-                                                aria-label={`删除会话：${session.title}`}
-                                                title="删除此会话"
-                                                class="ag-btn ag-btn-ghost ag-btn-sm ag-ast-session-icon-btn"
-                                                onClick={(e) => handleDeleteClick(e, session.id)}
-                                            >
-                                                <IconTrash size={14} />
-                                            </button>
-                                        </div>
-                                    </>
                                 )}
                             </SessionListRow>
                         );

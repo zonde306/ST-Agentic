@@ -1887,23 +1887,51 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
             shell.shadowRoot.querySelector('[data-assistant-session-title="true"]')?.textContent,
         ).toBe('雾港主线设定整理');
 
-        // Open desktop drawer -> session list shows rename buttons directly without hover
+        // Open desktop drawer -> session rows have NO inline rename/delete buttons; use ContextMenu exclusively (#7)
         const drawerBtn = shell.shadowRoot.querySelector(
             '[data-assistant-drawer-btn="true"]',
         ) as HTMLButtonElement;
         drawerBtn.click();
         await settleLayout(4);
 
-        const listRenameBtn = shell.shadowRoot.querySelector(
-            `[data-assistant-session-rename="${secondSessionId}"]`,
-        ) as HTMLButtonElement;
-        expect(listRenameBtn).toBeTruthy();
-        expect(isElementVisible(listRenameBtn)).toBe(true);
-        assertNoHorizontalOverflow(shell.dialog, shell.shadowRoot, 'desktop:drawer-rename-visible');
-        assertTouchTargetsAndTypography(shell.shadowRoot, 'desktop:drawer-rename-visible');
+        expect(
+            shell.shadowRoot.querySelector(`[data-assistant-session-rename="${secondSessionId}"]`),
+        ).toBeNull();
+        expect(
+            shell.shadowRoot.querySelector(`[data-assistant-session-delete="${secondSessionId}"]`),
+        ).toBeNull();
+        expect(shell.shadowRoot.querySelector('.ag-ast-session-item-actions')).toBeNull();
+        assertNoHorizontalOverflow(shell.dialog, shell.shadowRoot, 'desktop:drawer-ctx-only');
+        assertTouchTargetsAndTypography(shell.shadowRoot, 'desktop:drawer-ctx-only');
 
-        // Click rename on non-active session -> inline editor opens without switching active session or closing drawer
-        listRenameBtn.click();
+        // Right-click directly on the nested <button> inside SessionListRow -> opens ContextMenu (allowNestedControls: true)
+        const secondSelectBtn = shell.shadowRoot.querySelector(
+            `[data-assistant-session-select="${secondSessionId}"]`,
+        ) as HTMLButtonElement;
+        expect(secondSelectBtn).toBeTruthy();
+        const secondRect = secondSelectBtn.getBoundingClientRect();
+        secondSelectBtn.dispatchEvent(
+            new MouseEvent('contextmenu', {
+                bubbles: true,
+                cancelable: true,
+                clientX: Math.round(secondRect.left + secondRect.width / 2),
+                clientY: Math.round(secondRect.top + secondRect.height / 2),
+            }),
+        );
+        await settleLayout(4);
+
+        const ctxMenu = shell.shadowRoot.querySelector(
+            '[data-context-menu="true"]',
+        ) as HTMLDivElement;
+        expect(ctxMenu).toBeTruthy();
+        expect(ctxMenu.querySelector('[data-ctx-item-id="open"]')).toBeTruthy();
+        expect(ctxMenu.querySelector('[data-ctx-item-id="rename"]')).toBeTruthy();
+        expect(ctxMenu.querySelector('[data-ctx-item-id="mode-author"]')).toBeTruthy();
+        expect(ctxMenu.querySelector('[data-ctx-item-id="export-md"]')).toBeTruthy();
+        expect(ctxMenu.querySelector('[data-ctx-item-id="delete"]')).toBeTruthy();
+
+        // Click "重命名会话" from ContextMenu -> inline editor opens without switching active session or closing drawer
+        (ctxMenu.querySelector('[data-ctx-item-id="rename"]') as HTMLButtonElement).click();
         await settleLayout(3);
         expect(activeHarness.store.getSnapshot().selectedAssistantSessionId).toBe(firstSessionId);
         const listInput = shell.shadowRoot.querySelector(
@@ -1935,27 +1963,64 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
         activeHarness.cleanup();
         activeHarness = null;
 
-        // 2. Mobile (390x844): list view always displays rename button; detail view reveals topbar rename on tap.
+        // 2. Mobile (390x844): no inline rename/delete buttons; 460ms touch long-press anywhere on the row opens ContextMenu.
         await page.viewport(390, 844);
         activeHarness = mountAssistantHarness({ initialMobileAssistantStack: 'list' });
         await settleLayout(5);
         shell = getShellElements();
 
         const mobileFirstId = activeHarness.runtime.sessions[0].id;
-        const mobileListRenameBtn = shell.shadowRoot.querySelector(
-            `[data-assistant-session-rename="${mobileFirstId}"]`,
-        ) as HTMLButtonElement;
-        expect(mobileListRenameBtn).toBeTruthy();
-        expect(isElementVisible(mobileListRenameBtn)).toBe(true);
-        assertNoHorizontalOverflow(shell.dialog, shell.shadowRoot, 'mobile:list-rename-visible');
-        assertTouchTargetsAndTypography(shell.shadowRoot, 'mobile:list-rename-visible');
+        expect(
+            shell.shadowRoot.querySelector(`[data-assistant-session-rename="${mobileFirstId}"]`),
+        ).toBeNull();
+        expect(
+            shell.shadowRoot.querySelector(`[data-assistant-session-delete="${mobileFirstId}"]`),
+        ).toBeNull();
+        assertNoHorizontalOverflow(shell.dialog, shell.shadowRoot, 'mobile:list-ctx-only');
+        assertTouchTargetsAndTypography(shell.shadowRoot, 'mobile:list-ctx-only');
 
-        // Enter detail view -> topbar rename button is hidden until title is tapped
-        (
-            shell.shadowRoot.querySelector(
-                `[data-assistant-session-select="${mobileFirstId}"]`,
-            ) as HTMLButtonElement
-        ).click();
+        // Long-press (>460ms) directly on the nested row button opens ContextMenu cleanly
+        const mobileFirstSelectBtn = shell.shadowRoot.querySelector(
+            `[data-assistant-session-select="${mobileFirstId}"]`,
+        ) as HTMLButtonElement;
+        const mobileRect = mobileFirstSelectBtn.getBoundingClientRect();
+        mobileFirstSelectBtn.dispatchEvent(
+            new PointerEvent('pointerdown', {
+                bubbles: true,
+                cancelable: true,
+                pointerId: 11,
+                pointerType: 'touch',
+                isPrimary: true,
+                clientX: Math.round(mobileRect.left + mobileRect.width / 2),
+                clientY: Math.round(mobileRect.top + mobileRect.height / 2),
+            }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 520));
+        await settleLayout(4);
+
+        const mobileCtxMenu = shell.shadowRoot.querySelector(
+            '[data-context-menu="true"]',
+        ) as HTMLDivElement;
+        expect(mobileCtxMenu).toBeTruthy();
+        expect(mobileCtxMenu.querySelector('[data-ctx-item-id="rename"]')).toBeTruthy();
+        expect(mobileCtxMenu.querySelector('[data-ctx-item-id="delete"]')).toBeTruthy();
+
+        mobileFirstSelectBtn.dispatchEvent(
+            new PointerEvent('pointerup', {
+                bubbles: true,
+                cancelable: true,
+                pointerId: 11,
+                pointerType: 'touch',
+                isPrimary: true,
+                clientX: Math.round(mobileRect.left + mobileRect.width / 2),
+                clientY: Math.round(mobileRect.top + mobileRect.height / 2),
+            }),
+        );
+        // Wait for post-long-press click suppression window (650ms) to expire before selecting menu action
+        await new Promise((resolve) => setTimeout(resolve, 700));
+
+        // Enter detail view via ContextMenu "打开会话" -> topbar rename button is hidden until title is tapped
+        (mobileCtxMenu.querySelector('[data-ctx-item-id="open"]') as HTMLButtonElement).click();
         await settleLayout(5);
 
         const mobileTopbarRenameBtn = shell.shadowRoot.querySelector(
@@ -2731,16 +2796,29 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
         expect(createdB.autoApproveChatDelete).toBe(true);
         expect(createdB.connectionId).toBe('conn_flash');
 
-        // Delete the only session via drawer and verify composer resets to defaults (交流 / 跟随主连接)
+        // Delete the only session via drawer ContextMenu and verify composer resets to defaults (交流 / 跟随主连接)
         (
             shellB.shadowRoot.querySelector(
                 '[data-assistant-drawer-btn="true"]',
             ) as HTMLButtonElement
         ).click();
         await settleLayout(3);
+        const createdSelectBtn = shellB.shadowRoot.querySelector(
+            `[data-assistant-session-select="${createdB.id}"]`,
+        ) as HTMLButtonElement;
+        const createdRect = createdSelectBtn.getBoundingClientRect();
+        createdSelectBtn.dispatchEvent(
+            new MouseEvent('contextmenu', {
+                bubbles: true,
+                cancelable: true,
+                clientX: Math.round(createdRect.left + createdRect.width / 2),
+                clientY: Math.round(createdRect.top + createdRect.height / 2),
+            }),
+        );
+        await settleLayout(3);
         (
             shellB.shadowRoot.querySelector(
-                `[data-assistant-session-delete="${createdB.id}"]`,
+                '[data-context-menu="true"] [data-ctx-item-id="delete"]',
             ) as HTMLButtonElement
         ).click();
         await settleLayout(6);
