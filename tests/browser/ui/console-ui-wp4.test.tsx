@@ -85,58 +85,6 @@ function getShellElements(): { dialog: HTMLDialogElement; shadowRoot: ShadowRoot
     return { dialog, shadowRoot: shadowHost.shadowRoot };
 }
 
-// Wave 2: remove once normalizeRegexRule preserves scope
-function preserveRegexScopeOnStore(store: AppStore, seedSettings?: Settings): void {
-    const scopeMap = new Map<string, string>();
-    const capture = (settings: Settings) => {
-        for (const [presetId, preset] of Object.entries(settings.presets)) {
-            for (const rule of preset.regexRules) {
-                const sc = (rule as { scope?: string }).scope;
-                if (sc === 'main' || sc === 'workbench' || sc === 'sidegen') {
-                    scopeMap.set(`${presetId}::${rule.id}`, sc);
-                }
-            }
-        }
-    };
-    const restore = (settings: Settings) => {
-        for (const [presetId, preset] of Object.entries(settings.presets)) {
-            for (const rule of preset.regexRules) {
-                const sc = scopeMap.get(`${presetId}::${rule.id}`);
-                if (sc && !(rule as { scope?: string }).scope) {
-                    (rule as { scope?: string }).scope = sc;
-                }
-            }
-        }
-    };
-
-    const internalStore = store as unknown as {
-        state: { settings: Settings };
-        setState: (patch: { settings?: Settings }) => void;
-    };
-    const origSetState = internalStore.setState.bind(store);
-    internalStore.setState = (patch) => {
-        if (patch.settings) {
-            restore(patch.settings);
-        }
-        origSetState(patch);
-    };
-
-    const origUpdate = store.updateSettings.bind(store);
-    store.updateSettings = async (updater) =>
-        origUpdate((prev) => {
-            const next = updater(prev);
-            capture(next);
-            return next;
-        });
-
-    if (seedSettings) {
-        capture(seedSettings);
-        const nextSettings: Settings = { ...internalStore.state.settings };
-        restore(nextSettings);
-        origSetState({ settings: nextSettings });
-    }
-}
-
 function createHarness(options: {
     initialTab?: ConsoleTabId;
     initialSettings?: Settings;
@@ -162,7 +110,6 @@ function createHarness(options: {
         sideGenRuntime: options.sideGenRuntime,
         services: options.services ?? createMockUIServices(),
     });
-    preserveRegexScopeOnStore(store, options.initialSettings);
 
     const shellContainer = document.createElement('div');
     document.body.appendChild(shellContainer);
@@ -1056,7 +1003,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                     applyToUser: false,
                     applyToAssistant: true,
                     enabled: true,
-                } as (typeof preset.regexRules)[number],
+                },
                 {
                     id: 'rx_sidegen',
                     name: '支线替换',
@@ -1067,7 +1014,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                     applyToUser: false,
                     applyToAssistant: true,
                     enabled: true,
-                } as (typeof preset.regexRules)[number],
+                },
             ];
 
             harness = createHarness({ initialTab: 'regex', initialSettings: settings });
@@ -1123,7 +1070,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
             await settleLayout(4);
             const savedRule = harness.store.getSnapshot().settings.presets[
                 harness.store.getSnapshot().settings.currentPresetId
-            ].regexRules[0] as { scope?: string };
+            ].regexRules[0];
             expect(savedRule.scope).toBe('workbench');
 
             assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#14-UI:regex`);

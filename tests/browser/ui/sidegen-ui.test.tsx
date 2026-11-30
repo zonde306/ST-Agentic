@@ -849,42 +849,6 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         ];
 
         activeHarness = mountSideGenHarness({ runtime });
-        // Wave 2: remove once normalizeRegexRule preserves scope
-        {
-            const store = activeHarness.store;
-            const scopeMap = new Map<string, string>();
-            const internalStore = store as unknown as {
-                setState: (patch: { settings?: ReturnType<AppStore['getSnapshot']>['settings'] }) => void;
-            };
-            const origSetState = internalStore.setState.bind(store);
-            internalStore.setState = (patch) => {
-                if (patch.settings) {
-                    for (const [presetId, preset] of Object.entries(patch.settings.presets)) {
-                        for (const rule of preset.regexRules) {
-                            const sc = scopeMap.get(`${presetId}::${rule.id}`);
-                            if (sc && !(rule as { scope?: string }).scope) {
-                                (rule as { scope?: string }).scope = sc;
-                            }
-                        }
-                    }
-                }
-                origSetState(patch);
-            };
-            const origUpdate = store.updateSettings.bind(store);
-            store.updateSettings = async (updater) =>
-                origUpdate((prev) => {
-                    const next = updater(prev);
-                    for (const [presetId, preset] of Object.entries(next.presets)) {
-                        for (const rule of preset.regexRules) {
-                            const sc = (rule as { scope?: string }).scope;
-                            if (sc === 'main' || sc === 'workbench' || sc === 'sidegen') {
-                                scopeMap.set(`${presetId}::${rule.id}`, sc);
-                            }
-                        }
-                    }
-                    return next;
-                });
-        }
         await activeHarness.store.updateSettings((prev) => {
             const preset = prev.presets[prev.currentPresetId];
             return {
@@ -894,9 +858,10 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
                     [preset.id]: {
                         ...preset,
                         regexRules: [
-                            ...preset.regexRules.map((rule) =>
-                                ({ ...rule, scope: 'sidegen' }) as typeof rule,
-                            ),
+                            ...preset.regexRules.map((rule) => ({
+                                ...rule,
+                                scope: 'sidegen' as const,
+                            })),
                             {
                                 id: 'rx_main_only',
                                 name: '仅主线过滤',
@@ -907,7 +872,7 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
                                 applyToUser: true,
                                 applyToAssistant: true,
                                 enabled: true,
-                            } as (typeof preset.regexRules)[number],
+                            },
                         ],
                     },
                 },

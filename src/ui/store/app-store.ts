@@ -603,50 +603,6 @@ function resolveThemeValue(
     return detectHostLuminanceFromCssVars();
 }
 
-const VALID_REGEX_SCOPES = new Set(['main', 'workbench', 'sidegen']);
-
-/**
- * Preserve optional `RegexRule.scope` across `normalizeSettings()` before `RegexRule.scope`
- * lands in core config normalization; harmless no-op once `normalizeSettings()` retains `scope`.
- */
-function normalizeSettingsPreservingRegexScope(raw: Settings): Settings {
-    const normalized = normalizeSettings(raw);
-    const rawPresets = raw?.presets;
-    if (!rawPresets || typeof rawPresets !== 'object') {
-        return normalized;
-    }
-    for (const [presetId, normPreset] of Object.entries(normalized.presets)) {
-        const rawRules = rawPresets[presetId]?.regexRules;
-        if (!Array.isArray(rawRules) || !Array.isArray(normPreset.regexRules)) {
-            continue;
-        }
-        const scopeById = new Map<string, string>();
-        for (const r of rawRules) {
-            const scope = (r as { scope?: unknown })?.scope;
-            if (
-                typeof r?.id === 'string'
-                && typeof scope === 'string'
-                && VALID_REGEX_SCOPES.has(scope)
-            ) {
-                scopeById.set(r.id, scope);
-            }
-        }
-        if (scopeById.size === 0) {
-            continue;
-        }
-        for (const normRule of normPreset.regexRules) {
-            const existingScope = (normRule as { scope?: unknown }).scope;
-            if (existingScope === undefined) {
-                const preserved = scopeById.get(normRule.id);
-                if (preserved) {
-                    (normRule as { scope?: string }).scope = preserved;
-                }
-            }
-        }
-    }
-    return normalized;
-}
-
 export class AppStore {
     public readonly services: AgenticUIServices;
     private state: AppStoreState;
@@ -671,7 +627,7 @@ export class AppStore {
         this.customLuminanceReader =
             options.getHostLuminance ?? this.services.getHostLuminance;
 
-        const initialSettings = normalizeSettingsPreservingRegexScope(
+        const initialSettings = normalizeSettings(
             options.initialSettings
                 ?? (usingCustomServices ? createDefaultSettings() : createMockSettings()),
         );
@@ -1406,7 +1362,7 @@ export class AppStore {
     }
 
     async setRunMode(runMode: RunMode): Promise<void> {
-        const nextSettings = normalizeSettingsPreservingRegexScope({
+        const nextSettings = normalizeSettings({
             ...this.state.settings,
             runMode,
         });
@@ -1426,7 +1382,7 @@ export class AppStore {
     }
 
     async setThemeMode(themeMode: ThemeMode): Promise<void> {
-        const nextSettings = normalizeSettingsPreservingRegexScope({
+        const nextSettings = normalizeSettings({
             ...this.state.settings,
             themeMode,
         });
@@ -1443,7 +1399,7 @@ export class AppStore {
         if (!this.state.settings.presets[presetId]) {
             return;
         }
-        const nextSettings = normalizeSettingsPreservingRegexScope({
+        const nextSettings = normalizeSettings({
             ...this.state.settings,
             currentPresetId: presetId,
         });
@@ -1457,7 +1413,7 @@ export class AppStore {
         if (!this.state.settings.connections[connectionId]) {
             return;
         }
-        const nextSettings = normalizeSettingsPreservingRegexScope({
+        const nextSettings = normalizeSettings({
             ...this.state.settings,
             currentConnectionId: connectionId,
         });
@@ -1468,7 +1424,7 @@ export class AppStore {
     }
 
     async updateSettings(updater: (prev: Settings) => Settings): Promise<Settings> {
-        const nextSettings = normalizeSettingsPreservingRegexScope(updater(this.state.settings));
+        const nextSettings = normalizeSettings(updater(this.state.settings));
         const resolvedTheme = resolveThemeValue(nextSettings.themeMode, this.customLuminanceReader);
         this.setState({
             settings: nextSettings,

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { normalizePreset, normalizeRegexRule } from '@/core/config';
+import {
+    createDefaultSettings,
+    normalizePreset,
+    normalizeRegexRule,
+    normalizeSettings,
+} from '@/core/config';
 import type { RegexRule } from '@/core/types';
 import {
     applyRegexRules,
@@ -428,5 +433,95 @@ describe('src/core/regex engine', () => {
         expect(
             pipeline.run(sample, { stage: 'lore_read', sender: 'lore', scope: 'sidegen' }),
         ).toBe('[MAIN] [WB] [SG_IN] [SG_CMP] ');
+    });
+
+    it('preserves valid RegexScope values through normalizeRegexRule() and normalizeSettings() while stripping invalid values (#14)', () => {
+        const base = createDefaultSettings();
+        const presetId = base.currentPresetId;
+        const rawInput = {
+            ...base,
+            presets: {
+                ...base.presets,
+                [presetId]: {
+                    ...base.presets[presetId],
+                    regexRules: [
+                        {
+                            id: 'rx_main',
+                            name: 'Main rule',
+                            pattern: '/a/g',
+                            replace: 'A',
+                            stage: 'display',
+                            scope: 'main',
+                            applyToAssistant: true,
+                        },
+                        {
+                            id: 'rx_wb',
+                            name: 'Workbench rule',
+                            pattern: '/b/g',
+                            replace: 'B',
+                            stage: 'display',
+                            scope: 'workbench',
+                            applyToAssistant: true,
+                        },
+                        {
+                            id: 'rx_sg',
+                            name: 'SideGen rule',
+                            pattern: '/c/g',
+                            replace: 'C',
+                            stage: 'ingest',
+                            scope: 'sidegen',
+                            applyToAssistant: true,
+                        },
+                        {
+                            id: 'rx_omitted',
+                            name: 'Legacy omitted scope',
+                            pattern: '/d/g',
+                            replace: 'D',
+                            stage: 'display',
+                            applyToAssistant: true,
+                        },
+                        {
+                            id: 'rx_invalid_str',
+                            name: 'Invalid string scope',
+                            pattern: '/e/g',
+                            replace: 'E',
+                            stage: 'display',
+                            scope: 'invalid_scope',
+                            applyToAssistant: true,
+                        },
+                        {
+                            id: 'rx_invalid_type',
+                            name: 'Invalid non-string scope',
+                            pattern: '/f/g',
+                            replace: 'F',
+                            stage: 'display',
+                            scope: 123,
+                            applyToAssistant: true,
+                        },
+                    ],
+                },
+            },
+        };
+
+        const normalized = normalizeSettings(rawInput);
+        const rules = normalized.presets[presetId].regexRules;
+        expect(rules.find((r) => r.id === 'rx_main')?.scope).toBe('main');
+        expect(rules.find((r) => r.id === 'rx_wb')?.scope).toBe('workbench');
+        expect(rules.find((r) => r.id === 'rx_sg')?.scope).toBe('sidegen');
+        expect(rules.find((r) => r.id === 'rx_omitted')?.scope).toBeUndefined();
+        expect('scope' in (rules.find((r) => r.id === 'rx_omitted') ?? {})).toBe(false);
+        expect(rules.find((r) => r.id === 'rx_invalid_str')?.scope).toBeUndefined();
+        expect('scope' in (rules.find((r) => r.id === 'rx_invalid_str') ?? {})).toBe(false);
+        expect(rules.find((r) => r.id === 'rx_invalid_type')?.scope).toBeUndefined();
+
+        const trimmedRule = normalizeRegexRule({
+            id: 'rx_trim',
+            name: 'Trimmed scope',
+            pattern: '/x/g',
+            replace: 'X',
+            stage: 'display',
+            scope: '  workbench  ',
+        });
+        expect(trimmedRule.scope).toBe('workbench');
     });
 });

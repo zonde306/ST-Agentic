@@ -1,25 +1,21 @@
 import { applyRegexRules, type RegexExecutionOptions } from '@/core/regex';
-import type { CanonicalContentPart, RegexRule, RegexStage } from '@/core/types';
+import type { CanonicalContentPart, RegexRule, RegexScope, RegexStage } from '@/core/types';
 
-export const WORKBENCH_REGEX_SCOPE = 'workbench' as const;
-
-type ScopedRegexRule = RegexRule & { scope?: string };
-type ScopedRegexExecutionOptions = RegexExecutionOptions & { scope?: string };
+export const WORKBENCH_REGEX_SCOPE: RegexScope = 'workbench';
 
 /**
  * Filter preset regex rules to those explicitly scoped to the Workbench (`scope === 'workbench'`).
- * Safe both before and after `RegexRule.scope` lands on the shared settings contract.
  */
 export function filterWorkbenchRegexRules(rules?: readonly RegexRule[]): RegexRule[] {
     if (!rules || rules.length === 0) {
         return [];
     }
-    return rules.filter((rule) => (rule as ScopedRegexRule).scope === WORKBENCH_REGEX_SCOPE);
+    return rules.filter((rule) => rule.scope === WORKBENCH_REGEX_SCOPE);
 }
 
 /**
  * Apply `scope === 'workbench'` regex rules for `(stage, sender)` sequentially without mutating
- * caller inputs. Passes `scope: 'workbench'` in execution options for seamless post-merge alignment.
+ * caller inputs.
  */
 export function applyWorkbenchRegex(
     text: string,
@@ -34,7 +30,7 @@ export function applyWorkbenchRegex(
     if (workbenchRules.length === 0) {
         return text;
     }
-    const options: ScopedRegexExecutionOptions = {
+    const options: RegexExecutionOptions = {
         stage,
         sender,
         scope: WORKBENCH_REGEX_SCOPE,

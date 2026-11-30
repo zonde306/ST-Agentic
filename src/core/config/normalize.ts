@@ -13,6 +13,7 @@ import type {
     PresetMessageScript,
     PromptBlock,
     RegexRule,
+    RegexScope,
     RegexStage,
     RunMode,
     ScopedPermissions,
@@ -570,6 +571,7 @@ export function normalizeTriggerRule(input: unknown, fallbackId = 'trigger_1'): 
 }
 
 const VALID_REGEX_STAGES = new Set<RegexStage>(['display', 'ingest', 'lore_read', 'compact']);
+const VALID_REGEX_SCOPES = new Set<RegexScope>(['main', 'workbench', 'sidegen']);
 
 /** Normalize a `RegexRule`. */
 export function normalizeRegexRule(
@@ -601,6 +603,10 @@ export function normalizeRegexRule(
         ? (raw.stage as RegexStage)
         : (stages?.[0] ?? 'display');
 
+    const rawScope = typeof raw.scope === 'string' ? (raw.scope.trim() as RegexScope) : undefined;
+    const scope: RegexScope | undefined =
+        rawScope && VALID_REGEX_SCOPES.has(rawScope) ? rawScope : undefined;
+
     return {
         id: sanitizeName(raw.id, fallbackId),
         name: sanitizeName(raw.name, fallbackName),
@@ -608,6 +614,7 @@ export function normalizeRegexRule(
         replace: typeof raw.replace === 'string' ? raw.replace : String(raw.replace ?? ''),
         stage,
         ...(stages ? { stages } : {}),
+        ...(scope ? { scope } : {}),
         applyToUser: Boolean(raw.applyToUser),
         applyToAssistant: Boolean(raw.applyToAssistant),
         enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
