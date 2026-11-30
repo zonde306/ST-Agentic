@@ -5,6 +5,7 @@ import type {
     AssistantRoundLog,
     CanonicalToolCall,
     PipelinePhase,
+    ResumeSegmentLog,
     ToolStepLog,
     ToolStepStatus,
 } from '@/core/types';
@@ -53,30 +54,6 @@ import {
 
 type PhaseFilter = 'all' | PipelinePhase;
 type DetailViewTab = 'steps' | 'raw';
-
-type ToolStepWithTelemetry = ToolStepLog & {
-    roundIndex?: number;
-    ttftMs?: number;
-    responseModel?: string;
-};
-
-type AssistantRoundWithTelemetry = AssistantRoundLog & {
-    ttftMs?: number;
-    responseModel?: string;
-};
-
-type TraceResumeSegmentLocal = {
-    beforeStepIndex: number;
-    resumedAt: number;
-    reason: string;
-    rolledBackLastRound?: boolean;
-    rolledBackToolSummary?: string;
-};
-
-type TraceWithTelemetry = AgentRunTrace & {
-    responseModel?: string;
-    resumeSegments?: TraceResumeSegmentLocal[];
-};
 
 function isFiniteDuration(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -184,12 +161,11 @@ function stepMatchesSearch(step: ToolStepLog, lowerQuery: string): boolean {
     if (!lowerQuery) {
         return false;
     }
-    const stepWithTel = step as ToolStepWithTelemetry;
     return (
         step.toolName.toLowerCase().includes(lowerQuery)
         || step.result.toLowerCase().includes(lowerQuery)
         || (step.error?.toLowerCase().includes(lowerQuery) ?? false)
-        || (stepWithTel.responseModel?.toLowerCase().includes(lowerQuery) ?? false)
+        || (step.responseModel?.toLowerCase().includes(lowerQuery) ?? false)
         || formatJsonBlock(step.args).toLowerCase().includes(lowerQuery)
     );
 }
@@ -356,13 +332,12 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
     if (!query) {
         return true;
     }
-    const traceWithTel = trace as TraceWithTelemetry;
     const q = query.toLowerCase();
     if (
         trace.agentName.toLowerCase().includes(q)
         || trace.agentProfileId.toLowerCase().includes(q)
         || trace.model.toLowerCase().includes(q)
-        || (traceWithTel.responseModel?.toLowerCase().includes(q) ?? false)
+        || (trace.responseModel?.toLowerCase().includes(q) ?? false)
         || trace.runId.toLowerCase().includes(q)
         || (trace.triggerLabel?.toLowerCase().includes(q) ?? false)
         || (trace.lorebookNames?.some((name) => name.toLowerCase().includes(q)) ?? false)
@@ -370,7 +345,7 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
         || (trace.outputPreview?.toLowerCase().includes(q) ?? false)
         || (trace.error?.toLowerCase().includes(q) ?? false)
         || (trace.retryEvents?.some((ev) => ev.reason.toLowerCase().includes(q)) ?? false)
-        || (traceWithTel.resumeSegments?.some(
+        || (trace.resumeSegments?.some(
             (seg) =>
                 seg.reason.toLowerCase().includes(q)
                 || (seg.rolledBackToolSummary?.toLowerCase().includes(q) ?? false),
@@ -380,7 +355,7 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
                 (round.reasoning?.toLowerCase().includes(q) ?? false)
                 || (round.content?.toLowerCase().includes(q) ?? false)
                 || (round.finishTurnSummary?.toLowerCase().includes(q) ?? false)
-                || ((round as AssistantRoundWithTelemetry).responseModel?.toLowerCase().includes(q) ?? false),
+                || (round.responseModel?.toLowerCase().includes(q) ?? false),
         ) ?? false)
         || `#${trace.target.messageId}`.includes(q)
     ) {
@@ -390,7 +365,6 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
 }
 
 function buildTraceSnapshotPayload(trace: AgentRunTrace): Record<string, unknown> {
-    const traceWithTel = trace as TraceWithTelemetry;
     return {
         runId: trace.runId,
         target: trace.target,
@@ -402,7 +376,7 @@ function buildTraceSnapshotPayload(trace: AgentRunTrace): Record<string, unknown
         ...(trace.triggerSource ? { triggerSource: trace.triggerSource } : {}),
         ...(trace.lorebookNames?.length ? { lorebookNames: trace.lorebookNames } : {}),
         model: trace.model,
-        ...(traceWithTel.responseModel ? { responseModel: traceWithTel.responseModel } : {}),
+        ...(trace.responseModel ? { responseModel: trace.responseModel } : {}),
         status: trace.status,
         durationMs: trace.durationMs,
         usage: trace.usage,
@@ -416,8 +390,8 @@ function buildTraceSnapshotPayload(trace: AgentRunTrace): Record<string, unknown
         ...(trace.retryCount !== undefined ? { retryCount: trace.retryCount } : {}),
         ...(trace.roundMaxRetries !== undefined ? { roundMaxRetries: trace.roundMaxRetries } : {}),
         ...(trace.retryEvents?.length ? { retryEvents: trace.retryEvents } : {}),
-        ...(traceWithTel.resumeSegments?.length
-            ? { resumeSegments: traceWithTel.resumeSegments }
+        ...(trace.resumeSegments?.length
+            ? { resumeSegments: trace.resumeSegments }
             : {}),
         outputPreview: trace.outputPreview,
         error: trace.error,
@@ -522,15 +496,13 @@ function LogRunItemButton({
                     {(trace.retryCount ?? 0) > 0 ? (
                         <Badge tone="warning">重试 {trace.retryCount} 次</Badge>
                     ) : null}
-                    {((trace as TraceWithTelemetry).resumeSegments?.length ?? 0) > 0 ? (
+                    {(trace.resumeSegments?.length ?? 0) > 0 ? (
                         <span
-                            data-log-run-resume-badge={String(
-                                (trace as TraceWithTelemetry).resumeSegments!.length,
-                            )}
+                            data-log-run-resume-badge={String(trace.resumeSegments!.length)}
                             style={{ display: 'inline-flex' }}
                         >
                             <Badge tone="primary">
-                                续跑 {(trace as TraceWithTelemetry).resumeSegments!.length} 次
+                                续跑 {trace.resumeSegments!.length} 次
                             </Badge>
                         </span>
                     ) : null}
@@ -656,7 +628,7 @@ interface LogStepCardHeaderProps {
     step: ToolStepLog;
     stepKey: string;
     configuredModel: string;
-    fallbackRound?: AssistantRoundWithTelemetry;
+    fallbackRound?: AssistantRoundLog;
     stepRunning: boolean;
     isExpanded: boolean;
     onToggle: () => void;
@@ -674,13 +646,12 @@ function LogStepCardHeader({
     getContextMenu,
 }: LogStepCardHeaderProps) {
     const ctxProps = useContextMenuTrigger(getContextMenu);
-    const stepWithTel = step as ToolStepWithTelemetry;
     const actualModelMeta = resolveResponseModelMeta(
         configuredModel,
-        stepWithTel.responseModel ?? fallbackRound?.responseModel,
+        step.responseModel ?? fallbackRound?.responseModel,
     );
-    const ttftMs = isFiniteDuration(stepWithTel.ttftMs)
-        ? stepWithTel.ttftMs
+    const ttftMs = isFiniteDuration(step.ttftMs)
+        ? step.ttftMs
         : isFiniteDuration(fallbackRound?.ttftMs)
             ? fallbackRound.ttftMs
             : undefined;
@@ -1709,9 +1680,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             },
         ];
 
-        const traceWithTel = selectedTrace as TraceWithTelemetry;
-        const assistantRounds = (selectedTrace.assistantRounds ?? []) as AssistantRoundWithTelemetry[];
-        const roundByIndex = new Map<number, AssistantRoundWithTelemetry>();
+        const assistantRounds = selectedTrace.assistantRounds ?? [];
+        const roundByIndex = new Map<number, AssistantRoundLog>();
         for (const round of assistantRounds) {
             roundByIndex.set(round.roundIndex, round);
         }
@@ -1720,23 +1690,21 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             .reverse()
             .find((r) => Boolean(r.responseModel?.trim()))
             ?.responseModel;
-        const latestStepModel = [...(selectedTrace.toolSteps as ToolStepWithTelemetry[])]
+        const latestStepModel = [...selectedTrace.toolSteps]
             .reverse()
             .find((s) => Boolean(s.responseModel?.trim()))
             ?.responseModel;
         const headerModelMeta = resolveResponseModelMeta(
             selectedTrace.model,
-            traceWithTel.responseModel ?? latestRoundModel ?? latestStepModel,
+            selectedTrace.responseModel ?? latestRoundModel ?? latestStepModel,
         );
         const headerTtftMs =
             assistantRounds.find((r) => isFiniteDuration(r.ttftMs))?.ttftMs
-            ?? (selectedTrace.toolSteps as ToolStepWithTelemetry[]).find((s) =>
-                isFiniteDuration(s.ttftMs),
-            )?.ttftMs;
+            ?? selectedTrace.toolSteps.find((s) => isFiniteDuration(s.ttftMs))?.ttftMs;
 
         const resolvedSummary = resolveTraceAssistantSummary(selectedTrace);
-        const roundsBeforeStep = new Map<number, AssistantRoundWithTelemetry[]>();
-        const trailingRounds: AssistantRoundWithTelemetry[] = [];
+        const roundsBeforeStep = new Map<number, AssistantRoundLog[]>();
+        const trailingRounds: AssistantRoundLog[] = [];
         for (const round of assistantRounds) {
             if (selectedTrace.toolSteps.length === 0 || round.beforeStepIndex >= selectedTrace.toolSteps.length) {
                 trailingRounds.push(round);
@@ -1752,16 +1720,16 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
         }
 
         const finishRounds = assistantRounds.filter((r) => r.isFinishTurn);
-        const finalFinishRound: AssistantRoundWithTelemetry | null =
+        const finalFinishRound: AssistantRoundLog | null =
             finishRounds.length > 0 ? finishRounds[finishRounds.length - 1] : null;
-        const finishTelemetryRound: AssistantRoundWithTelemetry | null =
+        const finishTelemetryRound: AssistantRoundLog | null =
             finalFinishRound
             ?? (resolvedSummary !== null && trailingRounds.length > 0
                 ? trailingRounds[trailingRounds.length - 1]
                 : null);
         const finishModelMeta = resolveResponseModelMeta(
             selectedTrace.model,
-            finishTelemetryRound?.responseModel ?? traceWithTel.responseModel,
+            finishTelemetryRound?.responseModel ?? selectedTrace.responseModel,
         );
         const finishTtftMs = isFiniteDuration(finishTelemetryRound?.ttftMs)
             ? finishTelemetryRound.ttftMs
@@ -1769,7 +1737,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
         const finishFallbackText = finalFinishRound?.finishTurnSummary?.trim() || null;
         const shouldRenderFinishBlock = resolvedSummary !== null || finalFinishRound !== null;
 
-        const renderRoundInterlude = (round: AssistantRoundWithTelemetry, keySuffix: string) => {
+        const renderRoundInterlude = (round: AssistantRoundLog, keySuffix: string) => {
             const { reasoning, content } = getRenderableRoundParts(round, selectedTrace);
             if (!reasoning && !content) {
                 return null;
@@ -1839,13 +1807,13 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             );
         };
 
-        const resumeSegments = traceWithTel.resumeSegments ?? [];
+        const resumeSegments = selectedTrace.resumeSegments ?? [];
         const resumeSegmentsBeforeStep = new Map<
             number,
-            Array<{ seg: TraceResumeSegmentLocal; segIndex: number }>
+            Array<{ seg: ResumeSegmentLog; segIndex: number }>
         >();
         const trailingResumeSegments: Array<{
-            seg: TraceResumeSegmentLocal;
+            seg: ResumeSegmentLog;
             segIndex: number;
         }> = [];
         resumeSegments.forEach((seg, segIndex) => {
@@ -1865,7 +1833,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             }
         });
 
-        const renderResumeDivider = (seg: TraceResumeSegmentLocal, segIndex: number) => {
+        const renderResumeDivider = (seg: ResumeSegmentLog, segIndex: number) => {
             const isRollback = Boolean(seg.rolledBackLastRound);
             const rollbackSummary = seg.rolledBackToolSummary?.trim();
             const labelText = isRollback
@@ -2309,7 +2277,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                         const beforeResumeDividers =
                                             resumeSegmentsBeforeStep.get(arrayIndex) ?? [];
                                         const beforeRounds = roundsBeforeStep.get(arrayIndex) ?? [];
-                                        const stepRoundIdx = (step as ToolStepWithTelemetry).roundIndex;
+                                        const stepRoundIdx = step.roundIndex;
                                         const fallbackRound =
                                             stepRoundIdx !== undefined
                                                 ? roundByIndex.get(stepRoundIdx)

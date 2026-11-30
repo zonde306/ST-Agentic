@@ -25,30 +25,6 @@ interface MountedHarness {
     cleanup: () => void;
 }
 
-type ToolStepWithTelemetryFixture = AgentRunTrace['toolSteps'][number] & {
-    roundIndex?: number;
-    ttftMs?: number;
-    responseModel?: string;
-};
-
-type AssistantRoundWithTelemetryFixture = NonNullable<AgentRunTrace['assistantRounds']>[number] & {
-    ttftMs?: number;
-    responseModel?: string;
-};
-
-type TraceWithTelemetryFixture = Omit<AgentRunTrace, 'toolSteps' | 'assistantRounds'> & {
-    responseModel?: string;
-    resumeSegments?: Array<{
-        beforeStepIndex: number;
-        resumedAt: number;
-        reason: string;
-        rolledBackLastRound?: boolean;
-        rolledBackToolSummary?: string;
-    }>;
-    toolSteps: ToolStepWithTelemetryFixture[];
-    assistantRounds?: AssistantRoundWithTelemetryFixture[];
-};
-
 function nextAnimationFrame(): Promise<void> {
     return new Promise((resolve) => {
         requestAnimationFrame(() => resolve());
@@ -1105,7 +1081,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
 
     it('(#19-UI) renders per-step, round-interlude, header, and finish-block TTFT and actual responseModel with diff tooltip across desktop and mobile', async () => {
         const now = Date.now();
-        const telemetryTrace: TraceWithTelemetryFixture = {
+        const telemetryTrace: AgentRunTrace = {
             runId: 'run_telemetry_19',
             target: { messageId: 19, swipeId: 0 },
             phase: 'main_turn',
@@ -1249,7 +1225,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
 
     it('(#20-UI) renders inline continue-prior-chain dividers (normal & rollback) at beforeStepIndex and 续跑 N 次 badges in header & run item across desktop and mobile', async () => {
         const now = Date.now();
-        const resumedTrace: TraceWithTelemetryFixture = {
+        const resumedTrace: AgentRunTrace = {
             runId: 'run_resumed_20',
             target: { messageId: 20, swipeId: 0 },
             phase: 'main_turn',
@@ -1266,7 +1242,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                 {
                     beforeStepIndex: 1,
                     resumedAt: now - 5000,
-                    reason: 'network_error',
+                    reason: 'error',
                 },
                 {
                     beforeStepIndex: 2,

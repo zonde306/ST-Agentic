@@ -1869,12 +1869,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 if (!handle) {
                     throw new Error('Agentic interceptor is not initialized.');
                 }
-                const cp = trajectoryStore.getInterruptedCheckpoint(target) as
-                    | {
-                          priorToolSteps?: unknown[];
-                          previousRoundSnapshot?: { toolStepsSnapshot?: unknown[] };
-                      }
-                    | undefined;
+                const cp = trajectoryStore.getInterruptedCheckpoint(target);
                 if (cp) {
                     const initialStepCount =
                         options?.rollbackLastToolRound
@@ -1980,9 +1975,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             if (!handle) {
                 throw new Error('Agentic interceptor is not initialized.');
             }
-            const cp = trajectoryStore.getInterruptedCheckpoint(target) as
-                | { priorToolSteps?: unknown[] }
-                | undefined;
+            const cp = trajectoryStore.getInterruptedCheckpoint(target);
             const priorStepCount = Array.isArray(cp?.priorToolSteps)
                 ? cp.priorToolSteps.length
                 : undefined;
@@ -3254,6 +3247,7 @@ jQuery(async () => {
                         status: 'interrupted',
                         canResume: true,
                         interruptedReason: interruptedCp.reason,
+                        stepCount: interruptedCp.priorToolSteps?.length ?? 0,
                         summary: '',
                         errorMessage: interruptedCp.errorMessage ?? '',
                         onResume: () => uiServices.resumeTurn?.(msgTarget),

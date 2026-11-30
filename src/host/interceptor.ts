@@ -748,12 +748,7 @@ export function createAgenticInterceptor(
         ) {
             return Math.floor(opts.initialStepCount);
         }
-        const cp = orchestrator.trajectoryStore?.getInterruptedCheckpoint?.(target) as
-            | {
-                  priorToolSteps?: unknown[];
-                  previousRoundSnapshot?: { toolStepsSnapshot?: unknown[] };
-              }
-            | undefined;
+        const cp = orchestrator.trajectoryStore?.getInterruptedCheckpoint?.(target);
         if (!cp) {
             return undefined;
         }
