@@ -113,6 +113,7 @@ function resolveEffectiveTokenLevel(status: AssistantSessionTokenStatus): Assist
  */
 export function AssistantView({ store, isMobile }: ConsoleViewProps) {
     const assistantSessions = useAssistantStoreSlice(store, (s) => s.assistantSessions);
+    const assistantDraftActive = useAssistantStoreSlice(store, (s) => s.assistantDraftActive);
     const selectedSessionId = useAssistantStoreSlice(store, (s) => s.selectedAssistantSessionId);
     const mobileAssistantStack = useAssistantStoreSlice(store, (s) => s.mobileAssistantStack);
     const pendingApprovals = useAssistantStoreSlice(store, (s) => s.assistantPendingApprovals);
@@ -155,6 +156,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
     const topbarRenameInputRef = useRef<HTMLInputElement | null>(null);
     const titleLastPointerTypeRef = useRef<string>('mouse');
     const dragDepthRef = useRef<number>(0);
+    const pendingComposerFocusRef = useRef<boolean>(false);
     const pendingAttachmentsRef = useRef<AssistantAttachment[]>(pendingAttachments);
     pendingAttachmentsRef.current = pendingAttachments;
     const draftSessionConfigRef = useRef<DraftAssistantSessionConfig>(draftSessionConfig);
@@ -209,12 +211,15 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
     );
 
     const activeSession = useMemo<AssistantSession | null>(() => {
+        if (assistantDraftActive) {
+            return null;
+        }
         const found = assistantSessions.find((session) => session.id === selectedSessionId);
         if (found) {
             return found;
         }
         return assistantSessions.length > 0 ? assistantSessions[0] : null;
-    }, [assistantSessions, selectedSessionId]);
+    }, [assistantDraftActive, assistantSessions, selectedSessionId]);
 
     const effectiveSessionConfig = useMemo<AssistantSessionConfig>(() => {
         if (activeSession) {
@@ -401,12 +406,52 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         setComposerPopoverPlacement({ dir, max });
     }, [composerPopoverOpen, activeSession?.id]);
 
+    useEffect(() => {
+        if (!pendingComposerFocusRef.current || (isMobile && mobileAssistantStack === 'list')) {
+            return;
+        }
+        if (textareaRef.current) {
+            pendingComposerFocusRef.current = false;
+            textareaRef.current.focus();
+        }
+    }, [assistantDraftActive, isMobile, mobileAssistantStack]);
+
     const upsertSessionInStore = useCallback(
         (updated: AssistantSession) => {
             store.upsertAssistantSession(updated);
         },
         [store],
     );
+
+    /**
+     * Lazy New Session (#9): switch into Workbench Home landing draft without creating
+     * an empty backend session until the user sends their first prompt or attachment.
+     */
+    const handleStartNewSessionDraft = useCallback(() => {
+        const current = activeSession;
+        if (current) {
+            updateDraftSessionConfig(() => ({
+                mode: current.mode,
+                stAdminEnabled: false,
+                autoApproveAuthor: false,
+                autoApproveChatDelete: false,
+                connectionId: current.connectionId || null,
+            }));
+        }
+        setOpenPopover(null);
+        setTopbarRenameRevealed(false);
+        setIsRenamingTopbarTitle(false);
+        setEditingMessageId(null);
+        setActiveActionsMessageId(null);
+        pendingComposerFocusRef.current = true;
+        store.startAssistantNewSessionDraft();
+        queueMicrotask(() => {
+            if (textareaRef.current) {
+                pendingComposerFocusRef.current = false;
+                textareaRef.current.focus();
+            }
+        });
+    }, [activeSession, store, updateDraftSessionConfig]);
 
     const handleCreateSession = useCallback(async (): Promise<AssistantSession | null> => {
         const current = activeSession;
@@ -441,11 +486,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 if (!current) {
                     updateDraftSessionConfig(() => DEFAULT_DRAFT_SESSION_CONFIG);
                 }
-                upsertSessionInStore(created);
                 store.openAssistantSession(created.id);
+                upsertSessionInStore(created);
                 await store.refreshAssistantState();
                 store.openAssistantSession(created.id);
-                store.pushToast('已新建助手会话', 'success');
                 return created;
             }
 
@@ -465,9 +509,9 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             if (!current) {
                 updateDraftSessionConfig(() => DEFAULT_DRAFT_SESSION_CONFIG);
             }
+            store.openAssistantSession(created.id);
             store.setAssistantSessions([created, ...store.getSnapshot().assistantSessions]);
             store.openAssistantSession(created.id);
-            store.pushToast('已新建助手会话', 'success');
             return created;
         } catch (err) {
             store.pushToast(`新建助手会话失败：${formatErrorMessage(err)}`, 'error');
@@ -484,9 +528,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
     const handleSelectSession = useCallback(
         (sessionId: string) => {
             setOpenPopover(null);
+            updateDraftSessionConfig(() => DEFAULT_DRAFT_SESSION_CONFIG);
             store.openAssistantSession(sessionId);
         },
-        [store],
+        [store, updateDraftSessionConfig],
     );
 
     const handleBackToList = useCallback(() => {
@@ -1733,7 +1778,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     activeUndoCount={activeUndoCount}
                     isMobile
                     onSelectSession={handleSelectSession}
-                    onCreateSession={() => void handleCreateSession()}
+                    onCreateSession={handleStartNewSessionDraft}
                     onRenameSession={handleRenameSession}
                     onDeleteSession={(id) => void handleDeleteSession(id)}
                     onChangeSessionMode={(id, mode) => void handleChangeSessionModeById(id, mode)}
@@ -1964,10 +2009,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             aria-label="新建助手会话"
                             title="新建助手会话"
                             class="ag-ast-topbar-btn"
-                            onClick={() => {
-                                setTopbarRenameRevealed(false);
-                                void handleCreateSession();
-                            }}
+                            onClick={handleStartNewSessionDraft}
                         >
                             ＋
                         </button>
@@ -2361,7 +2403,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             activeUndoCount={activeUndoCount}
                             isMobile={false}
                             onSelectSession={handleSelectSession}
-                            onCreateSession={() => void handleCreateSession()}
+                            onCreateSession={handleStartNewSessionDraft}
                             onRenameSession={handleRenameSession}
                             onDeleteSession={(id) => void handleDeleteSession(id)}
                             onChangeSessionMode={(id, mode) =>

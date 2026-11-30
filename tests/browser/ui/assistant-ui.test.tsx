@@ -168,6 +168,7 @@ interface MockAssistantController {
     sessions: AssistantSession[];
     approvals: PendingApproval[];
     undoRecords: UndoRecord[];
+    createSessionSpy: Mock<(...args: unknown[]) => void>;
     updateSessionConfigSpy: Mock<(...args: unknown[]) => void>;
     sendPromptSpy: Mock<(...args: unknown[]) => void>;
     editMessageSpy: Mock<(...args: unknown[]) => void>;
@@ -264,6 +265,7 @@ function createMockAssistantRuntime(options: {
         sessions,
         approvals,
         undoRecords,
+        createSessionSpy: vi.fn(),
         updateSessionConfigSpy: vi.fn(),
         sendPromptSpy: vi.fn(),
         editMessageSpy: vi.fn(),
@@ -286,6 +288,7 @@ function createMockAssistantRuntime(options: {
             return found ? structuredClone(found) : null;
         },
         createSession: async (createOpts) => {
+            controller.createSessionSpy(createOpts);
             const created: AssistantSession = {
                 id: `ast_created_${controller.sessions.length + 1}`,
                 title: createOpts?.title ?? `新建助手会话 ${controller.sessions.length + 1}`,
@@ -2692,16 +2695,35 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
         ).click();
         await settleLayout(3);
 
-        // Landing screen has no inline create button; use the topbar ＋ action.
+        // Landing screen has no inline create button; clicking topbar ＋ keeps lazy Home draft without calling createSession().
         expect(shellB.shadowRoot.querySelector('.ag-empty button')).toBeNull();
         const emptyCreateBtnB = shellB.shadowRoot.querySelector(
             '[data-assistant-new-session-btn="true"]',
         ) as HTMLButtonElement;
         expect(emptyCreateBtnB).toBeTruthy();
         emptyCreateBtnB.click();
+        await settleLayout(5);
+
+        expect(runtimeB.createSessionSpy).not.toHaveBeenCalled();
+        expect(runtimeB.sessions.length).toBe(0);
+        expect(shellB.shadowRoot.querySelector('[data-assistant-landing="true"]')).toBeTruthy();
+        expect(activeHarness.store.getSnapshot().assistantDraftActive).toBe(true);
+
+        // Sending the first message materializes the session with the configured draft settings.
+        const draftInputB = shellB.shadowRoot.querySelector(
+            'textarea[data-assistant-draft-input="true"]',
+        ) as HTMLTextAreaElement;
+        const sendBtnB = shellB.shadowRoot.querySelector(
+            '[data-assistant-send-btn="true"]',
+        ) as HTMLButtonElement;
+        setInputValue(draftInputB, '第一条延迟建会话消息');
+        await settleLayout(2);
+        sendBtnB.click();
         await settleLayout(6);
 
+        expect(runtimeB.createSessionSpy).toHaveBeenCalledTimes(1);
         expect(runtimeB.sessions.length).toBe(1);
+        expect(activeHarness.store.getSnapshot().assistantDraftActive).toBe(false);
         const createdB = runtimeB.sessions[0];
         expect(createdB.mode).toBe('adjust');
         expect(createdB.stAdminEnabled).toBe(false);
@@ -3046,5 +3068,154 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
         expect(shadowRoot.textContent).toContain('后台生成已完成。');
         expect(shadowRoot.querySelector('[data-assistant-stop-btn="true"]')).toBeNull();
         expect(shadowRoot.querySelector('[data-assistant-send-btn="true"]')).toBeTruthy();
+    });
+
+    it('lazy session creation (#9): clicking New Session opens Workbench Home without creating an empty session and inherits mode/connection safely', async () => {
+        await page.viewport(1280, 800);
+        const existingSession: AssistantSession = {
+            ...structuredClone(SAMPLE_ASSISTANT_SESSION),
+            id: 'ast_existing_full',
+            mode: 'full',
+            stAdminEnabled: true,
+            autoApproveAuthor: true,
+            autoApproveChatDelete: true,
+            connectionId: 'conn_flash',
+        };
+        const runtime = createMockAssistantRuntime({
+            sessions: [existingSession],
+            approvals: [],
+            undoRecords: [],
+        });
+        activeHarness = mountAssistantHarness({
+            runtime,
+            initialSessionId: existingSession.id,
+        });
+        await settleLayout(5);
+
+        const { shadowRoot } = getShellElements();
+
+        // 1. Clicking topbar ＋ enters Workbench Home without calling runtime.createSession()
+        const topbarNewBtn = shadowRoot.querySelector(
+            '[data-assistant-new-session-btn="true"]',
+        ) as HTMLButtonElement;
+        topbarNewBtn.click();
+        await settleLayout(4);
+
+        expect(runtime.createSessionSpy).not.toHaveBeenCalled();
+        expect(runtime.sessions).toHaveLength(1);
+        expect(activeHarness.store.getSnapshot().assistantDraftActive).toBe(true);
+        expect(activeHarness.store.getSnapshot().selectedAssistantSessionId).toBeNull();
+        expect(shadowRoot.querySelector('[data-assistant-landing="true"]')).toBeTruthy();
+
+        // Inherits mode ('full') & connection ('conn_flash') while resetting stAdmin & auto-approve flags to false
+        const modeBtn = shadowRoot.querySelector(
+            '[data-assistant-mode-btn="true"]',
+        ) as HTMLButtonElement;
+        const modelBtn = shadowRoot.querySelector(
+            '[data-assistant-model-btn="true"]',
+        ) as HTMLButtonElement;
+        expect(modeBtn.textContent).toContain('完全控制');
+        expect(modeBtn.textContent).not.toContain('管家');
+        expect(modelBtn.textContent).toContain('Gemini Flash');
+
+        // Input receives focus
+        const draftInput = shadowRoot.querySelector(
+            'textarea[data-assistant-draft-input="true"]',
+        ) as HTMLTextAreaElement;
+        expect(shadowRoot.activeElement).toBe(draftInput);
+
+        // refreshAssistantState() must NOT fall back to sessions[0] while assistantDraftActive === true
+        await activeHarness.store.refreshAssistantState();
+        await settleLayout(3);
+        expect(activeHarness.store.getSnapshot().assistantDraftActive).toBe(true);
+        expect(activeHarness.store.getSnapshot().selectedAssistantSessionId).toBeNull();
+        expect(shadowRoot.querySelector('[data-assistant-landing="true"]')).toBeTruthy();
+
+        // 2. Open drawer, select existing session, then click drawer "+ 新建会话" -> closes drawer & returns to Home without createSession()
+        const drawerBtn = shadowRoot.querySelector(
+            '[data-assistant-drawer-btn="true"]',
+        ) as HTMLButtonElement;
+        drawerBtn.click();
+        await settleLayout(3);
+        (
+            shadowRoot.querySelector(
+                `[data-assistant-session-select="${existingSession.id}"]`,
+            ) as HTMLButtonElement
+        ).click();
+        await settleLayout(4);
+        expect(activeHarness.store.getSnapshot().assistantDraftActive).toBe(false);
+        expect(activeHarness.store.getSnapshot().selectedAssistantSessionId).toBe(
+            existingSession.id,
+        );
+
+        drawerBtn.click();
+        await settleLayout(3);
+        const drawerCreateBtn = shadowRoot.querySelector(
+            '[data-assistant-create-session="true"]',
+        ) as HTMLButtonElement;
+        drawerCreateBtn.click();
+        await settleLayout(4);
+
+        expect(runtime.createSessionSpy).not.toHaveBeenCalled();
+        expect(shadowRoot.querySelector('[data-assistant-drawer-backdrop="true"]')).toBeNull();
+        expect(shadowRoot.querySelector('[data-assistant-landing="true"]')).toBeTruthy();
+
+        // 3. Sending the first user message creates the real session (high-risk flags reset) and clears assistantDraftActive
+        setInputValue(draftInput, '从主页发起的第一条真实对话');
+        await settleLayout(2);
+        (
+            shadowRoot.querySelector('[data-assistant-send-btn="true"]') as HTMLButtonElement
+        ).click();
+        await settleLayout(6);
+
+        expect(runtime.createSessionSpy).toHaveBeenCalledTimes(1);
+        expect(runtime.sessions).toHaveLength(2);
+        expect(activeHarness.store.getSnapshot().assistantDraftActive).toBe(false);
+        const created = runtime.sessions[0];
+        expect(created.mode).toBe('full');
+        expect(created.stAdminEnabled).toBe(false);
+        expect(created.autoApproveAuthor).toBe(false);
+        expect(created.autoApproveChatDelete).toBe(false);
+        expect(created.connectionId).toBe('conn_flash');
+        expect(runtime.sendPromptSpy).toHaveBeenCalledWith(
+            created.id,
+            '从主页发起的第一条真实对话',
+            expect.any(Object),
+        );
+
+        activeHarness.cleanup();
+        activeHarness = null;
+
+        // 4. Mobile (< 768px): clicking "+ 新建会话" in list enters detail Home landing without creating a session
+        await page.viewport(390, 844);
+        const mobileRuntime = createMockAssistantRuntime({
+            sessions: [existingSession],
+            approvals: [],
+            undoRecords: [],
+        });
+        activeHarness = mountAssistantHarness({
+            runtime: mobileRuntime,
+            initialMobileAssistantStack: 'list',
+            initialSessionId: existingSession.id,
+        });
+        await settleLayout(5);
+
+        const mobileShell = getShellElements();
+        const mobileNewBtn = mobileShell.shadowRoot.querySelector(
+            '[data-assistant-create-session="true"]',
+        ) as HTMLButtonElement;
+        mobileNewBtn.click();
+        await settleLayout(5);
+
+        expect(mobileRuntime.createSessionSpy).not.toHaveBeenCalled();
+        expect(activeHarness.store.getSnapshot().assistantDraftActive).toBe(true);
+        expect(activeHarness.store.getSnapshot().mobileAssistantStack).toBe('detail');
+        expect(
+            mobileShell.shadowRoot.querySelector('[data-assistant-landing="true"]'),
+        ).toBeTruthy();
+        const mobileInput = mobileShell.shadowRoot.querySelector(
+            'textarea[data-assistant-draft-input="true"]',
+        ) as HTMLTextAreaElement;
+        expect(mobileShell.shadowRoot.activeElement).toBe(mobileInput);
     });
 });

@@ -1030,6 +1030,10 @@ function cloneSession(session: AssistantSession): AssistantSession {
     return canonicalClone(session);
 }
 
+function isPrunableEmptySession(session: AssistantSession): boolean {
+    return session.messages.length === 0 && !session.interruptedCheckpoint;
+}
+
 function isValidAssistantSession(raw: unknown): raw is AssistantSession {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         return false;
@@ -1233,13 +1237,19 @@ export class AssistantSessionStore {
         ]);
 
         const nextIds = new Set<string>();
+        const prunedIds: string[] = [];
         this.sessions.clear();
         if (Array.isArray(loaded)) {
             for (const item of loaded) {
-                if (isValidAssistantSession(item)) {
-                    this.sessions.set(item.id, cloneSession(item));
-                    nextIds.add(item.id);
+                if (!isValidAssistantSession(item)) {
+                    continue;
                 }
+                if (isPrunableEmptySession(item)) {
+                    prunedIds.push(item.id);
+                    continue;
+                }
+                this.sessions.set(item.id, cloneSession(item));
+                nextIds.add(item.id);
             }
         }
 
@@ -1261,6 +1271,13 @@ export class AssistantSessionStore {
         }
 
         this.hydrateAssistantTrajectoriesFromSerialized(loadedTraj);
+        if (prunedIds.length > 0) {
+            for (const prunedId of prunedIds) {
+                this.trajectoryStore.clearThread(toAssistantThreadId(prunedId));
+            }
+            this.persist({ includeTrajectories: true });
+            await this.persistChain;
+        }
         await this.migrateLegacyMetadataSessions();
         return this.listSessions();
     }
@@ -2553,10 +2570,20 @@ export class AssistantSessionStore {
         if (!Array.isArray(raw)) {
             return;
         }
+        let prunedAny = false;
         for (const item of raw) {
-            if (isValidAssistantSession(item)) {
-                this.sessions.set(item.id, cloneSession(item));
+            if (!isValidAssistantSession(item)) {
+                continue;
             }
+            if (isPrunableEmptySession(item)) {
+                prunedAny = true;
+                this.trajectoryStore.clearThread(toAssistantThreadId(item.id));
+                continue;
+            }
+            this.sessions.set(item.id, cloneSession(item));
+        }
+        if (prunedAny) {
+            this.persist();
         }
     }
 

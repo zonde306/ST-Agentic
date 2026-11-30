@@ -428,6 +428,7 @@ export interface AppStoreState {
     // Off-Mainline UI State Slice (Assistant & SideGen)
     mobileAssistantStack: MobileViewStack;
     mobileSideGenStack: MobileViewStack;
+    assistantDraftActive: boolean;
     selectedAssistantSessionId: string | null;
     selectedSideCluePath: string | null;
     sideGenSubTab: SideGenSubTab;
@@ -451,6 +452,7 @@ export interface AppStoreOptions {
     initialTarget?: MessageTarget;
     initialMobileAssistantStack?: MobileViewStack;
     initialMobileSideGenStack?: MobileViewStack;
+    initialAssistantDraftActive?: boolean;
     initialAssistantSessionId?: string | null;
     initialSideCluePath?: string | null;
     initialSideGenSubTab?: SideGenSubTab;
@@ -652,7 +654,10 @@ export class AppStore {
             activeModal: null,
             mobileAssistantStack: options.initialMobileAssistantStack ?? 'list',
             mobileSideGenStack: options.initialMobileSideGenStack ?? 'list',
-            selectedAssistantSessionId: options.initialAssistantSessionId ?? null,
+            assistantDraftActive: options.initialAssistantDraftActive ?? false,
+            selectedAssistantSessionId: options.initialAssistantDraftActive
+                ? null
+                : (options.initialAssistantSessionId ?? null),
             selectedSideCluePath: options.initialSideCluePath ?? null,
             sideGenSubTab: options.initialSideGenSubTab ?? 'clues',
             assistantSessions: options.initialAssistantSessions
@@ -767,9 +772,11 @@ export class AppStore {
 
         let nextMobileAssistantStack = this.state.mobileAssistantStack;
         let nextSelectedAssistantSessionId = this.state.selectedAssistantSessionId;
+        let nextAssistantDraftActive = this.state.assistantDraftActive;
         if (nextTab === 'assistant') {
             if (deepLink?.assistantSessionId) {
                 nextSelectedAssistantSessionId = deepLink.assistantSessionId;
+                nextAssistantDraftActive = false;
                 nextMobileAssistantStack = 'detail';
             } else if (tab === 'assistant' || this.state.activeTab !== 'assistant') {
                 // Default mobile assistant entry to session list unless deep-linking a specific session.
@@ -801,6 +808,7 @@ export class AppStore {
             activeTarget: nextTarget,
             resolvedTheme: resolveThemeValue(this.state.themeMode, this.customLuminanceReader),
             mobileAssistantStack: nextMobileAssistantStack,
+            assistantDraftActive: nextAssistantDraftActive,
             selectedAssistantSessionId: nextSelectedAssistantSessionId,
             mobileSideGenStack: nextMobileSideGenStack,
             selectedSideCluePath: nextSelectedSideCluePath,
@@ -873,14 +881,33 @@ export class AppStore {
     }
 
     setSelectedAssistantSessionId(sessionId: string | null): void {
-        if (this.state.selectedAssistantSessionId === sessionId) {
+        const nextDraftActive = sessionId !== null ? false : this.state.assistantDraftActive;
+        if (
+            this.state.selectedAssistantSessionId === sessionId
+            && this.state.assistantDraftActive === nextDraftActive
+        ) {
             return;
         }
-        this.setState({ selectedAssistantSessionId: sessionId });
+        this.setState({
+            selectedAssistantSessionId: sessionId,
+            assistantDraftActive: nextDraftActive,
+        });
+    }
+
+    /**
+     * Enter Workbench Home lazy-creation draft state without creating an empty backend session.
+     */
+    startAssistantNewSessionDraft(): void {
+        this.setState({
+            assistantDraftActive: true,
+            selectedAssistantSessionId: null,
+            mobileAssistantStack: 'detail',
+        });
     }
 
     openAssistantSession(sessionId: string): void {
         this.setState({
+            assistantDraftActive: false,
             selectedAssistantSessionId: sessionId,
             mobileAssistantStack: 'detail',
         });
@@ -933,6 +960,13 @@ export class AppStore {
 
     setAssistantSessions(sessions: AssistantSession[]): void {
         const nextSessions = [...sessions];
+        if (this.state.assistantDraftActive) {
+            this.setState({
+                assistantSessions: nextSessions,
+                selectedAssistantSessionId: null,
+            });
+            return;
+        }
         const currentSelected = this.state.selectedAssistantSessionId;
         const stillExists =
             currentSelected !== null
@@ -1260,12 +1294,16 @@ export class AppStore {
         const patch: Partial<AppStoreState> = {
             assistantSessions: [...sessions],
         };
-        const currentSelected = this.state.selectedAssistantSessionId;
-        if (
-            !currentSelected
-            || !sessions.some((session) => session.id === currentSelected)
-        ) {
-            patch.selectedAssistantSessionId = sessions[0]?.id ?? null;
+        if (this.state.assistantDraftActive) {
+            patch.selectedAssistantSessionId = null;
+        } else {
+            const currentSelected = this.state.selectedAssistantSessionId;
+            if (
+                !currentSelected
+                || !sessions.some((session) => session.id === currentSelected)
+            ) {
+                patch.selectedAssistantSessionId = sessions[0]?.id ?? null;
+            }
         }
         if (approvals !== null) {
             patch.assistantPendingApprovals = [...approvals];
