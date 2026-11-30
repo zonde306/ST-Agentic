@@ -111,6 +111,11 @@ import {
 } from './policy';
 import { redactString, redactWithReport } from './redact';
 import {
+    applyWorkbenchRegex,
+    applyWorkbenchRegexToCanonicalContent,
+    filterWorkbenchRegexRules,
+} from './workbench-regex';
+import {
     ASSISTANT_FOLD_THRESHOLD_CHARS,
     AssistantSessionStore,
     buildAssistantCanonicalContent,
@@ -2246,9 +2251,16 @@ export class AssistantRunner {
             ) {
                 const cpMsg = session.messages.find((m) => m.id === existingCp.messageId);
                 const fallbackText = cpMsg?.content.trim() || '已完成批准的工具操作。';
+                const workbenchRules = this.resolveActiveRegexRules();
+                const ingestedFallbackText = applyWorkbenchRegex(
+                    fallbackText,
+                    workbenchRules,
+                    'ingest',
+                    'assistant',
+                );
                 this.sessionStore.appendTrajectoryTurn(sessionId, [
                     ...existingCp.inFlightMessages,
-                    { role: 'assistant', content: fallbackText },
+                    { role: 'assistant', content: ingestedFallbackText },
                 ]);
                 const budget = this.resolveSessionContextBudget(session);
                 this.sessionStore.compactIfNeeded(sessionId, {
@@ -2256,7 +2268,7 @@ export class AssistantRunner {
                         high: budget.autoHighWatermark,
                         low: budget.autoLowWatermark,
                     },
-                    regexRules: this.resolveActiveRegexRules(),
+                    regexRules: workbenchRules,
                 });
                 for (const [apprId, round] of Array.from(this.suspendedApprovals.entries())) {
                     if (round.messageId === existingCp.messageId) {
@@ -2331,7 +2343,12 @@ export class AssistantRunner {
             : [
                   {
                       role: 'user',
-                      content: buildAssistantUserContent(prompt, attachments),
+                      content: applyWorkbenchRegexToCanonicalContent(
+                          buildAssistantUserContent(prompt, attachments),
+                          this.resolveActiveRegexRules(),
+                          'ingest',
+                          'user',
+                      ),
                   },
               ];
         const inFlightTransformStates: Array<TrajectoryMessageTransformState | undefined> =
@@ -2665,8 +2682,15 @@ export class AssistantRunner {
                 if (isStaleChat()) {
                     return canonicalClone(assistantMessage);
                 }
-                const canonicalAssistantContent = buildAssistantCanonicalContent(
+                const workbenchRegexRules = this.resolveActiveRegexRules();
+                const ingestedAssistantText = applyWorkbenchRegex(
                     finalContentForTrajectory,
+                    workbenchRegexRules,
+                    'ingest',
+                    'assistant',
+                );
+                const canonicalAssistantContent = buildAssistantCanonicalContent(
+                    ingestedAssistantText,
                     finalMediaParts,
                 );
                 const finalCanonicalAssistant: CanonicalMessage = {
@@ -3970,11 +3994,18 @@ export class AssistantRunner {
         const fallbackAssistantText = fallbackTitle
             ? `Approved and executed: ${fallbackTitle}`
             : 'Approved and executed.';
+        const workbenchRules = this.resolveActiveRegexRules();
+        const ingestedFallbackAssistant = applyWorkbenchRegex(
+            fallbackAssistantText,
+            workbenchRules,
+            'ingest',
+            'assistant',
+        );
         this.sessionStore.appendTrajectoryTurn(round.sessionId, [
             ...resumedInFlight,
             {
                 role: 'assistant',
-                content: fallbackAssistantText,
+                content: ingestedFallbackAssistant,
             },
         ]);
         const budget = this.resolveSessionContextBudget(session);
@@ -3983,7 +4014,7 @@ export class AssistantRunner {
                 high: budget.autoHighWatermark,
                 low: budget.autoLowWatermark,
             },
-            regexRules: this.resolveActiveRegexRules(),
+            regexRules: workbenchRules,
         });
         for (const id of round.approvalIds) {
             this.suspendedApprovals.delete(id);
@@ -5075,7 +5106,7 @@ export class AssistantRunner {
     private resolveActiveRegexRules(): readonly RegexRule[] {
         const settings = this.settingsProvider();
         const preset = resolveActivePreset(settings);
-        return Array.isArray(preset?.regexRules) ? preset.regexRules : [];
+        return filterWorkbenchRegexRules(preset?.regexRules);
     }
 
     private async resolveChatLorebookPolicyContext(

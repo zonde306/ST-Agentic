@@ -7,5 +7,6 @@ export * from './tools-adjust';
 export * from './tools-author';
 export * from './tools-agentic';
 export * from './tools-admin';
+export * from './workbench-regex';
 export * from './session-store';
 export * from './assistant-runner';

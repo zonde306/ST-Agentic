@@ -5,11 +5,13 @@ import {
     type TargetedPointerEvent,
 } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { applyWorkbenchRegex } from '@/core/assistant';
 import type {
     AssistantAttachment,
     AssistantCompactionNotice,
     AssistantMessage,
     PendingApproval,
+    RegexRule,
     UndoRecord,
 } from '@/core/types';
 import {
@@ -47,6 +49,8 @@ import {
 
 export interface MessageBubbleProps {
     message: AssistantMessage;
+    /** Preset regex rules (filtered to `scope === 'workbench'` and applied transiently at `'display'` stage). */
+    regexRules?: readonly RegexRule[];
     isMobile?: boolean;
     isStreaming?: boolean;
     isLastMessage?: boolean;
@@ -438,6 +442,7 @@ function CompactionNoticePill({
  */
 export function MessageBubble({
     message,
+    regexRules,
     isMobile = false,
     isStreaming = false,
     isLastMessage: _isLastMessage = false,
@@ -750,6 +755,9 @@ export function MessageBubble({
     const showActions = !isEditing && !isStreaming && !isSyntheticStreaming;
 
     if (message.role === 'user') {
+        const renderedUserContent = message.content
+            ? applyWorkbenchRegex(message.content, regexRules, 'display', 'user')
+            : '';
         return (
             <Fragment>
                 <div
@@ -918,12 +926,12 @@ export function MessageBubble({
                                 </div>
                             ) : null}
 
-                            {message.content ? (
+                            {renderedUserContent ? (
                                 <div
                                     class="ag-ast-bubble-content"
                                     data-assistant-message-content={message.id}
                                 >
-                                    {renderSimpleMarkdown(message.content)}
+                                    {renderSimpleMarkdown(renderedUserContent)}
                                 </div>
                             ) : null}
                         </div>
@@ -1008,6 +1016,9 @@ export function MessageBubble({
     const timeline = buildActivityTimeline(message, { isStreaming });
     const hasActivity = timeline.steps.length > 0;
     const displayContent = timeline.finalContent;
+    const renderedAssistantContent = displayContent
+        ? applyWorkbenchRegex(displayContent, regexRules, 'display', 'assistant')
+        : '';
 
     const approvals: PendingApproval[] = Array.isArray(message.approvalIds)
         ? message.approvalIds
@@ -1113,12 +1124,14 @@ export function MessageBubble({
                         </div>
                     ) : (
                         <>
-                            {(displayContent || isStreaming || !hasMedia) ? (
+                            {(renderedAssistantContent || displayContent || isStreaming || !hasMedia) ? (
                                 <div
                                     class="ag-ast-bubble-content ag-ast-bubble-markdown"
                                     data-assistant-message-content={message.id}
                                 >
-                                    {displayContent ? <MarkdownContent content={displayContent} /> : null}
+                                    {renderedAssistantContent ? (
+                                        <MarkdownContent content={renderedAssistantContent} />
+                                    ) : null}
                                     {isStreaming ? (
                                         <span class="ag-ast-streaming-cursor" aria-label="生成中" />
                                     ) : null}

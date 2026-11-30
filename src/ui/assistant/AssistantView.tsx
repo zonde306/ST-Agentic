@@ -1,5 +1,7 @@
 import type { TargetedEvent, TargetedKeyboardEvent, TargetedPointerEvent } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { filterWorkbenchRegexRules } from '@/core/assistant';
+import { resolveActivePreset } from '@/core/config';
 import type {
     AssistantAttachment,
     AssistantMessage,
@@ -208,6 +210,11 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
     const activeUndoCount = useMemo(
         () => undoStack.filter((rec) => !rec.reverted).length,
         [undoStack],
+    );
+
+    const workbenchRegexRules = useMemo(
+        () => filterWorkbenchRegexRules(resolveActivePreset(settings)?.regexRules),
+        [settings],
     );
 
     const activeSession = useMemo<AssistantSession | null>(() => {
@@ -2109,6 +2116,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 <MessageBubble
                                     key={msg.id}
                                     message={msg}
+                                    regexRules={workbenchRegexRules}
                                     isMobile={isMobile}
                                     isStreaming={isLastStreamingMsg}
                                     isLastMessage={isLastMessage}
@@ -2158,6 +2166,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                     content: streamingDelta?.text ?? '',
                                     timestamp: Date.now(),
                                 }}
+                                regexRules={workbenchRegexRules}
                                 isStreaming
                                 isSyntheticStreaming
                                 isSessionStreaming={isStreamingCurrent}

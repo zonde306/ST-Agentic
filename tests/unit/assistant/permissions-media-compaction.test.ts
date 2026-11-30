@@ -964,35 +964,61 @@ describe('Assistant Media Propagation & Multi-Turn thoughtSignature Preservation
 // ============================================================================
 
 describe('Assistant Compaction — Clean Chat Messages Only & compact Stage Regex', () => {
+    const asScopedRule = (rule: RegexRule & { scope?: string }): RegexRule => rule as RegexRule;
+
     const compactRegexRules: RegexRule[] = [
-        {
+        asScopedRule({
             id: 'r_compact_ooc',
             name: '清理归档 OOC 注释',
             enabled: true,
+            scope: 'workbench',
             stage: 'compact',
             pattern: '/<ooc>[\\s\\S]*?<\\/ooc>/g',
             replace: '',
             applyToUser: false,
             applyToAssistant: true,
-        },
-        {
+        }),
+        asScopedRule({
             id: 'r_multi_stage_noise',
             name: '多阶段噪声清理',
             enabled: true,
+            scope: 'workbench',
             stage: 'ingest',
             stages: ['ingest', 'compact'],
             pattern: '/\\[TEMP_DEBUG\\]/g',
             replace: '',
             applyToUser: true,
             applyToAssistant: true,
-        },
-        {
+        }),
+        asScopedRule({
             id: 'r_display_only',
             name: '仅展示阶段规则',
             enabled: true,
+            scope: 'workbench',
             stage: 'display',
             pattern: '保留剧情核心',
             replace: '错误替换不应出现在归档',
+            applyToUser: true,
+            applyToAssistant: true,
+        }),
+        asScopedRule({
+            id: 'r_main_scope_ignored',
+            name: '主线作用域规则不应影响工作台',
+            enabled: true,
+            scope: 'main',
+            stage: 'compact',
+            pattern: '保留剧情核心',
+            replace: '错误主线替换',
+            applyToUser: true,
+            applyToAssistant: true,
+        }),
+        {
+            id: 'r_default_scope_ignored',
+            name: '未标作用域默认主线规则不应影响工作台',
+            enabled: true,
+            stage: 'compact',
+            pattern: '保留剧情核心',
+            replace: '错误默认作用域替换',
             applyToUser: true,
             applyToAssistant: true,
         },

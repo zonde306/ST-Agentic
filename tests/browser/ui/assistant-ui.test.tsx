@@ -3602,4 +3602,189 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
         ) as HTMLElement;
         expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth + 1);
     });
+
+    it('applies scope === "workbench" display regex transiently in MessageBubble while keeping edit/copy raw and ignoring main-scope rules (#14)', async () => {
+        await page.viewport(1280, 800);
+        const now = Date.now();
+        const rawUserText = '用户输入 <wb-hide>用户隐藏注记</wb-hide> 保留正文';
+        const rawAssistantText = '助手回复 **核心结论** <wb-tag>内部调试标签</wb-tag> 保留正文';
+
+        const regexSession: AssistantSession = {
+            id: 'ast_regex_display',
+            title: '展示正则测试',
+            mode: 'chat',
+            stAdminEnabled: false,
+            autoApproveAuthor: false,
+            connectionId: 'inherit',
+            updatedAt: now,
+            lastMessageAt: now,
+            messages: [
+                {
+                    id: 'm_rx_user',
+                    role: 'user',
+                    content: rawUserText,
+                    timestamp: now - 2000,
+                },
+                {
+                    id: 'm_rx_ast',
+                    role: 'assistant',
+                    content: rawAssistantText,
+                    timestamp: now - 1000,
+                },
+            ],
+        };
+
+        const runtime = createMockAssistantRuntime({
+            sessions: [regexSession],
+            approvals: [],
+            undoRecords: [],
+        });
+
+        activeHarness = mountAssistantHarness({
+            runtime,
+            initialSessionId: regexSession.id,
+        });
+        await settleLayout(3);
+
+        // Configure preset regex rules: workbench display rules + main/omitted display rules (must be ignored)
+        await activeHarness.store.updateSettings((prev) => {
+            const next = structuredClone(prev);
+            const activePresetId = next.currentPresetId;
+            next.presets[activePresetId].regexRules = [
+                {
+                    id: 'rx_wb_user_display',
+                    name: '工作台用户隐藏注记',
+                    enabled: true,
+                    scope: 'workbench',
+                    stage: 'display',
+                    pattern: '/<wb-hide>[\\s\\S]*?<\\/wb-hide>\\s*/g',
+                    replace: '',
+                    applyToUser: true,
+                    applyToAssistant: false,
+                } as unknown as import('@/core/types').RegexRule,
+                {
+                    id: 'rx_wb_ast_display',
+                    name: '工作台助手标签替换',
+                    enabled: true,
+                    scope: 'workbench',
+                    stage: 'display',
+                    pattern: '/<wb-tag>[\\s\\S]*?<\\/wb-tag>/g',
+                    replace: '[已折叠标签]',
+                    applyToUser: false,
+                    applyToAssistant: true,
+                } as unknown as import('@/core/types').RegexRule,
+                {
+                    id: 'rx_main_ignored',
+                    name: '主线规则不应影响工作台',
+                    enabled: true,
+                    scope: 'main',
+                    stage: 'display',
+                    pattern: '保留正文',
+                    replace: '错误主线替换',
+                    applyToUser: true,
+                    applyToAssistant: true,
+                } as unknown as import('@/core/types').RegexRule,
+                {
+                    id: 'rx_default_ignored',
+                    name: '默认主线规则不应影响工作台',
+                    enabled: true,
+                    stage: 'display',
+                    pattern: '保留正文',
+                    replace: '错误默认替换',
+                    applyToUser: true,
+                    applyToAssistant: true,
+                },
+            ];
+            return next;
+        });
+        await settleLayout(5);
+
+        const { shadowRoot } = getShellElements();
+
+        // 1. Rendered DOM applies workbench display rules and ignores main/omitted rules
+        const userBubbleText = shadowRoot.querySelector(
+            '[data-assistant-message-content="m_rx_user"]',
+        )?.textContent;
+        const astBubbleText = shadowRoot.querySelector(
+            '[data-assistant-message-content="m_rx_ast"]',
+        )?.textContent;
+
+        expect(userBubbleText).toContain('用户输入');
+        expect(userBubbleText).toContain('保留正文');
+        expect(userBubbleText).not.toContain('用户隐藏注记');
+        expect(userBubbleText).not.toContain('错误主线替换');
+        expect(userBubbleText).not.toContain('错误默认替换');
+
+        expect(astBubbleText).toContain('核心结论');
+        expect(astBubbleText).toContain('[已折叠标签]');
+        expect(astBubbleText).toContain('保留正文');
+        expect(astBubbleText).not.toContain('内部调试标签');
+        expect(astBubbleText).not.toContain('错误主线替换');
+        expect(astBubbleText).not.toContain('错误默认替换');
+
+        // 2. Store raw message.content is completely unmutated
+        const liveSession = activeHarness.store
+            .getSnapshot()
+            .assistantSessions.find((s) => s.id === regexSession.id)!;
+        expect(liveSession.messages[0].content).toBe(rawUserText);
+        expect(liveSession.messages[1].content).toBe(rawAssistantText);
+
+        // 3. Edit textarea on user & assistant messages loads raw unmutated text
+        const userEditBtn = shadowRoot.querySelector(
+            '[data-assistant-msg-actions="m_rx_user"] [data-msg-action="edit"]',
+        ) as HTMLButtonElement;
+        userEditBtn.click();
+        await settleLayout(3);
+        const userEditTextarea = shadowRoot.querySelector(
+            '[data-assistant-edit-input="m_rx_user"]',
+        ) as HTMLTextAreaElement;
+        expect(userEditTextarea.value).toBe(rawUserText);
+        (
+            shadowRoot.querySelector(
+                '[data-assistant-edit-cancel="m_rx_user"]',
+            ) as HTMLButtonElement
+        ).click();
+        await settleLayout(2);
+
+        const astEditBtn = shadowRoot.querySelector(
+            '[data-assistant-msg-actions="m_rx_ast"] [data-msg-action="edit"]',
+        ) as HTMLButtonElement;
+        astEditBtn.click();
+        await settleLayout(3);
+        const astEditTextarea = shadowRoot.querySelector(
+            '[data-assistant-edit-input="m_rx_ast"]',
+        ) as HTMLTextAreaElement;
+        expect(astEditTextarea.value).toBe(rawAssistantText);
+        (
+            shadowRoot.querySelector(
+                '[data-assistant-edit-cancel="m_rx_ast"]',
+            ) as HTMLButtonElement
+        ).click();
+        await settleLayout(2);
+
+        // 4. Copy action copies raw unmutated text (verified via clipboard spy)
+        const copiedPayloads: string[] = [];
+        const origClipboard = navigator.clipboard;
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+                writeText: async (text: string) => {
+                    copiedPayloads.push(text);
+                },
+            },
+        });
+        try {
+            const astCopyBtn = shadowRoot.querySelector(
+                '[data-assistant-msg-actions="m_rx_ast"] [data-msg-action="copy"]',
+            ) as HTMLButtonElement;
+            astCopyBtn.click();
+            await settleLayout(3);
+            expect(copiedPayloads[0]).toBe(rawAssistantText);
+        } finally {
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: origClipboard,
+            });
+        }
+    });
 });

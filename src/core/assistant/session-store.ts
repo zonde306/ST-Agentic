@@ -10,7 +10,10 @@ import {
     type SerializedTrajectoryStore,
     type TrajectoryMessageTransformState,
 } from '@/core/context';
-import { applyRegexRules } from '@/core/regex';
+import {
+    applyWorkbenchRegex,
+    applyWorkbenchRegexToCanonicalContent,
+} from './workbench-regex';
 import type {
     AssistantAttachment,
     AssistantCompactOptions,
@@ -489,12 +492,20 @@ function extractTextOnlyFromContent(content: string | CanonicalContentPart[]): s
         .join('\n');
 }
 
-function synthesizeTurnMessages(uiTurn: UiTurnGroup): CanonicalMessage[] {
+function synthesizeTurnMessages(
+    uiTurn: UiTurnGroup,
+    regexRules?: readonly RegexRule[],
+): CanonicalMessage[] {
     const out: CanonicalMessage[] = [];
     if (uiTurn.user) {
         out.push({
             role: 'user',
-            content: buildAssistantUserContent(uiTurn.user.content, uiTurn.user.attachments),
+            content: applyWorkbenchRegexToCanonicalContent(
+                buildAssistantUserContent(uiTurn.user.content, uiTurn.user.attachments),
+                regexRules,
+                'ingest',
+                'user',
+            ),
         });
     }
     for (const ast of uiTurn.assistants) {
@@ -504,7 +515,12 @@ function synthesizeTurnMessages(uiTurn: UiTurnGroup): CanonicalMessage[] {
         }
         out.push({
             role: 'assistant',
-            content: buildAssistantContentFromUiMessage(ast),
+            content: applyWorkbenchRegexToCanonicalContent(
+                buildAssistantContentFromUiMessage(ast),
+                regexRules,
+                'ingest',
+                'assistant',
+            ),
             ...(ast.think?.trim() ? { reasoningContent: ast.think } : {}),
         });
     }
@@ -514,19 +530,22 @@ function synthesizeTurnMessages(uiTurn: UiTurnGroup): CanonicalMessage[] {
 function reconcileTurnMessages(
     uiTurn: UiTurnGroup,
     existingTurn: Layer1TurnGroup | undefined,
+    regexRules?: readonly RegexRule[],
 ): CanonicalMessage[] {
     if (!existingTurn || existingTurn.messages.length === 0 || !uiTurn.user) {
-        return synthesizeTurnMessages(uiTurn);
+        return synthesizeTurnMessages(uiTurn, regexRules);
     }
 
     const firstExisting = existingTurn.messages[0];
     if (firstExisting.role !== 'user') {
-        return synthesizeTurnMessages(uiTurn);
+        return synthesizeTurnMessages(uiTurn, regexRules);
     }
 
-    const desiredUserContent = buildAssistantUserContent(
-        uiTurn.user.content,
-        uiTurn.user.attachments,
+    const desiredUserContent = applyWorkbenchRegexToCanonicalContent(
+        buildAssistantUserContent(uiTurn.user.content, uiTurn.user.attachments),
+        regexRules,
+        'ingest',
+        'user',
     );
     const userMatches =
         canonicalStringify(firstExisting.content) === canonicalStringify(desiredUserContent);
@@ -562,9 +581,15 @@ function reconcileTurnMessages(
             const existingAssistantText = existingHasMedia
                 ? extractTextOnlyFromContent(lastExisting.content)
                 : contentToPlainText(lastExisting.content);
+            const desiredAssistantText = applyWorkbenchRegex(
+                finalUiAssistant.content,
+                regexRules,
+                'ingest',
+                'assistant',
+            );
             const mediaMatches = existingHasMedia === uiHasMedia;
 
-            if (userMatches && existingAssistantText === finalUiAssistant.content && mediaMatches) {
+            if (userMatches && existingAssistantText === desiredAssistantText && mediaMatches) {
                 return [...existingTurn.messages];
             }
             const nextMsgs = [...existingTurn.messages];
@@ -574,7 +599,7 @@ function reconcileTurnMessages(
                     content: canonicalClone(desiredUserContent),
                 };
             }
-            if (existingAssistantText !== finalUiAssistant.content || !mediaMatches) {
+            if (existingAssistantText !== desiredAssistantText || !mediaMatches) {
                 const preservedMediaParts = Array.isArray(lastExisting.content) && uiHasMedia
                     ? lastExisting.content.filter(
                           (p) => p.type === 'image' || p.type === 'audio' || p.type === 'video',
@@ -585,17 +610,22 @@ function reconcileTurnMessages(
                     content:
                         preservedMediaParts.length > 0
                             ? buildAssistantCanonicalContent(
-                                  finalUiAssistant.content,
+                                  desiredAssistantText,
                                   preservedMediaParts,
                               )
-                            : buildAssistantContentFromUiMessage(finalUiAssistant),
+                            : applyWorkbenchRegexToCanonicalContent(
+                                  buildAssistantContentFromUiMessage(finalUiAssistant),
+                                  regexRules,
+                                  'ingest',
+                                  'assistant',
+                              ),
                 };
             }
             return nextMsgs;
         }
     }
 
-    return synthesizeTurnMessages(uiTurn);
+    return synthesizeTurnMessages(uiTurn, regexRules);
 }
 
 function contentToPlainText(content: string | CanonicalContentPart[]): string {
@@ -875,10 +905,7 @@ function applyCompactRegex(
     sender: 'user' | 'assistant',
     regexRules?: readonly RegexRule[],
 ): string {
-    if (!text || !regexRules || regexRules.length === 0) {
-        return text;
-    }
-    return applyRegexRules(text, regexRules, { stage: 'compact', sender });
+    return applyWorkbenchRegex(text, regexRules, 'compact', sender);
 }
 
 function extractCleanChatTurnMessages(
@@ -1659,6 +1686,7 @@ export class AssistantSessionStore {
             headerCount > 0 ? headerCount : undefined,
         );
 
+        const activeRegexRules = this.getRegexRules?.();
         let retainedHeaders: CanonicalMessage[] = [];
         let reconcileUiTurns: UiTurnGroup[] = uiTurns;
         let reconcileExistingTurns: readonly Layer1TurnGroup[] = existingTurns;
@@ -1692,10 +1720,24 @@ export class AssistantSessionStore {
                         if (!turn.user) {
                             return false;
                         }
-                        const turnPlain = contentToPlainText(
-                            buildAssistantUserContent(turn.user.content, turn.user.attachments),
+                        const rawUserContent = buildAssistantUserContent(
+                            turn.user.content,
+                            turn.user.attachments,
                         );
-                        return turnPlain === needle || turn.user.content === needle;
+                        const turnPlain = contentToPlainText(rawUserContent);
+                        const ingestedPlain = contentToPlainText(
+                            applyWorkbenchRegexToCanonicalContent(
+                                rawUserContent,
+                                activeRegexRules,
+                                'ingest',
+                                'user',
+                            ),
+                        );
+                        return (
+                            turnPlain === needle
+                            || ingestedPlain === needle
+                            || turn.user.content === needle
+                        );
                     };
                     for (let i = approxStart; i < uiTurns.length; i += 1) {
                         if (matchesTurnUser(uiTurns[i])) {
@@ -1738,7 +1780,7 @@ export class AssistantSessionStore {
             const uiTurn = reconcileUiTurns[i];
             const existingTurn =
                 i < reconcileExistingTurns.length ? reconcileExistingTurns[i] : undefined;
-            const turnMsgs = reconcileTurnMessages(uiTurn, existingTurn);
+            const turnMsgs = reconcileTurnMessages(uiTurn, existingTurn, activeRegexRules);
             if (turnMsgs.length > 0) {
                 compactedMessages.push(...turnMsgs);
                 runningLen += turnMsgs.length;
