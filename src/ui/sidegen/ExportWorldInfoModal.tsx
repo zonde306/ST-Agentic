@@ -15,6 +15,7 @@ import {
     ToggleSwitch,
 } from '@/ui/components';
 import { IconCheck, IconExport } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import type { AppStore } from '@/ui/store';
 import {
     formatErrorMessage,
@@ -42,6 +43,7 @@ export function ExportWorldInfoModal({
     onClose,
     onExported,
 }: ExportWorldInfoModalProps) {
+    const { locale } = useI18n();
     const activeTarget = useSideGenStoreSlice(store, (s) => s.activeTarget);
 
     const [availableBooks, setAvailableBooks] = useState<string[]>([]);
@@ -111,7 +113,7 @@ export function ExportWorldInfoModal({
         const opts = [
             {
                 value: PRIMARY_BOOK_SENTINEL,
-                label: '默认：当前角色绑定主世界书',
+                label: t('默认：当前角色绑定主世界书'),
             },
             ...availableBooks.map((book) => ({
                 value: book,
@@ -119,11 +121,11 @@ export function ExportWorldInfoModal({
             })),
             {
                 value: CUSTOM_BOOK_SENTINEL,
-                label: '手动指定其他世界书名称…',
+                label: t('手动指定其他世界书名称…'),
             },
         ];
         return opts;
-    }, [availableBooks]);
+    }, [availableBooks, locale]);
 
     const previewBody = clue ? (clue.body.trim() || clue.meta.summary.trim()) : '';
 
@@ -133,8 +135,8 @@ export function ExportWorldInfoModal({
         }
         const runtime = store.getSideGenRuntime();
         if (!runtime) {
-            setErrorText('支线运行时未连接，暂时无法写入世界书。');
-            store.pushToast('支线运行时未连接，无法导出到世界书', 'warning');
+            setErrorText(t('支线运行时未连接，暂时无法写入世界书。'));
+            store.pushToast(t('支线运行时未连接，无法导出到世界书'), 'warning');
             return;
         }
 
@@ -146,7 +148,7 @@ export function ExportWorldInfoModal({
                     : selectedBookMode;
 
         if (selectedBookMode === CUSTOM_BOOK_SENTINEL && !resolvedBookName) {
-            setErrorText('请输入目标世界书名称，或切换为默认主世界书。');
+            setErrorText(t('请输入目标世界书名称，或切换为默认主世界书。'));
             return;
         }
 
@@ -177,15 +179,19 @@ export function ExportWorldInfoModal({
             const result = await runtime.clues.exportToWorldInfo(clue.path, options);
             setExportResult(result);
             store.pushToast(
-                `已写入世界书《${result.bookName}》· ${result.comment} (UID ${result.uid})`,
+                t('已写入世界书《{bookName}》· {comment} (UID {uid})', {
+                    bookName: result.bookName,
+                    comment: result.comment,
+                    uid: result.uid,
+                }),
                 'success',
             );
             await store.refreshSideGenState(activeTarget);
             onExported?.(result);
         } catch (err) {
             const msg = formatErrorMessage(err);
-            setErrorText(`导出失败：${msg}`);
-            store.pushToast(`导出到世界书失败：${msg}`, 'error');
+            setErrorText(t('导出失败：{error}', { error: msg }));
+            store.pushToast(t('导出到世界书失败：{error}', { error: msg }), 'error');
         } finally {
             setSubmitting(false);
         }
@@ -194,13 +200,13 @@ export function ExportWorldInfoModal({
     return (
         <ShadowModal
             open={open && Boolean(clue)}
-            title="导出暗线笔记到世界书"
+            title={t('导出暗线笔记到世界书')}
             maxWidth="620px"
             onClose={onClose}
             footer={
                 <>
                     <Button variant="secondary" size="sm" onClick={onClose}>
-                        {exportResult ? '完成' : '取消'}
+                        {exportResult ? t('完成') : t('取消')}
                     </Button>
                     {!exportResult ? (
                         <Button
@@ -212,7 +218,7 @@ export function ExportWorldInfoModal({
                                 void handleSubmit();
                             }}
                         >
-                            {submitting ? '写入中…' : '确认写入世界书'}
+                            {submitting ? t('写入中…') : t('确认写入世界书')}
                         </Button>
                     ) : null}
                 </>
@@ -221,12 +227,14 @@ export function ExportWorldInfoModal({
             {clue ? (
                 <div class="ag-stack-v">
                     <div class="ag-banner ag-banner-success">
-                        确认后将直接写入 SillyTavern 世界书，在后续聊天中永久生效。
+                        {t('确认后将直接写入 SillyTavern 世界书，在后续聊天中永久生效。')}
                     </div>
 
                     {hasUnsavedChanges ? (
                         <div class="ag-banner ag-banner-warning">
-                            当前笔记还有未保存的修改；导出将使用上次保存的 <span class="ag-mono">{clue.path}</span> 内容。建议先点击「保存修改」再导出。
+                            {t('当前笔记还有未保存的修改；导出将使用上次保存的')}{' '}
+                            <span class="ag-mono">{clue.path}</span>{' '}
+                            {t('内容。建议先点击「保存修改」再导出。')}
                         </div>
                     ) : null}
 
@@ -235,7 +243,9 @@ export function ExportWorldInfoModal({
                             <div class="ag-row" style={{ fontWeight: 600 }}>
                                 <IconCheck size={15} />
                                 <span>
-                                    导出成功：已写入《{exportResult.bookName}》
+                                    {t('导出成功：已写入《{bookName}》', {
+                                        bookName: exportResult.bookName,
+                                    })}
                                 </span>
                             </div>
                             <div class="ag-row-wrap" style={{ marginTop: '6px' }}>
@@ -256,11 +266,11 @@ export function ExportWorldInfoModal({
 
                     <div class="ag-grid-2">
                         <FormField
-                            label="目标世界书"
-                            hint="选默认将写入当前角色绑定的主世界书"
+                            label={t('目标世界书')}
+                            hint={t('选默认将写入当前角色绑定的主世界书')}
                         >
                             <SelectInput
-                                ariaLabel="目标世界书"
+                                ariaLabel={t('目标世界书')}
                                 value={selectedBookMode}
                                 options={bookOptions}
                                 disabled={submitting}
@@ -268,11 +278,15 @@ export function ExportWorldInfoModal({
                             />
                         </FormField>
 
-                        <FormField label="世界书条目标题" hint="对应世界书条目名称 (Comment)" required>
+                        <FormField
+                            label={t('世界书条目标题')}
+                            hint={t('对应世界书条目名称 (Comment)')}
+                            required
+                        >
                             <TextInput
-                                ariaLabel="世界书条目名称"
+                                ariaLabel={t('世界书条目名称')}
                                 value={comment}
-                                placeholder="例如：林晚的私信线索"
+                                placeholder={t('例如：林晚的私信线索')}
                                 disabled={submitting}
                                 onInput={setComment}
                             />
@@ -280,11 +294,11 @@ export function ExportWorldInfoModal({
                     </div>
 
                     {selectedBookMode === CUSTOM_BOOK_SENTINEL ? (
-                        <FormField label="自定义目标世界书名称" required>
+                        <FormField label={t('自定义目标世界书名称')} required>
                             <TextInput
-                                ariaLabel="自定义目标世界书名称"
+                                ariaLabel={t('自定义目标世界书名称')}
                                 value={customBookName}
-                                placeholder="输入已存在的世界书名称"
+                                placeholder={t('输入已存在的世界书名称')}
                                 disabled={submitting}
                                 onInput={setCustomBookName}
                             />
@@ -292,26 +306,26 @@ export function ExportWorldInfoModal({
                     ) : null}
 
                     <FormField
-                        label="触发关键词"
-                        hint="Keys · 用逗号（, 或 ，）分隔多个关键词"
+                        label={t('触发关键词')}
+                        hint={t('Keys · 用逗号（, 或 ，）分隔多个关键词')}
                     >
                         <TextInput
-                            ariaLabel="触发关键词"
+                            ariaLabel={t('触发关键词')}
                             value={keysText}
-                            placeholder="例如：老码头, 灯塔, 林晚, 门禁卡"
+                            placeholder={t('例如：老码头, 灯塔, 林晚, 门禁卡')}
                             disabled={submitting}
                             onInput={setKeysText}
                         />
                     </FormField>
 
                     <FormField
-                        label="附加条件关键词（可选）"
-                        hint="Secondary Keys · 留空则不启用次级过滤"
+                        label={t('附加条件关键词（可选）')}
+                        hint={t('Secondary Keys · 留空则不启用次级过滤')}
                     >
                         <TextInput
-                            ariaLabel="次级关键词"
+                            ariaLabel={t('次级关键词')}
                             value={secondaryKeysText}
-                            placeholder="可选，逗号分隔"
+                            placeholder={t('可选，逗号分隔')}
                             disabled={submitting}
                             onInput={setSecondaryKeysText}
                         />
@@ -319,11 +333,11 @@ export function ExportWorldInfoModal({
 
                     <div class="ag-grid-2">
                         <FormField
-                            label="插入深度"
-                            hint="对应世界书 @D 深度，默认 4"
+                            label={t('插入深度')}
+                            hint={t('对应世界书 @D 深度，默认 4')}
                         >
                             <TextInput
-                                ariaLabel="插入深度"
+                                ariaLabel={t('插入深度')}
                                 type="number"
                                 min={0}
                                 value={depthText}
@@ -333,11 +347,11 @@ export function ExportWorldInfoModal({
                         </FormField>
 
                         <FormField
-                            label="插入顺序"
-                            hint="Order · 数值越大越靠后插入，默认 100"
+                            label={t('插入顺序')}
+                            hint={t('Order · 数值越大越靠后插入，默认 100')}
                         >
                             <TextInput
-                                ariaLabel="插入顺序"
+                                ariaLabel={t('插入顺序')}
                                 type="number"
                                 value={orderText}
                                 disabled={submitting}
@@ -350,25 +364,25 @@ export function ExportWorldInfoModal({
                         <ToggleSwitch
                             checked={constant}
                             disabled={submitting}
-                            label="蓝灯常驻（始终生效）"
-                            description="开启后不看关键词始终生效；关闭则为绿灯关键词触发"
+                            label={t('蓝灯常驻（始终生效）')}
+                            description={t('开启后不看关键词始终生效；关闭则为绿灯关键词触发')}
                             onChange={setConstant}
                         />
                         <ToggleSwitch
                             checked={markResolved}
                             disabled={submitting}
-                            label="导出后将原笔记标为「已完结」"
-                            description="避免已写入世界书的内容在后续回合重复提醒"
+                            label={t('导出后将原笔记标为「已完结」')}
+                            description={t('避免已写入世界书的内容在后续回合重复提醒')}
                             onChange={setMarkResolved}
                         />
                     </div>
 
                     <FormField
-                        label="将写入世界书的正文预览"
-                        hint={`来源路径：${clue.path}`}
+                        label={t('将写入世界书的正文预览')}
+                        hint={t('来源路径：{path}', { path: clue.path })}
                     >
                         <TextAreaInput
-                            ariaLabel="将写入世界书的正文预览"
+                            ariaLabel={t('将写入世界书的正文预览')}
                             value={previewBody}
                             rows={5}
                             readOnly

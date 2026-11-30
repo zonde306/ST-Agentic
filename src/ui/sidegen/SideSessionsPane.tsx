@@ -35,15 +35,16 @@ import {
     IconRefresh,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import type { AppStore } from '@/ui/store';
 import {
-    DELIVERY_SELECT_OPTIONS,
     copyTextSafe,
     formatAnchor,
     formatErrorMessage,
     formatShortTime,
     formatTokenCount,
     getDeliveryMeta,
+    getDeliverySelectOptions,
     parseKeywordsInput,
     useSideGenStoreSlice,
 } from './sidegen-helpers';
@@ -78,33 +79,44 @@ function SideSessionCard({
 
 type ScopeFilter = 'all' | SideSessionScope;
 
-const SCOPE_FILTER_OPTIONS: readonly { value: ScopeFilter; label: string }[] = [
-    { value: 'all', label: '全部范围' },
-    { value: 'branch', label: '随重生成回退' },
-    { value: 'chat', label: '整局聊天保留' },
-];
+function getScopeFilterOptions(): readonly { value: ScopeFilter; label: string }[] {
+    return [
+        { value: 'all', label: t('全部范围') },
+        { value: 'branch', label: t('随重生成回退') },
+        { value: 'chat', label: t('整局聊天保留') },
+    ];
+}
 
-const SESSION_SCOPE_OPTIONS: readonly { value: SideSessionScope; label: string }[] = [
-    { value: 'branch', label: '随重生成回退（切换版本或重生成时回滚）' },
-    { value: 'chat', label: '整局聊天保留（跨分支持续保留）' },
-];
+function getSessionScopeOptions(): readonly { value: SideSessionScope; label: string }[] {
+    return [
+        { value: 'branch', label: t('随重生成回退（切换版本或重生成时回滚）') },
+        { value: 'chat', label: t('整局聊天保留（跨分支持续保留）') },
+    ];
+}
 
-const AUTO_BRIDGE_MODE_OPTIONS: readonly { value: 'append' | 'replace'; label: string }[] = [
-    { value: 'append', label: '追加记录（保留历史内容）' },
-    { value: 'replace', label: '覆盖旧内容（只留最新结果）' },
-];
+function getAutoBridgeModeOptions(): readonly { value: 'append' | 'replace'; label: string }[] {
+    return [
+        { value: 'append', label: t('追加记录（保留历史内容）') },
+        { value: 'replace', label: t('覆盖旧内容（只留最新结果）') },
+    ];
+}
 
 function roleLabel(role: SideSessionTranscriptEntry['role']): string {
     if (role === 'system') {
-        return '系统提示 / 压缩摘要';
+        return t('系统提示 / 压缩摘要');
     }
     if (role === 'user') {
-        return '输入内容';
+        return t('输入内容');
     }
-    return 'AI 回复';
+    return t('AI 回复');
 }
 
 export function SideSessionsPane({ store }: SideSessionsPaneProps) {
+    const { locale } = useI18n();
+    const scopeFilterOptions = useMemo(() => getScopeFilterOptions(), [locale]);
+    const sessionScopeOptions = useMemo(() => getSessionScopeOptions(), [locale]);
+    const autoBridgeModeOptions = useMemo(() => getAutoBridgeModeOptions(), [locale]);
+    const deliverySelectOptions = useMemo(() => getDeliverySelectOptions(), [locale]);
     const sideSessions = useSideGenStoreSlice(store, (s) => s.sideSessions);
     const settings = useSideGenStoreSlice(store, (s) => s.settings);
     const activeTarget = useSideGenStoreSlice(store, (s) => s.activeTarget);
@@ -162,13 +174,13 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
 
     const connectionOptions = useMemo(
         () => [
-            { value: 'inherit', label: '跟随主连接' },
+            { value: 'inherit', label: t('跟随主连接') },
             ...Object.values(settings.connections).map((conn) => ({
                 value: conn.id,
                 label: `${conn.name}${conn.model ? ` (${conn.model})` : ''}`,
             })),
         ],
-        [settings.connections],
+        [locale, settings.connections],
     );
 
     // Lazily populate transcripts when search is active so users can search across session messages too.
@@ -259,7 +271,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
 
         const runtime = store.getSideGenRuntime();
         if (!runtime) {
-            setTranscriptError('支线运行时未连接，无法拉取实时对话记录。');
+            setTranscriptError(t('支线运行时未连接，无法拉取实时对话记录。'));
             return;
         }
 
@@ -268,7 +280,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             const entries = await runtime.getTranscript(session.id);
             setTranscriptEntries(entries);
         } catch (err) {
-            setTranscriptError(`加载对话记录失败：${formatErrorMessage(err)}`);
+            setTranscriptError(t('加载对话记录失败：{error}', { error: formatErrorMessage(err) }));
         } finally {
             setLoadingTranscript(false);
         }
@@ -284,7 +296,11 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                 const mediaNote =
                     entry.media && entry.media.length > 0
                         ? entry.media
-                              .map((m, idx) => `[媒体: ${m.name ?? `${m.type}-${idx + 1}`}]`)
+                              .map((m, idx) =>
+                                  t('[媒体: {name}]', {
+                                      name: m.name ?? `${m.type}-${idx + 1}`,
+                                  }),
+                              )
                               .join('\n')
                         : '';
                 const combined = [body, mediaNote].filter(Boolean).join('\n');
@@ -293,7 +309,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             .join('\n\n---\n\n');
         const ok = await copyTextSafe(text);
         store.pushToast(
-            ok ? '已复制对话记录' : '复制失败，请手动选中复制',
+            ok ? t('已复制对话记录') : t('复制失败，请手动选中复制'),
             ok ? 'success' : 'warning',
         );
     };
@@ -304,7 +320,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
         }
         const runtime = store.getSideGenRuntime();
         if (!runtime) {
-            store.pushToast('支线运行时未连接，无法执行压缩', 'warning');
+            store.pushToast(t('支线运行时未连接，无法执行压缩'), 'warning');
             return;
         }
 
@@ -314,17 +330,23 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             await store.refreshSideGenState(activeTarget);
             if (result.compacted) {
                 store.pushToast(
-                    `已压缩 ${session.id}，当前长度约 ${formatTokenCount(result.estimatedTokens)} tokens`,
+                    t('已压缩 {id}，当前长度约 {tokens} tokens', {
+                        id: session.id,
+                        tokens: formatTokenCount(result.estimatedTokens),
+                    }),
                     'success',
                 );
             } else {
                 store.pushToast(
-                    `${session.id} 当前历史较短，暂无需压缩（约 ${formatTokenCount(result.estimatedTokens)} tokens）`,
+                    t('{id} 当前历史较短，暂无需压缩（约 {tokens} tokens）', {
+                        id: session.id,
+                        tokens: formatTokenCount(result.estimatedTokens),
+                    }),
                     'primary',
                 );
             }
         } catch (err) {
-            store.pushToast(`压缩对话失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(t('压缩对话失败：{error}', { error: formatErrorMessage(err) }), 'error');
         } finally {
             setCompactingId(null);
         }
@@ -344,9 +366,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                 store.setSideSessions(sideSessions.filter((s) => s.id !== session.id));
             }
             setConfirmDeleteId(null);
-            store.pushToast(`已删除支线对话：${session.id}`, 'warning');
+            store.pushToast(t('已删除支线对话：{id}', { id: session.id }), 'warning');
         } catch (err) {
-            store.pushToast(`删除对话失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(t('删除对话失败：{error}', { error: formatErrorMessage(err) }), 'error');
         } finally {
             setDeletingId(null);
         }
@@ -376,16 +398,16 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
         }
         const runtime = store.getSideGenRuntime();
         if (!runtime) {
-            setCreateError('支线运行时未连接，无法新建支线对话。');
+            setCreateError(t('支线运行时未连接，无法新建支线对话。'));
             return;
         }
         const title = newTitle.trim();
         if (!title) {
-            setCreateError('请填写对话名称。');
+            setCreateError(t('请填写对话名称。'));
             return;
         }
         if (enableAutoBridge && !bridgePath.trim().startsWith('/side/')) {
-            setCreateError('暗线笔记路径必须以 /side/ 开头。');
+            setCreateError(t('暗线笔记路径必须以 /side/ 开头。'));
             return;
         }
 
@@ -416,9 +438,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             });
             await store.refreshSideGenState(activeTarget);
             setCreateModalOpen(false);
-            store.pushToast(`已创建支线对话：${created.id}`, 'success');
+            store.pushToast(t('已创建支线对话：{id}', { id: created.id }), 'success');
         } catch (err) {
-            setCreateError(`创建失败：${formatErrorMessage(err)}`);
+            setCreateError(t('创建失败：{error}', { error: formatErrorMessage(err) }));
         } finally {
             setCreating(false);
         }
@@ -433,19 +455,21 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                 >
                     <div class="ag-row-wrap">
                         <SegmentedControl<ScopeFilter>
-                            ariaLabel="支线对话保存范围筛选"
+                            ariaLabel={t('支线对话保存范围筛选')}
                             value={scopeFilter}
-                            options={SCOPE_FILTER_OPTIONS}
+                            options={scopeFilterOptions}
                             onChange={setScopeFilter}
                         />
-                        <Badge tone="neutral">共 {filteredSessions.length} 个对话</Badge>
+                        <Badge tone="neutral">
+                            {t('共 {count} 个对话', { count: filteredSessions.length })}
+                        </Badge>
                     </div>
 
                     <div class="ag-row" style={{ gap: '6px' }}>
                         <SearchToggleButton
                             expanded={searchOpen || searchQuery.length > 0}
                             hasQuery={searchQuery.length > 0}
-                            ariaLabel="搜索支线对话"
+                            ariaLabel={t('搜索支线对话')}
                             onToggle={handleToggleSearch}
                         />
                         <Button
@@ -454,7 +478,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                             icon={<IconPlus size={14} />}
                             onClick={openCreateModal}
                         >
-                            新建支线对话
+                            {t('新建支线对话')}
                         </Button>
                     </div>
                 </div>
@@ -465,15 +489,17 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     expanded={searchOpen}
                     onExpandedChange={setSearchOpen}
                     hideToggle
-                    ariaLabel="搜索支线对话"
-                    placeholder="搜索对话标题、ID、关键词或消息内容..."
+                    ariaLabel={t('搜索支线对话')}
+                    placeholder={t('搜索对话标题、ID、关键词或消息内容...')}
                 />
 
                 {filteredSessions.length === 0 ? (
                     <EmptyState
                         icon={<IconDatabase size={22} />}
-                        title={sideSessions.length === 0 ? '暂无支线对话' : '当前筛选下无对话'}
-                        description="支线对话拥有独立的历史记录，不占用主聊天上下文，还可自动把结果存为 /side/* 暗线笔记。"
+                        title={
+                            sideSessions.length === 0 ? t('暂无支线对话') : t('当前筛选下无对话')
+                        }
+                        description={t('支线对话拥有独立的历史记录，不占用主聊天上下文，还可自动把结果存为 /side/* 暗线笔记。')}
                         action={
                             <Button
                                 variant="secondary"
@@ -481,7 +507,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 icon={<IconPlus size={14} />}
                                 onClick={openCreateModal}
                             >
-                                新建支线对话
+                                {t('新建支线对话')}
                             </Button>
                         }
                     />
@@ -501,7 +527,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                             const isDeleting = deletingId === session.id;
                             const connLabel =
                                 session.connectionId === 'inherit'
-                                    ? '跟随主连接'
+                                    ? t('跟随主连接')
                                     : (settings.connections[session.connectionId]?.name
                                         ?? session.connectionId);
 
@@ -510,18 +536,22 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                     key={session.id}
                                     sessionId={session.id}
                                     getContextMenu={() => ({
-                                        ariaLabel: `支线对话 ${session.title} 操作菜单`,
+                                        ariaLabel: t('支线对话 {title} 操作菜单', {
+                                            title: session.title,
+                                        }),
                                         headerLabel: `${session.title} (${session.id})`,
                                         items: [
                                             {
                                                 id: 'view-transcript',
-                                                label: `查看对话记录 (${session.turns} 轮)`,
+                                                label: t('查看对话记录 ({turns} 轮)', {
+                                                    turns: session.turns,
+                                                }),
                                                 icon: <IconEye size={15} />,
                                                 onSelect: () => void handleViewTranscript(session),
                                             },
                                             {
                                                 id: 'open-sdk',
-                                                label: '在「接口调试」中发消息',
+                                                label: t('在「接口调试」中发消息'),
                                                 icon: <IconPlay size={15} />,
                                                 onSelect: () =>
                                                     store.openConsole('sidegen', {
@@ -531,7 +561,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                             },
                                             {
                                                 id: 'compact',
-                                                label: '立即压缩历史',
+                                                label: t('立即压缩历史'),
                                                 icon: <IconRefresh size={15} />,
                                                 disabled: Boolean(compactingId),
                                                 onSelect: () => void handleCompact(session),
@@ -540,7 +570,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                 ? [
                                                       {
                                                           id: 'open-clue',
-                                                          label: '打开关联暗线笔记',
+                                                          label: t('打开关联暗线笔记'),
                                                           icon: <IconFileText size={15} />,
                                                           onSelect: () =>
                                                               store.openSideClue(
@@ -551,15 +581,17 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                 : []),
                                             {
                                                 id: 'copy-id',
-                                                label: '复制对话 ID',
+                                                label: t('复制对话 ID'),
                                                 separatorBefore: true,
                                                 icon: <IconCopy size={15} />,
                                                 onSelect: () => {
                                                     void copyTextSafe(session.id).then((ok) => {
                                                         store.pushToast(
                                                             ok
-                                                                ? `已复制对话 ID：${session.id}`
-                                                                : '复制失败',
+                                                                ? t('已复制对话 ID：{id}', {
+                                                                      id: session.id,
+                                                                  })
+                                                                : t('复制失败'),
                                                             ok ? 'success' : 'warning',
                                                         );
                                                     });
@@ -567,7 +599,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                             },
                                             {
                                                 id: 'delete',
-                                                label: '删除支线对话',
+                                                label: t('删除支线对话'),
                                                 separatorBefore: true,
                                                 danger: true,
                                                 disabled: Boolean(deletingId),
@@ -575,9 +607,15 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                 onSelect: () => {
                                                     store.openModal({
                                                         kind: 'confirm',
-                                                        title: '删除支线对话确认',
-                                                        message: `确定删除支线对话「${session.title}」(${session.id}) 吗？`,
-                                                        confirmLabel: '确认删除',
+                                                        title: t('删除支线对话确认'),
+                                                        message: t(
+                                                            '确定删除支线对话「{title}」({id}) 吗？',
+                                                            {
+                                                                title: session.title,
+                                                                id: session.id,
+                                                            },
+                                                        ),
+                                                        confirmLabel: t('确认删除'),
                                                         tone: 'danger',
                                                         onConfirm: () => handleDelete(session),
                                                     });
@@ -604,8 +642,8 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                     title={`scope: ${session.scope}`}
                                                 >
                                                     {session.scope === 'branch'
-                                                        ? '随重生成回退'
-                                                        : '整局聊天保留'}
+                                                        ? t('随重生成回退')
+                                                        : t('整局聊天保留')}
                                                 </span>
                                                 <span class="ag-pill ag-pill-muted">
                                                     {connLabel}
@@ -622,14 +660,14 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                 }}
                                             >
                                                 <span>
-                                                    进度：
+                                                    {t('进度：')}
                                                     <code class="ag-mono">
                                                         {formatAnchor(session.anchor)}
                                                     </code>
-                                                    {session.scope === 'chat' ? '（整局保留）' : ''}
+                                                    {session.scope === 'chat' ? t('（整局保留）') : ''}
                                                 </span>
                                                 <span>
-                                                    自动存为暗线笔记：
+                                                    {t('自动存为暗线笔记：')}
                                                     {session.autoBridge ? (
                                                         <>
                                                             <code
@@ -653,14 +691,19 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                             </span>
                                                         </>
                                                     ) : (
-                                                        '未开启'
+                                                        t('未开启')
                                                     )}
                                                 </span>
                                                 <span>
-                                                    轮次：<strong>{session.turns} 轮</strong>
+                                                    {t('轮次：')}
+                                                    <strong>
+                                                        {t('{turns} 轮', { turns: session.turns })}
+                                                    </strong>
                                                 </span>
                                                 <span>
-                                                    更新：{formatShortTime(session.updatedAt)}
+                                                    {t('更新：{time}', {
+                                                        time: formatShortTime(session.updatedAt),
+                                                    })}
                                                 </span>
                                             </div>
                                         </div>
@@ -673,7 +716,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                     void handleViewTranscript(session);
                                                 }}
                                             >
-                                                查看记录 ({session.turns} 轮)
+                                                {t('查看记录 ({turns} 轮)', {
+                                                    turns: session.turns,
+                                                })}
                                             </Button>
                                             <Button
                                                 variant="secondary"
@@ -684,7 +729,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                     void handleCompact(session);
                                                 }}
                                             >
-                                                {isCompacting ? '压缩中…' : '压缩'}
+                                                {isCompacting ? t('压缩中…') : t('压缩')}
                                             </Button>
 
                                             {isConfirming ? (
@@ -697,7 +742,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                             void handleDelete(session);
                                                         }}
                                                     >
-                                                        确认删除
+                                                        {t('确认删除')}
                                                     </Button>
                                                     <Button
                                                         variant="ghost"
@@ -705,7 +750,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                         disabled={isDeleting}
                                                         onClick={() => setConfirmDeleteId(null)}
                                                     >
-                                                        取消
+                                                        {t('取消')}
                                                     </Button>
                                                 </>
                                             ) : (
@@ -715,13 +760,13 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                     icon={<IconTrash size={13} />}
                                                     onClick={() => setConfirmDeleteId(session.id)}
                                                 >
-                                                    删除
+                                                    {t('删除')}
                                                 </Button>
                                             )}
                                         </div>
                                     </div>
 
-                                    <div class="ag-progress-track" aria-label="上下文长度进度">
+                                    <div class="ag-progress-track" aria-label={t('上下文长度进度')}>
                                         <div
                                             class="ag-progress-fill"
                                             style={{
@@ -734,18 +779,24 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                         <div
                                             class="ag-progress-marker"
                                             style={{ left: `${lowMarkerPct}%` }}
-                                            title={`压缩后保留字数：${formatTokenCount(low)} tokens`}
+                                            title={t('压缩后保留字数：{tokens} tokens', {
+                                                tokens: formatTokenCount(low),
+                                            })}
                                         />
                                     </div>
 
                                     <div class="ag-side-session-stats">
                                         <span>
-                                            长度 {formatTokenCount(session.estimatedTokens)} /{' '}
-                                            {formatTokenCount(high)} tok（压缩后保留{' '}
-                                            {formatTokenCount(low)}）
+                                            {t('长度 {current} / {high} tok（压缩后保留 {low}）', {
+                                                current: formatTokenCount(session.estimatedTokens),
+                                                high: formatTokenCount(high),
+                                                low: formatTokenCount(low),
+                                            })}
                                         </span>
                                         <span style={{ color: 'var(--success)', fontWeight: 600 }}>
-                                            缓存命中 {session.lastCacheHitRate ?? '—'}
+                                            {t('缓存命中 {rate}', {
+                                                rate: session.lastCacheHitRate ?? '—',
+                                            })}
                                         </span>
                                     </div>
                                 </SideSessionCard>
@@ -760,8 +811,8 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                 open={Boolean(transcriptSession)}
                 title={
                     transcriptSession
-                        ? `只读对话记录 · ${transcriptSession.id}`
-                        : '只读对话记录'
+                        ? t('只读对话记录 · {id}', { id: transcriptSession.id })
+                        : t('只读对话记录')
                 }
                 maxWidth="680px"
                 onClose={() => setTranscriptSession(null)}
@@ -776,7 +827,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                     void handleCopyTranscript();
                                 }}
                             >
-                                复制记录
+                                {t('复制记录')}
                             </Button>
                         ) : null}
                         <Button
@@ -784,7 +835,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                             size="sm"
                             onClick={() => setTranscriptSession(null)}
                         >
-                            关闭
+                            {t('关闭窗口')}
                         </Button>
                     </>
                 }
@@ -797,19 +848,19 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 style={{ justifyContent: 'space-between', gap: '8px' }}
                             >
                                 <span>
-                                    保存范围：
+                                    {t('保存范围：')}
                                     <strong>
                                         {transcriptSession.scope === 'branch'
-                                            ? '随重生成回退'
-                                            : '整局聊天保留'}
+                                            ? t('随重生成回退')
+                                            : t('整局聊天保留')}
                                     </strong>{' '}
-                                    · 进度：
+                                    {t('· 进度：')}
                                     <code class="ag-mono">
                                         {formatAnchor(transcriptSession.anchor)}
                                     </code>
                                 </span>
                                 <span>
-                                    缓存命中：
+                                    {t('缓存命中：')}
                                     <strong style={{ color: 'var(--success)' }}>
                                         {transcriptSession.lastCacheHitRate ?? '—'}
                                     </strong>
@@ -826,14 +877,14 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                     fontSize: '12px',
                                 }}
                             >
-                                正在加载对话记录…
+                                {t('正在加载对话记录…')}
                             </div>
                         ) : transcriptError ? (
                             <div class="ag-banner ag-banner-warning">{transcriptError}</div>
                         ) : transcriptEntries.length === 0 ? (
                             <EmptyState
-                                title="暂无对话记录"
-                                description="该支线对话还没有发过消息，可以去「接口调试」页签发第一条消息。"
+                                title={t('暂无对话记录')}
+                                description={t('该支线对话还没有发过消息，可以去「接口调试」页签发第一条消息。')}
                             />
                         ) : (
                             <div class="ag-side-transcript-list">
@@ -897,7 +948,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             {/* Create SideSession Modal */}
             <ShadowModal
                 open={createModalOpen}
-                title="新建支线对话"
+                title={t('新建支线对话')}
                 maxWidth="600px"
                 onClose={() => setCreateModalOpen(false)}
                 footer={
@@ -908,7 +959,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                             disabled={creating}
                             onClick={() => setCreateModalOpen(false)}
                         >
-                            取消
+                            {t('取消')}
                         </Button>
                         <Button
                             variant="primary"
@@ -919,7 +970,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 void handleCreateSession();
                             }}
                         >
-                            {creating ? '创建中…' : '创建对话'}
+                            {creating ? t('创建中…') : t('创建对话')}
                         </Button>
                     </>
                 }
@@ -932,24 +983,24 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     ) : null}
 
                     <div class="ag-grid-2">
-                        <FormField label="对话名称" required>
+                        <FormField label={t('对话名称')} required>
                             <TextInput
-                                ariaLabel="对话名称"
+                                ariaLabel={t('对话名称')}
                                 value={newTitle}
-                                placeholder="例如：林晚（加密通讯）"
+                                placeholder={t('例如：林晚（加密通讯）')}
                                 disabled={creating}
                                 onInput={setNewTitle}
                             />
                         </FormField>
 
                         <FormField
-                            label="对话 ID（可选）"
-                            hint="留空将自动生成；角色卡脚本按此 ID 发消息"
+                            label={t('对话 ID（可选）')}
+                            hint={t('留空将自动生成；角色卡脚本按此 ID 发消息')}
                         >
                             <TextInput
-                                ariaLabel="对话 ID"
+                                ariaLabel={t('对话 ID')}
                                 value={newId}
-                                placeholder="例如：phone:linwan"
+                                placeholder={t('例如：phone:linwan')}
                                 disabled={creating}
                                 onInput={setNewId}
                             />
@@ -957,19 +1008,19 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     </div>
 
                     <div class="ag-grid-2">
-                        <FormField label="保存范围">
+                        <FormField label={t('保存范围')}>
                             <SelectInput<SideSessionScope>
-                                ariaLabel="对话保存范围"
+                                ariaLabel={t('对话保存范围')}
                                 value={newScope}
-                                options={SESSION_SCOPE_OPTIONS}
+                                options={sessionScopeOptions}
                                 disabled={creating}
                                 onChange={setNewScope}
                             />
                         </FormField>
 
-                        <FormField label="API 连接">
+                        <FormField label={t('API 连接')}>
                             <SelectInput
-                                ariaLabel="对话 API 连接"
+                                ariaLabel={t('对话 API 连接')}
                                 value={newConnectionId}
                                 options={connectionOptions}
                                 disabled={creating}
@@ -979,23 +1030,26 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     </div>
 
                     <FormField
-                        label="系统设定（固定开头）"
-                        hint="创建后固定不变，可享受提示词缓存加速"
+                        label={t('系统设定（固定开头）')}
+                        hint={t('创建后固定不变，可享受提示词缓存加速')}
                     >
                         <TextAreaInput
-                            ariaLabel="系统设定"
+                            ariaLabel={t('系统设定')}
                             value={newSystemPrompt}
                             rows={4}
-                            placeholder="描述支线角色身份、信息隔离要求与回复风格…"
+                            placeholder={t('描述支线角色身份、信息隔离要求与回复风格…')}
                             disabled={creating}
                             onInput={setNewSystemPrompt}
                         />
                     </FormField>
 
                     <div class="ag-grid-2">
-                        <FormField label="自动压缩字数上限" hint="Tokens · 超过此长度自动压缩旧消息">
+                        <FormField
+                            label={t('自动压缩字数上限')}
+                            hint={t('Tokens · 超过此长度自动压缩旧消息')}
+                        >
                             <TextInput
-                                ariaLabel="自动压缩字数上限"
+                                ariaLabel={t('自动压缩字数上限')}
                                 type="number"
                                 min={1000}
                                 value={newWatermarkHigh}
@@ -1003,9 +1057,12 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 onInput={setNewWatermarkHigh}
                             />
                         </FormField>
-                        <FormField label="压缩后保留字数" hint="Tokens · 压缩后保留的最近对话长度">
+                        <FormField
+                            label={t('压缩后保留字数')}
+                            hint={t('Tokens · 压缩后保留的最近对话长度')}
+                        >
                             <TextInput
-                                ariaLabel="压缩后保留字数"
+                                ariaLabel={t('压缩后保留字数')}
                                 type="number"
                                 min={500}
                                 value={newWatermarkLow}
@@ -1018,58 +1075,58 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     <ToggleSwitch
                         checked={enableAutoBridge}
                         disabled={creating}
-                        label="自动存为暗线笔记"
-                        description="每轮支线对话结束后，自动把结果写入指定的 /side/* 笔记"
+                        label={t('自动存为暗线笔记')}
+                        description={t('每轮支线对话结束后，自动把结果写入指定的 /side/* 笔记')}
                         onChange={setEnableAutoBridge}
                     />
 
                     {enableAutoBridge ? (
                         <div class="ag-stack-v">
                             <div class="ag-grid-2">
-                                <FormField label="暗线笔记路径 (/side/*)" required>
+                                <FormField label={t('暗线笔记路径 (/side/*)')} required>
                                     <TextInput
-                                        ariaLabel="暗线笔记路径"
+                                        ariaLabel={t('暗线笔记路径')}
                                         value={bridgePath}
                                         placeholder="/side/linwan.md"
                                         disabled={creating}
                                         onInput={setBridgePath}
                                     />
                                 </FormField>
-                                <FormField label="笔记标题">
+                                <FormField label={t('笔记标题')}>
                                     <TextInput
-                                        ariaLabel="暗线笔记标题"
+                                        ariaLabel={t('暗线笔记标题')}
                                         value={bridgeTitle}
-                                        placeholder="留空则使用对话名称"
+                                        placeholder={t('留空则使用对话名称')}
                                         disabled={creating}
                                         onInput={setBridgeTitle}
                                     />
                                 </FormField>
                             </div>
                             <div class="ag-grid-2">
-                                <FormField label="AI 如何看到这条笔记">
+                                <FormField label={t('AI 如何看到这条笔记')}>
                                     <SelectInput<SideClueDelivery>
-                                        ariaLabel="笔记可见方式"
+                                        ariaLabel={t('笔记可见方式')}
                                         value={bridgeDelivery}
-                                        options={DELIVERY_SELECT_OPTIONS}
+                                        options={deliverySelectOptions}
                                         disabled={creating}
                                         onChange={setBridgeDelivery}
                                     />
                                 </FormField>
-                                <FormField label="写入方式">
+                                <FormField label={t('写入方式')}>
                                     <SelectInput<'append' | 'replace'>
-                                        ariaLabel="笔记写入方式"
+                                        ariaLabel={t('笔记写入方式')}
                                         value={bridgeMode}
-                                        options={AUTO_BRIDGE_MODE_OPTIONS}
+                                        options={autoBridgeModeOptions}
                                         disabled={creating}
                                         onChange={setBridgeMode}
                                     />
                                 </FormField>
                             </div>
-                            <FormField label="触发关键词" hint="逗号分隔">
+                            <FormField label={t('触发关键词')} hint={t('逗号分隔')}>
                                 <TextInput
-                                    ariaLabel="笔记触发关键词"
+                                    ariaLabel={t('笔记触发关键词')}
                                     value={bridgeKeywordsText}
-                                    placeholder="例如：林晚, 老码头, 门禁卡"
+                                    placeholder={t('例如：林晚, 老码头, 门禁卡')}
                                     disabled={creating}
                                     onInput={setBridgeKeywordsText}
                                 />

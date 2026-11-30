@@ -21,6 +21,7 @@ import {
     IconTerminal,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import type {
     AgentWatermarkStatus,
     ConsoleViewProps,
@@ -36,10 +37,10 @@ import {
 
 function getSummaryModeLabel(mode: string): string {
     if (mode === 'llm_summary') {
-        return 'AI 摘要归档';
+        return t('AI 摘要归档');
     }
     if (mode === 'truncate') {
-        return '截断归档';
+        return t('截断归档');
     }
     return mode;
 }
@@ -106,16 +107,18 @@ function WatermarkStatusCard({
                     <span>{formatTokenCount(item.currentTokens)} tokens</span>
                     <span
                         style={{ color: 'var(--muted-foreground)' }}
-                        title={`自动归档上限 (highWatermark = ${item.highWatermark})`}
+                        title={t('自动归档上限 (highWatermark = {value})', {
+                            value: item.highWatermark,
+                        })}
                     >
-                        上限 {formatCompactTokens(item.highWatermark)}
+                        {t('上限 {value}', { value: formatCompactTokens(item.highWatermark) })}
                     </span>
                 </div>
 
                 <div
                     class="ag-progress-track"
                     role="progressbar"
-                    aria-label={`${item.agentName} 对话长度进度`}
+                    aria-label={t('{name} 对话长度进度', { name: item.agentName })}
                     aria-valuenow={item.currentTokens}
                     aria-valuemin={0}
                     aria-valuemax={item.highWatermark}
@@ -129,7 +132,9 @@ function WatermarkStatusCard({
                     />
                     <div
                         class="ag-progress-marker"
-                        title={`归档后保留目标：${item.lowWatermark} tokens (lowWatermark)`}
+                        title={t('归档后保留目标：{value} tokens (lowWatermark)', {
+                            value: item.lowWatermark,
+                        })}
                         style={{ left: `${lowPct}%` }}
                     />
                 </div>
@@ -143,8 +148,10 @@ function WatermarkStatusCard({
                     }}
                 >
                     <span>
-                        保留 {formatCompactTokens(item.lowWatermark)} · 已归档{' '}
-                        {item.archivedChunks} 块
+                        {t('保留 {low} · 已归档 {chunks} 块', {
+                            low: formatCompactTokens(item.lowWatermark),
+                            chunks: item.archivedChunks,
+                        })}
                     </span>
                     <span title={item.summaryMode}>
                         {getSummaryModeLabel(item.summaryMode)}
@@ -158,7 +165,7 @@ function WatermarkStatusCard({
                     disabled={Boolean(compactingAgentId)}
                     onClick={() => onCompact(item)}
                 >
-                    立即归档旧历史
+                    {t('立即归档旧历史')}
                 </Button>
             </div>
         </div>
@@ -166,6 +173,7 @@ function WatermarkStatusCard({
 }
 
 export function CacheStorageView({ store }: ConsoleViewProps) {
+    useI18n();
     const storageSettings = useStoreSlice(store, (s) => s.settings.storage);
 
     const [watermarks, setWatermarks] = useState<AgentWatermarkStatus[]>([]);
@@ -204,7 +212,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             setOverview(storageData);
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            setErrorText(`读取历史归档与上下文状态失败：${msg}`);
+            setErrorText(t('读取历史归档与上下文状态失败：{error}', { error: msg }));
         } finally {
             setLoading(false);
         }
@@ -254,7 +262,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             return;
         }
         if (!store.services.clearAllPromptCaches) {
-            store.pushToast('当前运行时不支持清除提示词缓存', 'warning');
+            store.pushToast(t('当前运行时不支持清除提示词缓存'), 'warning');
             return;
         }
         setClearingCaches(true);
@@ -262,13 +270,21 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             const result = await store.services.clearAllPromptCaches();
             await loadTelemetry();
             store.pushToast(
-                `已清除所有提示词缓存（未删除聊天历史）：前缀缓存 ${result.clearedPrefixes} 条 · 消息/历史缓存 ${result.clearedMessageCaches ?? 0} 条 · VFS 缓存 ${result.clearedVfsCache} 条 · 世界书缓存 ${result.clearedLorebooks} 条`,
+                t(
+                    '已清除所有提示词缓存（未删除聊天历史）：前缀缓存 {prefixes} 条 · 消息/历史缓存 {messages} 条 · VFS 缓存 {vfs} 条 · 世界书缓存 {lorebooks} 条',
+                    {
+                        prefixes: result.clearedPrefixes,
+                        messages: result.clearedMessageCaches ?? 0,
+                        vfs: result.clearedVfsCache,
+                        lorebooks: result.clearedLorebooks,
+                    },
+                ),
                 'success',
                 4500,
             );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`清除提示词缓存失败：${msg}`, 'error');
+            store.pushToast(t('清除提示词缓存失败：{error}', { error: msg }), 'error');
         } finally {
             setClearingCaches(false);
         }
@@ -285,12 +301,16 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                 prev.map((w) => (w.agentId === item.agentId ? updated : w)),
             );
             store.pushToast(
-                `${updated.agentName} 已完成旧历史归档（已归档 ${updated.archivedChunks} 块，回落至 ${formatCompactTokens(updated.currentTokens)} tokens）`,
+                t('{name} 已完成旧历史归档（已归档 {chunks} 块，回落至 {tokens} tokens）', {
+                    name: updated.agentName,
+                    chunks: updated.archivedChunks,
+                    tokens: formatCompactTokens(updated.currentTokens),
+                }),
                 'success',
             );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`历史归档失败：${msg}`, 'error');
+            store.pushToast(t('历史归档失败：{error}', { error: msg }), 'error');
         } finally {
             setCompactingAgentId(null);
         }
@@ -305,12 +325,15 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             const report = await store.services.previewColdCompaction(storageSettings.keepDepth);
             setLastReport(report);
             store.pushToast(
-                `预览完成：可合并清理 ${report.flattenedEntries} 条旧记录，预计释放 ${formatBytes(report.freedBytes)}`,
+                t('预览完成：可合并清理 {entries} 条旧记录，预计释放 {bytes}', {
+                    entries: report.flattenedEntries,
+                    bytes: formatBytes(report.freedBytes),
+                }),
                 'primary',
             );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`预览清理失败：${msg}`, 'error');
+            store.pushToast(t('预览清理失败：{error}', { error: msg }), 'error');
         } finally {
             setCompactionBusy(false);
         }
@@ -327,12 +350,15 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             const nextOverview = await store.services.getStorageOverview();
             setOverview(nextOverview);
             store.pushToast(
-                `存档体积清理完成：已回收 ${report.removedLayers} 个旧记录层，释放 ${formatBytes(report.freedBytes)}`,
+                t('存档体积清理完成：已回收 {layers} 个旧记录层，释放 {bytes}', {
+                    layers: report.removedLayers,
+                    bytes: formatBytes(report.freedBytes),
+                }),
                 'success',
             );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`存档清理失败：${msg}`, 'error');
+            store.pushToast(t('存档清理失败：{error}', { error: msg }), 'error');
         } finally {
             setCompactionBusy(false);
         }
@@ -345,8 +371,8 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                 {/* Top Section: Persistent Agent Context Watermarks */}
                 <Card
-                    title="对话长度与历史分块归档"
-                    subtitle="为了保住 AI 缓存命中率，对话未超出上限前不会改动旧记录；到达上限后会自动将较早的历史总结归档，回落到安全长度。"
+                    title={t('对话长度与历史分块归档')}
+                    subtitle={t('为了保住 AI 缓存命中率，对话未超出上限前不会改动旧记录；到达上限后会自动将较早的历史总结归档，回落到安全长度。')}
                     actions={
                         <div class="ag-row-wrap">
                             <Button
@@ -356,10 +382,10 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 loading={clearingCaches}
                                 disabled={clearingCaches}
                                 className="ag-cache-clear-prompts-btn"
-                                title="仅清除前缀缓存、消息/历史处理缓存、VFS 缓存与世界书缓存，不会删除聊天历史"
+                                title={t('仅清除前缀缓存、消息/历史处理缓存、VFS 缓存与世界书缓存，不会删除聊天历史')}
                                 onClick={() => void handleClearPromptCaches()}
                             >
-                                清除所有提示词缓存
+                                {t('清除所有提示词缓存')}
                             </Button>
                             <Button
                                 size="sm"
@@ -368,7 +394,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 loading={loading}
                                 onClick={() => void loadTelemetry()}
                             >
-                                刷新状态
+                                {t('刷新状态')}
                             </Button>
                         </div>
                     }
@@ -376,13 +402,13 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                     {loading && watermarks.length === 0 ? (
                         <EmptyState
                             icon={<IconDatabase size={20} />}
-                            title="正在加载上下文与归档状态..."
+                            title={t('正在加载上下文与归档状态...')}
                         />
                     ) : watermarks.length === 0 ? (
                         <EmptyState
                             icon={<IconDatabase size={20} />}
-                            title="暂无连续记忆对话记录"
-                            description="主对话或开启了「连续记忆」的后台智能体运行后，这里会展示各自的上下文长度与历史归档进度。"
+                            title={t('暂无连续记忆对话记录')}
+                            description={t('主对话或开启了「连续记忆」的后台智能体运行后，这里会展示各自的上下文长度与历史归档进度。')}
                         />
                     ) : (
                         <div class="ag-grid-3">
@@ -393,19 +419,21 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     compactingAgentId={compactingAgentId}
                                     onCompact={(targetItem) => void handleCompactAgent(targetItem)}
                                     getContextMenu={(targetItem) => ({
-                                        ariaLabel: `${targetItem.agentName} 历史归档菜单`,
+                                        ariaLabel: t('{name} 历史归档菜单', {
+                                            name: targetItem.agentName,
+                                        }),
                                         headerLabel: targetItem.agentName,
                                         items: [
                                             {
                                                 id: 'compact_now',
-                                                label: '立即归档旧历史',
+                                                label: t('立即归档旧历史'),
                                                 icon: <IconDatabase size={14} />,
                                                 disabled: Boolean(compactingAgentId),
                                                 onSelect: () => void handleCompactAgent(targetItem),
                                             },
                                             {
                                                 id: 'goto_agent',
-                                                label: '跳转到该智能体水位配置',
+                                                label: t('跳转到该智能体水位配置'),
                                                 icon: <IconBot size={14} />,
                                                 onSelect: () =>
                                                     store.openConsole('agents', {
@@ -414,7 +442,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                             },
                                             {
                                                 id: 'search_logs',
-                                                label: '在运行日志中搜索该智能体',
+                                                label: t('在运行日志中搜索该智能体'),
                                                 icon: <IconTerminal size={14} />,
                                                 onSelect: () =>
                                                     store.openConsole('logs', {
@@ -423,7 +451,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                             },
                                             {
                                                 id: 'copy_agent_id',
-                                                label: '复制智能体 ID',
+                                                label: t('复制智能体 ID'),
                                                 icon: <IconCopy size={14} />,
                                                 separatorBefore: true,
                                                 onSelect: () => {
@@ -431,8 +459,10 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                                         (ok) => {
                                                             store.pushToast(
                                                                 ok
-                                                                    ? `已复制智能体 ID：${targetItem.agentId}`
-                                                                    : '剪贴板不可用',
+                                                                    ? t('已复制智能体 ID：{id}', {
+                                                                          id: targetItem.agentId,
+                                                                      })
+                                                                    : t('剪贴板不可用'),
                                                                 ok ? 'success' : 'warning',
                                                             );
                                                         },
@@ -449,16 +479,18 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                 {/* Bottom Section: ChatDataStore Cold-Layer Telemetry & Compaction */}
                 <Card
-                    title="旧聊天存档体积清理"
-                    subtitle="将较早楼层的零散改动与旧版重生成分支合并清理，防止聊天记录文件越变越大。"
+                    title={t('旧聊天存档体积清理')}
+                    subtitle={t('将较早楼层的零散改动与旧版重生成分支合并清理，防止聊天记录文件越变越大。')}
                     actions={
                         <ToggleSwitch
                             checked={storageSettings.autoCompact}
-                            label="自动清理"
+                            label={t('自动清理')}
                             onChange={(checked) =>
                                 void updateStoragePatch(
                                     { autoCompact: checked },
-                                    `自动存档清理已${checked ? '开启' : '关闭'}`,
+                                    checked
+                                        ? t('自动存档清理已开启')
+                                        : t('自动存档清理已关闭'),
                                 )
                             }
                         />
@@ -468,7 +500,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                         <div class="ag-grid-4">
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">估算占用体积</div>
+                                    <div class="ag-field-label">{t('估算占用体积')}</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px' }}
@@ -477,7 +509,9 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     </div>
                                     {overview && overview.trajectoryBytes !== undefined ? (
                                         <div class="ag-field-hint">
-                                            对话记忆快照体积：{formatBytes(overview.trajectoryBytes)}
+                                            {t('对话记忆快照体积：{size}', {
+                                                size: formatBytes(overview.trajectoryBytes),
+                                            })}
                                         </div>
                                     ) : null}
                                 </div>
@@ -485,16 +519,20 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">待合并的历史层数</div>
+                                    <div class="ag-field-label">{t('待合并的历史层数')}</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px' }}
                                     >
-                                        {overview ? `${overview.activeLayers} 层` : '-'}
+                                        {overview
+                                            ? t('{count} 层', { count: overview.activeLayers })
+                                            : '-'}
                                     </div>
                                     {overview && overview.trajectoryCheckpoints !== undefined ? (
                                         <div class="ag-field-hint">
-                                            记忆检查点：{overview.trajectoryCheckpoints} 个
+                                            {t('记忆检查点：{count} 个', {
+                                                count: overview.trajectoryCheckpoints,
+                                            })}
                                         </div>
                                     ) : null}
                                 </div>
@@ -502,16 +540,18 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">保留最近楼层数</div>
+                                    <div class="ag-field-label">{t('保留最近楼层数')}</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px' }}
                                     >
-                                        {storageSettings.keepDepth} 轮
+                                        {t('{count} 轮', { count: storageSettings.keepDepth })}
                                     </div>
                                     {overview ? (
                                         <div class="ag-field-hint">
-                                            已清理至：第 #{overview.compactedWatermark} 楼
+                                            {t('已清理至：第 #{floor} 楼', {
+                                                floor: overview.compactedWatermark,
+                                            })}
                                         </div>
                                     ) : null}
                                 </div>
@@ -519,7 +559,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">自动清理阈值</div>
+                                    <div class="ag-field-label">{t('自动清理阈值')}</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '16px', fontWeight: 700, marginTop: '4px' }}
@@ -532,30 +572,33 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                         <div class="ag-grid-2">
                             <FormField
-                                label="保留最近完整分支的楼层数"
-                                hint="keepDepth · 最近 N 条消息保留完整的重生成与切换版本记录，不会被合并清理。"
+                                label={t('保留最近完整分支的楼层数')}
+                                hint={t('keepDepth · 最近 N 条消息保留完整的重生成与切换版本记录，不会被合并清理。')}
                             >
                                 <TextInput
                                     type="number"
                                     min={1}
                                     step={1}
                                     value={keepDepthDraft}
-                                    ariaLabel="保留最近完整分支的楼层数"
+                                    ariaLabel={t('保留最近完整分支的楼层数')}
                                     onInput={handleKeepDepthCommit}
                                     onChange={handleKeepDepthCommit}
                                 />
                             </FormField>
 
                             <FormField
-                                label="自动清理体积阈值 (KiB)"
-                                hint={`sizeThreshold · 超过此大小时自动触发清理。当前等价：${formatBytes(storageSettings.sizeThreshold)}（${storageSettings.sizeThreshold.toLocaleString()} bytes）`}
+                                label={t('自动清理体积阈值 (KiB)')}
+                                hint={t('sizeThreshold · 超过此大小时自动触发清理。当前等价：{size}（{bytes} bytes）', {
+                                    size: formatBytes(storageSettings.sizeThreshold),
+                                    bytes: storageSettings.sizeThreshold.toLocaleString(),
+                                })}
                             >
                                 <TextInput
                                     type="number"
                                     min={16}
                                     step={16}
                                     value={thresholdKbDraft}
-                                    ariaLabel="自动清理体积阈值 KiB"
+                                    ariaLabel={t('自动清理体积阈值 KiB')}
                                     onInput={handleThresholdKbCommit}
                                     onChange={handleThresholdKbCommit}
                                 />
@@ -564,8 +607,8 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                         <ToggleSwitch
                             checked={storageSettings.pruneLegacy}
-                            label="清理时顺便移除旧版冗余数据"
-                            description="pruneLegacy · 清理完成后删掉已合并的旧版残留快照（cg_data / wi_overrides），进一步瘦身"
+                            label={t('清理时顺便移除旧版冗余数据')}
+                            description={t('pruneLegacy · 清理完成后删掉已合并的旧版残留快照（cg_data / wi_overrides），进一步瘦身')}
                             onChange={(checked) =>
                                 void updateStoragePatch({ pruneLegacy: checked })
                             }
@@ -585,37 +628,63 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 >
                                     <strong>
                                         {lastReport.dryRun
-                                            ? '清理效果预览（试算 · 未实际修改）'
-                                            : '存档体积清理执行报告'}
+                                            ? t('清理效果预览（试算 · 未实际修改）')
+                                            : t('存档体积清理执行报告')}
                                     </strong>
                                     <Badge tone={lastReport.dryRun ? 'primary' : 'success'}>
-                                        释放 {formatBytes(lastReport.freedBytes)}
+                                        {t('释放 {size}', { size: formatBytes(lastReport.freedBytes) })}
                                     </Badge>
                                 </div>
                                 <div class="ag-row-wrap" style={{ gap: '10px', fontSize: '12px' }}>
-                                    <span>合并楼层：{lastReport.compactedMessages} 条</span>
-                                    <span>回收旧层：{lastReport.removedLayers} 个</span>
-                                    <span>合并条目：{lastReport.flattenedEntries} 条</span>
+                                    <span>
+                                        {t('合并楼层：{count} 条', {
+                                            count: lastReport.compactedMessages,
+                                        })}
+                                    </span>
+                                    <span>
+                                        {t('回收旧层：{count} 个', {
+                                            count: lastReport.removedLayers,
+                                        })}
+                                    </span>
+                                    <span>
+                                        {t('合并条目：{count} 条', {
+                                            count: lastReport.flattenedEntries,
+                                        })}
+                                    </span>
                                     {lastReport.prunedScratchFiles !== undefined ? (
-                                        <span>清理旧草稿：{lastReport.prunedScratchFiles} 个</span>
+                                        <span>
+                                            {t('清理旧草稿：{count} 个', {
+                                                count: lastReport.prunedScratchFiles,
+                                            })}
+                                        </span>
                                     ) : null}
                                     {lastReport.prunedCheckpoints !== undefined ? (
-                                        <span>精简检查点：{lastReport.prunedCheckpoints} 个</span>
+                                        <span>
+                                            {t('精简检查点：{count} 个', {
+                                                count: lastReport.prunedCheckpoints,
+                                            })}
+                                        </span>
                                     ) : null}
                                     <span>
-                                        体积：{formatBytes(lastReport.estimatedBytesBefore)} →{' '}
-                                        {formatBytes(lastReport.estimatedBytesAfter)}
+                                        {t('体积：{before} → {after}', {
+                                            before: formatBytes(lastReport.estimatedBytesBefore),
+                                            after: formatBytes(lastReport.estimatedBytesAfter),
+                                        })}
                                     </span>
                                     {lastReport.trajectoryBytesBefore !== undefined
                                         && lastReport.trajectoryBytesAfter !== undefined ? (
                                             <span>
-                                                记忆快照：{formatBytes(lastReport.trajectoryBytesBefore)} →{' '}
-                                                {formatBytes(lastReport.trajectoryBytesAfter)}
+                                                {t('记忆快照：{before} → {after}', {
+                                                    before: formatBytes(lastReport.trajectoryBytesBefore),
+                                                    after: formatBytes(lastReport.trajectoryBytesAfter),
+                                                })}
                                             </span>
                                         ) : null}
                                     <span>
-                                        清理进度：第 #{lastReport.previousWatermark} 楼 → 第 #
-                                        {lastReport.newWatermark} 楼
+                                        {t('清理进度：第 #{before} 楼 → 第 #{after} 楼', {
+                                            before: lastReport.previousWatermark,
+                                            after: lastReport.newWatermark,
+                                        })}
                                     </span>
                                 </div>
                             </div>
@@ -628,7 +697,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 loading={compactionBusy}
                                 onClick={() => void handlePreviewCompaction()}
                             >
-                                预览清理效果
+                                {t('预览清理效果')}
                             </Button>
                             <Button
                                 variant="primary"
@@ -636,7 +705,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                 loading={compactionBusy}
                                 onClick={() => void handleRunCompaction()}
                             >
-                                立即清理存档
+                                {t('立即清理存档')}
                             </Button>
                         </div>
                     </div>

@@ -1,6 +1,7 @@
 import { validatePresetFileName } from '@/core/config';
 import type { MessageTarget } from '@/core/types';
 import { isChatBaseWorkspacePath } from '@/core/vfs';
+import { t } from '@/ui/i18n';
 import type {
     AgenticUIServices,
     FileOverrideItem,
@@ -26,16 +27,18 @@ export type ResolveTargetResult =
     | { ok: true; value: ResolvedFileTarget }
     | { ok: false; error: string };
 
-export const FILE_DESTINATION_SCOPE_OPTIONS: readonly {
+export function getFileDestinationScopeOptions(): readonly {
     value: FileDestinationScope;
     label: string;
-}[] = [
-    { value: 'workspace_docs', label: '会话规范 (/workspace/docs/ · 整局聊天保留)' },
-    { value: 'workspace_shared', label: '共享协作区 (/workspace/shared/ · 随重生成回退)' },
-    { value: 'preset', label: '预设参考 (/preset/ · 随预设导出)' },
-    { value: 'global', label: '全局规范 (/global/ · 跨聊天通用)' },
-    { value: 'workspace_custom', label: '自定义工作区路径 (/... · 如 memory/、scratch/)' },
-];
+}[] {
+    return [
+        { value: 'workspace_docs', label: t('会话规范 (/workspace/docs/ · 整局聊天保留)') },
+        { value: 'workspace_shared', label: t('共享协作区 (/workspace/shared/ · 随重生成回退)') },
+        { value: 'preset', label: t('预设参考 (/preset/ · 随预设导出)') },
+        { value: 'global', label: t('全局规范 (/global/ · 跨聊天通用)') },
+        { value: 'workspace_custom', label: t('自定义工作区路径 (/... · 如 memory/、scratch/)') },
+    ];
+}
 
 export const RESERVED_BUILTIN_ROOTS = new Set([
     'state',
@@ -126,29 +129,29 @@ export function validateUserRelativePath(
 ): { ok: true; value: string } | { ok: false; error: string } {
     const trimmed = rawPath.trim();
     if (!trimmed) {
-        return { ok: false, error: '请输入合法的文件相对路径（不可为空）' };
+        return { ok: false, error: t('请输入合法的文件相对路径（不可为空）') };
     }
     if (trimmed.includes('\0') || /[%#?\\]/.test(trimmed)) {
-        return { ok: false, error: '路径不能包含 \\、%、#、? 或空字符' };
+        return { ok: false, error: t('路径不能包含 \\、%、#、? 或空字符') };
     }
     const normalized = trimmed.replace(/^\/+/, '');
     if (!normalized) {
-        return { ok: false, error: '请输入合法的文件相对路径（不可为空）' };
+        return { ok: false, error: t('请输入合法的文件相对路径（不可为空）') };
     }
     if (normalized.endsWith('/')) {
-        return { ok: false, error: '路径不能以 "/" 结尾' };
+        return { ok: false, error: t('路径不能以 "/" 结尾') };
     }
     const segs = normalized.split('/');
     for (const seg of segs) {
         const cleanSeg = seg.trim();
         if (!cleanSeg) {
-            return { ok: false, error: '路径不能包含空的 "/" 分段' };
+            return { ok: false, error: t('路径不能包含空的 "/" 分段') };
         }
         if (cleanSeg === '.' || cleanSeg === '..') {
-            return { ok: false, error: '路径不能包含 "." 或 ".."' };
+            return { ok: false, error: t('路径不能包含 "." 或 ".."') };
         }
         if (cleanSeg.startsWith('.')) {
-            return { ok: false, error: '文件或目录名不能以 "." 开头' };
+            return { ok: false, error: t('文件或目录名不能以 "." 开头') };
         }
     }
     return { ok: true, value: segs.map((s) => s.trim()).join('/') };
@@ -156,24 +159,24 @@ export function validateUserRelativePath(
 
 function formatPresetValidationError(err: string): string {
     if (err.includes('120')) {
-        return '预设文件路径长度不能超过 120 个字符';
+        return t('预设文件路径长度不能超过 120 个字符');
     }
     if (err.includes('start with "."')) {
-        return '预设文件或目录名不能以 "." 开头';
+        return t('预设文件或目录名不能以 "." 开头');
     }
     if (err.includes('traversal')) {
-        return '预设路径不能包含 "." 或 ".."';
+        return t('预设路径不能包含 "." 或 ".."');
     }
     if (err.includes('empty')) {
-        return '预设路径不能包含空的 "/" 分段';
+        return t('预设路径不能包含空的 "/" 分段');
     }
     if (err.includes('start or end')) {
-        return '预设路径不能以 "/" 开头或结尾';
+        return t('预设路径不能以 "/" 开头或结尾');
     }
     if (err.includes('cannot contain')) {
-        return '预设路径不能包含 \\、%、#、? 或空字符';
+        return t('预设路径不能包含 \\、%、#、? 或空字符');
     }
-    return '请输入合法的预设文件路径';
+    return t('请输入合法的预设文件路径');
 }
 
 export function resolveTargetPathAndScope(
@@ -186,7 +189,7 @@ export function resolveTargetPathAndScope(
     if (options?.sanitizeForUpload) {
         const sanitized = sanitizeUploadedRelativePath(rawRelPath);
         if (!sanitized) {
-            return { ok: false, error: '文件路径不合法' };
+            return { ok: false, error: t('文件路径不合法') };
         }
         safeRel = sanitized;
     } else {
@@ -202,7 +205,7 @@ export function resolveTargetPathAndScope(
     if (scope === 'preset') {
         const rel = lowerRel.startsWith('preset/') ? safeRel.slice('preset/'.length) : safeRel;
         if (!rel) {
-            return { ok: false, error: '请输入预设文件路径' };
+            return { ok: false, error: t('请输入预设文件路径') };
         }
         const presetErr = validatePresetFileName(rel);
         if (presetErr) {
@@ -217,10 +220,10 @@ export function resolveTargetPathAndScope(
     if (scope === 'global') {
         const rel = lowerRel.startsWith('global/') ? safeRel.slice('global/'.length) : safeRel;
         if (!rel) {
-            return { ok: false, error: '请输入全局文件路径' };
+            return { ok: false, error: t('请输入全局文件路径') };
         }
         if (rel.toLowerCase() === 'variables.json') {
-            return { ok: false, error: '不能覆盖内置全局变量路径 /global/variables.json' };
+            return { ok: false, error: t('不能覆盖内置全局变量路径 /global/variables.json') };
         }
         return {
             ok: true,
@@ -235,7 +238,7 @@ export function resolveTargetPathAndScope(
                 ? safeRel.slice('shared/'.length)
                 : safeRel;
         if (!rel) {
-            return { ok: false, error: '请输入共享协作区文件路径' };
+            return { ok: false, error: t('请输入共享协作区文件路径') };
         }
         const key = `workspace/shared/${rel}`;
         return {
@@ -251,7 +254,7 @@ export function resolveTargetPathAndScope(
     if (scope === 'workspace_docs') {
         const stripped = lowerRel.startsWith('workspace/') ? safeRel.slice('workspace/'.length) : safeRel;
         if (!stripped) {
-            return { ok: false, error: '请输入规范文档路径' };
+            return { ok: false, error: t('请输入规范文档路径') };
         }
         const strippedLower = stripped.toLowerCase();
         if (strippedLower === 'agents.md') {
@@ -266,7 +269,7 @@ export function resolveTargetPathAndScope(
         }
         const rel = strippedLower.startsWith('docs/') ? stripped.slice('docs/'.length) : stripped;
         if (!rel) {
-            return { ok: false, error: '请输入规范文档路径' };
+            return { ok: false, error: t('请输入规范文档路径') };
         }
         const key = `workspace/docs/${rel}`;
         return {
@@ -282,16 +285,16 @@ export function resolveTargetPathAndScope(
     // workspace_custom
     const firstSeg = (safeRel.split('/')[0] ?? '').toLowerCase();
     if (firstSeg === 'preset') {
-        return { ok: false, error: '预设文件请将目标保存位置切换为“预设参考 (/preset/)”' };
+        return { ok: false, error: t('预设文件请将目标保存位置切换为“预设参考 (/preset/)”') };
     }
     if (firstSeg === 'global') {
-        return { ok: false, error: '全局文件请将目标保存位置切换为“全局规范 (/global/)”' };
+        return { ok: false, error: t('全局文件请将目标保存位置切换为“全局规范 (/global/)”') };
     }
     if (RESERVED_BUILTIN_ROOTS.has(firstSeg)) {
-        return { ok: false, error: '目标路径属于系统内置挂载目录，禁止写入' };
+        return { ok: false, error: t('目标路径属于系统内置挂载目录，禁止写入') };
     }
     if (lowerRel === 'output.md') {
-        return { ok: false, error: '不能覆盖内置输出路径 /output.md' };
+        return { ok: false, error: t('不能覆盖内置输出路径 /output.md') };
     }
 
     const fullPath = `/${safeRel}`;
@@ -375,7 +378,7 @@ export function buildUploadTargetForFile(input: {
         if (strippedSubdir) {
             const subdirRes = validateUserRelativePath(strippedSubdir);
             if (!subdirRes.ok) {
-                return { ok: false, error: `子目录路径不合法：${subdirRes.error}` };
+                return { ok: false, error: t('子目录路径不合法：{error}', { error: subdirRes.error }) };
             }
             cleanSubdir = subdirRes.value;
         }
@@ -391,7 +394,7 @@ export function buildUploadTargetForFile(input: {
     } else {
         const sanitized = sanitizeUploadedRelativePath(input.rawFileName);
         if (!sanitized) {
-            return { ok: false, error: '文件名不合法' };
+            return { ok: false, error: t('文件名不合法') };
         }
         fileRelPath = sanitized;
     }
@@ -405,23 +408,23 @@ export function buildRenamedPath(
     newFileName: string,
 ): ResolveTargetResult {
     if (!canManageFileItem(item)) {
-        return { ok: false, error: '内置或只读文件不支持重命名' };
+        return { ok: false, error: t('内置或只读文件不支持重命名') };
     }
     const trimmed = newFileName.trim();
     if (!trimmed) {
-        return { ok: false, error: '请输入新的文件名' };
+        return { ok: false, error: t('请输入新的文件名') };
     }
     if (trimmed.includes('/') || trimmed.includes('\\')) {
-        return { ok: false, error: '重命名仅支持修改文件名；如需变更目录或保存位置，请使用“移动”' };
+        return { ok: false, error: t('重命名仅支持修改文件名；如需变更目录或保存位置，请使用“移动”') };
     }
     if (trimmed === '.' || trimmed === '..') {
-        return { ok: false, error: '文件名不能为 "." 或 ".."' };
+        return { ok: false, error: t('文件名不能为 "." 或 ".."') };
     }
     if (trimmed.startsWith('.')) {
-        return { ok: false, error: '文件名不能以 "." 开头' };
+        return { ok: false, error: t('文件名不能以 "." 开头') };
     }
     if (trimmed.includes('\0') || /[%#?]/.test(trimmed)) {
-        return { ok: false, error: '文件名不能包含 %、#、? 或空字符' };
+        return { ok: false, error: t('文件名不能包含 %、#、? 或空字符') };
     }
 
     const parentDir = resolveParentDir(item.path);
@@ -504,7 +507,7 @@ export async function executeFileTransfer(
     },
 ): Promise<FileOverrideItem> {
     if (!canManageFileItem(input.source)) {
-        throw new Error('内置或只读文件不支持重命名、移动或复制');
+        throw new Error(t('内置或只读文件不支持重命名、移动或复制'));
     }
 
     const sourcePath = normalizePathWithLeadingSlash(input.source.path);
@@ -513,7 +516,7 @@ export async function executeFileTransfer(
     const destScope = input.destination.storageScope;
 
     if (destPath === sourcePath && destScope === sourceScope) {
-        throw new Error('目标路径与当前文件相同，请修改目标位置或路径');
+        throw new Error(t('目标路径与当前文件相同，请修改目标位置或路径'));
     }
 
     if (input.mode === 'copy') {

@@ -5,6 +5,7 @@ import type {
     SideClueStatus,
 } from '@/core/types';
 import type { BadgeTone, SelectOption } from '@/ui/components';
+import { t } from '@/ui/i18n';
 import type { AppStore, AppStoreState } from '@/ui/store';
 
 export interface DeliveryMeta {
@@ -16,52 +17,53 @@ export interface DeliveryMeta {
     description: string;
 }
 
-export const DELIVERY_META_LIST: readonly DeliveryMeta[] = [
-    {
-        value: 'none',
-        label: '完全隐藏（主聊天 AI 看不到）',
-        shortLabel: '完全隐藏',
-        tone: 'neutral',
-        pillClass: 'ag-pill ag-pill-muted',
-        description: '完全隐藏，主聊天 AI 看不到这条笔记；仅保存在这里供你或支线对话查看。',
-    },
-    {
-        value: 'vfs_only',
-        label: '仅主动翻阅可见（不提醒，AI 自己查文件时可读）',
-        shortLabel: '仅翻阅可见',
-        tone: 'primary',
-        pillClass: 'ag-pill ag-pill-primary',
-        description: '不会主动提醒 AI；只有当 AI 自己搜索或翻阅文件时才会读到这条笔记。',
-    },
-    {
-        value: 'radar_hint',
-        label: '提到关键词时提醒 AI（默认）',
-        shortLabel: '关键词提醒',
-        tone: 'success',
-        pillClass: 'ag-pill ag-pill-success',
-        description: '当聊天提到设定的关键词时，自动提醒 AI 去查看这条笔记；AI 读过且未修改时不再重复提醒。',
-    },
-    {
-        value: 'next_turn_brief',
-        label: '下一轮直接发给 AI（仅一次）',
-        shortLabel: '下轮直发',
-        tone: 'warning',
-        pillClass: 'ag-pill ag-pill-warning',
-        description: '在下一轮对话时直接把这条笔记的摘要发给 AI，发送一次后自动标记为已用过。',
-    },
-] as const;
+export function getDeliveryMetaList(): readonly DeliveryMeta[] {
+    return [
+        {
+            value: 'none',
+            label: t('完全隐藏（主聊天 AI 看不到）'),
+            shortLabel: t('完全隐藏'),
+            tone: 'neutral',
+            pillClass: 'ag-pill ag-pill-muted',
+            description: t('完全隐藏，主聊天 AI 看不到这条笔记；仅保存在这里供你或支线对话查看。'),
+        },
+        {
+            value: 'vfs_only',
+            label: t('仅主动翻阅可见（不提醒，AI 自己查文件时可读）'),
+            shortLabel: t('仅翻阅可见'),
+            tone: 'primary',
+            pillClass: 'ag-pill ag-pill-primary',
+            description: t('不会主动提醒 AI；只有当 AI 自己搜索或翻阅文件时才会读到这条笔记。'),
+        },
+        {
+            value: 'radar_hint',
+            label: t('提到关键词时提醒 AI（默认）'),
+            shortLabel: t('关键词提醒'),
+            tone: 'success',
+            pillClass: 'ag-pill ag-pill-success',
+            description: t('当聊天提到设定的关键词时，自动提醒 AI 去查看这条笔记；AI 读过且未修改时不再重复提醒。'),
+        },
+        {
+            value: 'next_turn_brief',
+            label: t('下一轮直接发给 AI（仅一次）'),
+            shortLabel: t('下轮直发'),
+            tone: 'warning',
+            pillClass: 'ag-pill ag-pill-warning',
+            description: t('在下一轮对话时直接把这条笔记的摘要发给 AI，发送一次后自动标记为已用过。'),
+        },
+    ];
+}
 
-export const DELIVERY_SELECT_OPTIONS: readonly SelectOption<SideClueDelivery>[] =
-    DELIVERY_META_LIST.map((item) => ({
+export function getDeliverySelectOptions(): readonly SelectOption<SideClueDelivery>[] {
+    return getDeliveryMetaList().map((item) => ({
         value: item.value,
         label: item.label,
     }));
+}
 
 export function getDeliveryMeta(delivery: SideClueDelivery): DeliveryMeta {
-    return (
-        DELIVERY_META_LIST.find((item) => item.value === delivery)
-        ?? DELIVERY_META_LIST[2]
-    );
+    const list = getDeliveryMetaList();
+    return list.find((item) => item.value === delivery) ?? list[2];
 }
 
 export interface StatusMeta {
@@ -72,41 +74,42 @@ export interface StatusMeta {
     pillClass: string;
 }
 
-export const STATUS_META_LIST: readonly StatusMeta[] = [
-    {
-        value: 'dormant',
-        label: '未触发',
-        shortLabel: '未触发',
-        tone: 'neutral',
-        pillClass: 'ag-pill ag-pill-muted',
-    },
-    {
-        value: 'surfaced',
-        label: '已用过',
-        shortLabel: '已用过',
-        tone: 'primary',
-        pillClass: 'ag-pill ag-pill-primary',
-    },
-    {
-        value: 'resolved',
-        label: '已完结（停用）',
-        shortLabel: '已完结',
-        tone: 'success',
-        pillClass: 'ag-pill ag-pill-success',
-    },
-] as const;
+export function getStatusMetaList(): readonly StatusMeta[] {
+    return [
+        {
+            value: 'dormant',
+            label: t('未触发'),
+            shortLabel: t('未触发'),
+            tone: 'neutral',
+            pillClass: 'ag-pill ag-pill-muted',
+        },
+        {
+            value: 'surfaced',
+            label: t('已用过'),
+            shortLabel: t('已用过'),
+            tone: 'primary',
+            pillClass: 'ag-pill ag-pill-primary',
+        },
+        {
+            value: 'resolved',
+            label: t('已完结（停用）'),
+            shortLabel: t('已完结'),
+            tone: 'success',
+            pillClass: 'ag-pill ag-pill-success',
+        },
+    ];
+}
 
-export const STATUS_SELECT_OPTIONS: readonly SelectOption<SideClueStatus>[] =
-    STATUS_META_LIST.map((item) => ({
+export function getStatusSelectOptions(): readonly SelectOption<SideClueStatus>[] {
+    return getStatusMetaList().map((item) => ({
         value: item.value,
         label: item.label,
     }));
+}
 
 export function getStatusMeta(status: SideClueStatus): StatusMeta {
-    return (
-        STATUS_META_LIST.find((item) => item.value === status)
-        ?? STATUS_META_LIST[0]
-    );
+    const list = getStatusMetaList();
+    return list.find((item) => item.value === status) ?? list[0];
 }
 
 /**
@@ -170,7 +173,7 @@ export function formatErrorMessage(err: unknown): string {
     if (err instanceof Error && err.message) {
         return err.message;
     }
-    return String(err ?? '未知错误');
+    return String(err ?? t('未知错误'));
 }
 
 /** Subscribe directly to an `AppStore` slice without depending on external view helpers. */

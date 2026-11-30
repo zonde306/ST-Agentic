@@ -5,6 +5,7 @@ import type {
     TokenUsage,
 } from '@/core/types';
 import type { BadgeTone } from '@/ui/components';
+import { t } from '@/ui/i18n';
 import type { AppStore, AppStoreState, FileOverrideCategory } from '@/ui/store';
 
 /**
@@ -171,15 +172,15 @@ export function formatTimestamp(ts: number): string {
 export function getCategoryLabel(category: FileOverrideCategory): string {
     switch (category) {
         case 'instructions':
-            return '规范与文档';
+            return t('规范与文档');
         case 'workspace':
-            return '工作区';
+            return t('工作区');
         case 'variables':
-            return '变量';
+            return t('变量');
         case 'worldinfo':
-            return 'WI覆写';
+            return t('WI覆写');
         case 'message':
-            return '输出 (/output.md)';
+            return t('输出 (/output.md)');
     }
 }
 
@@ -201,27 +202,27 @@ export function getCategoryTone(category: FileOverrideCategory): BadgeTone {
 export function getPhaseLabel(phase: PipelinePhase): string {
     switch (phase) {
         case 'before_turn':
-            return '前置推演';
+            return t('前置推演');
         case 'main_turn':
-            return '主生成';
+            return t('主生成');
         case 'after_turn':
-            return '后置触发';
+            return t('后置触发');
         case 'maintenance':
-            return '水位维护';
+            return t('水位维护');
     }
 }
 
 export function getRunStatusMeta(status: AgentRunStatus): { label: string; tone: BadgeTone } {
     switch (status) {
         case 'completed':
-            return { label: '已完成', tone: 'success' };
+            return { label: t('已完成'), tone: 'success' };
         case 'running':
-            return { label: '运行中', tone: 'primary' };
+            return { label: t('运行中'), tone: 'primary' };
         case 'interrupted':
-            return { label: '已中断', tone: 'warning' };
+            return { label: t('已中断'), tone: 'warning' };
         case 'aborted':
-            return { label: '已中止', tone: 'warning' };
+            return { label: t('已中止'), tone: 'warning' };
         case 'error':
-            return { label: '错误', tone: 'error' };
+            return { label: t('错误'), tone: 'error' };
     }
 }

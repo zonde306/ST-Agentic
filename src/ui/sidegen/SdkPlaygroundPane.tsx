@@ -20,13 +20,14 @@ import {
     IconCopy,
     IconPlay,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import type { AppStore } from '@/ui/store';
 import {
-    DELIVERY_SELECT_OPTIONS,
     copyTextSafe,
     formatDurationMs,
     formatErrorMessage,
     formatTokenCount,
+    getDeliverySelectOptions,
     parseKeywordsInput,
     useSideGenStoreSlice,
 } from './sidegen-helpers';
@@ -38,10 +39,12 @@ export interface SdkPlaygroundPaneProps {
 
 type SdkMode = 'send' | 'runOnce';
 
-const SDK_MODE_OPTIONS: readonly { value: SdkMode; label: string }[] = [
-    { value: 'send', label: '向已有支线对话发消息 (send)' },
-    { value: 'runOnce', label: '单次临时调用，不留记录 (runOnce)' },
-];
+function getSdkModeOptions(): readonly { value: SdkMode; label: string }[] {
+    return [
+        { value: 'send', label: t('向已有支线对话发消息 (send)') },
+        { value: 'runOnce', label: t('单次临时调用，不留记录 (runOnce)') },
+    ];
+}
 
 const CUSTOM_SESSION_SENTINEL = '__custom__';
 
@@ -54,6 +57,9 @@ function computeCacheRateLabel(usage: SideGenResult['usage']): string | null {
 }
 
 export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
+    const { locale } = useI18n();
+    const sdkModeOptions = useMemo(() => getSdkModeOptions(), [locale]);
+    const deliverySelectOptions = useMemo(() => getDeliverySelectOptions(), [locale]);
     const sideSessions = useSideGenStoreSlice(store, (s) => s.sideSessions);
     const settings = useSideGenStoreSlice(store, (s) => s.settings);
     const activeTarget = useSideGenStoreSlice(store, (s) => s.activeTarget);
@@ -84,11 +90,11 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
             }
         }
     }, [deepLink, sideSessions]);
-    const [systemPrompt, setSystemPrompt] = useState<string>(
-        '你是不在主线现场的线外 NPC，仅基于已知信息简洁回复，不泄露未告知主线的私密设定。',
+    const [systemPrompt, setSystemPrompt] = useState<string>(() =>
+        t('你是不在主线现场的线外 NPC，仅基于已知信息简洁回复，不泄露未告知主线的私密设定。'),
     );
-    const [prompt, setPrompt] = useState<string>(
-        '今晚十点老码头灯塔下见，把备用门禁卡带上。',
+    const [prompt, setPrompt] = useState<string>(() =>
+        t('今晚十点老码头灯塔下见，把备用门禁卡带上。'),
     );
     const [mainChatDepthText, setMainChatDepthText] = useState<string>('4');
     const [includeVars, setIncludeVars] = useState<boolean>(false);
@@ -98,8 +104,8 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
     const [enableBridge, setEnableBridge] = useState<boolean>(false);
     const [bridgePath, setBridgePath] = useState<string>('/side/playground-note.md');
     const [bridgeDelivery, setBridgeDelivery] = useState<SideClueDelivery>(defaultDelivery);
-    const [bridgeTitle, setBridgeTitle] = useState<string>('调试生成笔记');
-    const [bridgeKeywordsText, setBridgeKeywordsText] = useState<string>('老码头, 灯塔');
+    const [bridgeTitle, setBridgeTitle] = useState<string>(() => t('调试生成笔记'));
+    const [bridgeKeywordsText, setBridgeKeywordsText] = useState<string>(() => t('老码头, 灯塔'));
 
     // Live execution state.
     const [running, setRunning] = useState<boolean>(false);
@@ -157,21 +163,21 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
         opts.push({
             value: CUSTOM_SESSION_SENTINEL,
             label: sideSessions.length === 0
-                ? '手动输入对话 ID（当前暂无支线对话）'
-                : '手动输入其他对话 ID…',
+                ? t('手动输入对话 ID（当前暂无支线对话）')
+                : t('手动输入其他对话 ID…'),
         });
         return opts;
-    }, [sideSessions]);
+    }, [locale, sideSessions]);
 
     const connectionOptions = useMemo(
         () => [
-            { value: 'inherit', label: '跟随主连接' },
+            { value: 'inherit', label: t('跟随主连接') },
             ...Object.values(settings.connections).map((conn) => ({
                 value: conn.id,
                 label: `${conn.name}${conn.model ? ` (${conn.model})` : ''}`,
             })),
         ],
-        [settings.connections],
+        [locale, settings.connections],
     );
 
     const generatedSnippet = useMemo(() => {
@@ -248,7 +254,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
     const handleCopySnippet = async () => {
         const ok = await copyTextSafe(generatedSnippet);
         store.pushToast(
-            ok ? '已复制调用代码' : '复制失败，请手动选中复制',
+            ok ? t('已复制调用代码') : t('复制失败，请手动选中复制'),
             ok ? 'success' : 'warning',
         );
     };
@@ -264,24 +270,24 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
         const activeRuntime = store.getSideGenRuntime();
         if (!activeRuntime) {
             setLastError(
-                '支线运行时尚未接入当前控制台（如预览状态）。你仍可调整参数并点击「复制调用代码」粘贴到角色卡脚本中使用。',
+                t('支线运行时尚未接入当前控制台（如预览状态）。你仍可调整参数并点击「复制调用代码」粘贴到角色卡脚本中使用。'),
             );
-            store.pushToast('支线运行时未就绪', 'warning');
+            store.pushToast(t('支线运行时未就绪'), 'warning');
             return;
         }
 
         if (!prompt.trim()) {
-            setLastError('请输入消息内容后再运行。');
+            setLastError(t('请输入消息内容后再运行。'));
             return;
         }
 
         if (mode === 'send' && !effectiveSessionId) {
-            setLastError('请先选择或输入目标支线对话 ID，或切换为单次临时调用模式。');
+            setLastError(t('请先选择或输入目标支线对话 ID，或切换为单次临时调用模式。'));
             return;
         }
 
         if (mode === 'runOnce' && enableBridge && !bridgePath.trim().startsWith('/side/')) {
-            setLastError('暗线笔记路径必须以 /side/ 开头（例如 /side/note.md）。');
+            setLastError(t('暗线笔记路径必须以 /side/ 开头（例如 /side/note.md）。'));
             return;
         }
 
@@ -328,14 +334,19 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
             await store.refreshSideGenState(activeTarget);
             store.pushToast(
                 mode === 'runOnce'
-                    ? `runOnce() 执行完成 (${formatDurationMs(result.durationMs)})`
-                    : `send("${effectiveSessionId}") 执行完成 (${formatDurationMs(result.durationMs)})`,
+                    ? t('runOnce() 执行完成 ({duration})', {
+                          duration: formatDurationMs(result.durationMs),
+                      })
+                    : t('send("{sessionId}") 执行完成 ({duration})', {
+                          sessionId: effectiveSessionId,
+                          duration: formatDurationMs(result.durationMs),
+                      }),
                 'success',
             );
         } catch (err) {
             const msg = formatErrorMessage(err);
             setLastError(msg);
-            store.pushToast(`接口调试失败：${msg}`, 'error');
+            store.pushToast(t('接口调试失败：{error}', { error: msg }), 'error');
         } finally {
             abortControllerRef.current = null;
             setRunning(false);
@@ -358,21 +369,22 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
             <div class="ag-stack-v">
                 {!runtime ? (
                     <div class="ag-banner ag-banner-warning">
-                        当前尚未连接支线运行时（如独立 UI 预览）。你可以先调整参数并一键复制{' '}
-                        <code class="ag-mono">Agentic.sideGen.*</code> 代码；实际运行需先连接运行时并配置 API。
+                        {t('当前尚未连接支线运行时（如独立 UI 预览）。你可以先调整参数并一键复制')}{' '}
+                        <code class="ag-mono">Agentic.sideGen.*</code>{' '}
+                        {t('代码；实际运行需先连接运行时并配置 API。')}
                     </div>
                 ) : !hasConfiguredConnection ? (
                     <div class="ag-banner ag-banner-warning">
-                        尚未检测到可用的 API 连接，请先在「API 连接」页签配置模型连接后再调试。
+                        {t('尚未检测到可用的 API 连接，请先在「API 连接」页签配置模型连接后再调试。')}
                     </div>
                 ) : null}
 
                 <div class="ag-grid-2">
-                    <FormField label="调用方式">
+                    <FormField label={t('调用方式')}>
                         <SelectInput<SdkMode>
-                            ariaLabel="调用方式"
+                            ariaLabel={t('调用方式')}
                             value={mode}
-                            options={SDK_MODE_OPTIONS}
+                            options={sdkModeOptions}
                             disabled={running}
                             onChange={(nextMode) => {
                                 setMode(nextMode);
@@ -381,9 +393,9 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         />
                     </FormField>
 
-                    <FormField label="API 连接">
+                    <FormField label={t('API 连接')}>
                         <SelectInput
-                            ariaLabel="调试 API 连接"
+                            ariaLabel={t('调试 API 连接')}
                             value={connectionId}
                             options={connectionOptions}
                             disabled={running}
@@ -395,11 +407,11 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                 {mode === 'send' ? (
                     <div class="ag-stack-v">
                         <FormField
-                            label="目标支线对话"
-                            hint="在独立支线对话中交流，不占用主聊天上下文"
+                            label={t('目标支线对话')}
+                            hint={t('在独立支线对话中交流，不占用主聊天上下文')}
                         >
                             <SelectInput
-                                ariaLabel="目标支线对话"
+                                ariaLabel={t('目标支线对话')}
                                 value={
                                     sideSessions.length === 0
                                         ? CUSTOM_SESSION_SENTINEL
@@ -414,17 +426,17 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         {(selectedSessionId === CUSTOM_SESSION_SENTINEL
                             || sideSessions.length === 0) ? (
                             <FormField
-                                label="手动指定对话 ID"
+                                label={t('手动指定对话 ID')}
                                 hint={
                                     sideSessions.length === 0
-                                        ? '提示：请先在「支线对话」页签新建对话，或切换为单次临时调用。'
-                                        : '输入已有的支线对话 ID'
+                                        ? t('提示：请先在「支线对话」页签新建对话，或切换为单次临时调用。')
+                                        : t('输入已有的支线对话 ID')
                                 }
                             >
                                 <TextInput
-                                    ariaLabel="手动指定对话 ID"
+                                    ariaLabel={t('手动指定对话 ID')}
                                     value={customSessionId}
-                                    placeholder="例如：phone:linwan"
+                                    placeholder={t('例如：phone:linwan')}
                                     disabled={running}
                                     onInput={setCustomSessionId}
                                 />
@@ -433,26 +445,26 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                     </div>
                 ) : (
                     <FormField
-                        label="系统设定"
-                        hint="仅本次临时调用生效，不留历史记录"
+                        label={t('系统设定')}
+                        hint={t('仅本次临时调用生效，不留历史记录')}
                     >
                         <TextAreaInput
-                            ariaLabel="系统设定"
+                            ariaLabel={t('系统设定')}
                             value={systemPrompt}
                             rows={3}
-                            placeholder="描述支线角色设定与信息隔离要求…"
+                            placeholder={t('描述支线角色设定与信息隔离要求…')}
                             disabled={running}
                             onInput={setSystemPrompt}
                         />
                     </FormField>
                 )}
 
-                <FormField label="输入内容" required>
+                <FormField label={t('输入内容')} required>
                     <TextAreaInput
-                        ariaLabel="输入内容"
+                        ariaLabel={t('输入内容')}
                         value={prompt}
                         rows={3}
-                        placeholder="输入发给 AI 的消息内容…"
+                        placeholder={t('输入发给 AI 的消息内容…')}
                         disabled={running}
                         onInput={setPrompt}
                     />
@@ -460,11 +472,11 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
 
                 <div class="ag-grid-2">
                     <FormField
-                        label="附带主聊天最近几条消息"
-                        hint="mainChatDepth · 设为 0 表示完全不附带主聊天内容"
+                        label={t('附带主聊天最近几条消息')}
+                        hint={t('mainChatDepth · 设为 0 表示完全不附带主聊天内容')}
                     >
                         <TextInput
-                            ariaLabel="附带主聊天消息条数"
+                            ariaLabel={t('附带主聊天消息条数')}
                             type="number"
                             min={0}
                             max={50}
@@ -478,8 +490,8 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         <ToggleSwitch
                             checked={includeVars}
                             disabled={running}
-                            label="附带当前变量数据"
-                            description="includeVars · 只读附带当前分支的变量快照 (/state/variables.json)"
+                            label={t('附带当前变量数据')}
+                            description={t('includeVars · 只读附带当前分支的变量快照 (/state/variables.json)')}
                             onChange={setIncludeVars}
                         />
                     </div>
@@ -490,8 +502,8 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         <ToggleSwitch
                             checked={enableBridge}
                             disabled={running}
-                            label="将本次结果自动存为暗线笔记"
-                            description="开启后按所选可见方式写入当前分支的 /side/* 笔记"
+                            label={t('将本次结果自动存为暗线笔记')}
+                            description={t('开启后按所选可见方式写入当前分支的 /side/* 笔记')}
                             onChange={setEnableBridge}
                         />
 
@@ -506,40 +518,40 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                 }}
                             >
                                 <div class="ag-grid-2">
-                                    <FormField label="暗线笔记路径 (/side/*)" required>
+                                    <FormField label={t('暗线笔记路径 (/side/*)')} required>
                                         <TextInput
-                                            ariaLabel="暗线笔记路径"
+                                            ariaLabel={t('暗线笔记路径')}
                                             value={bridgePath}
                                             placeholder="/side/playground-note.md"
                                             disabled={running}
                                             onInput={setBridgePath}
                                         />
                                     </FormField>
-                                    <FormField label="AI 如何看到这条笔记">
+                                    <FormField label={t('AI 如何看到这条笔记')}>
                                         <SelectInput<SideClueDelivery>
-                                            ariaLabel="暗线笔记可见方式"
+                                            ariaLabel={t('暗线笔记可见方式')}
                                             value={bridgeDelivery}
-                                            options={DELIVERY_SELECT_OPTIONS}
+                                            options={deliverySelectOptions}
                                             disabled={running}
                                             onChange={setBridgeDelivery}
                                         />
                                     </FormField>
                                 </div>
                                 <div class="ag-grid-2">
-                                    <FormField label="笔记标题">
+                                    <FormField label={t('笔记标题')}>
                                         <TextInput
-                                            ariaLabel="暗线笔记标题"
+                                            ariaLabel={t('暗线笔记标题')}
                                             value={bridgeTitle}
-                                            placeholder="可选"
+                                            placeholder={t('可选')}
                                             disabled={running}
                                             onInput={setBridgeTitle}
                                         />
                                     </FormField>
-                                    <FormField label="触发关键词" hint="逗号分隔">
+                                    <FormField label={t('触发关键词')} hint={t('逗号分隔')}>
                                         <TextInput
-                                            ariaLabel="暗线笔记关键词"
+                                            ariaLabel={t('暗线笔记关键词')}
                                             value={bridgeKeywordsText}
-                                            placeholder="例如：老码头, 灯塔"
+                                            placeholder={t('例如：老码头, 灯塔')}
                                             disabled={running}
                                             onInput={setBridgeKeywordsText}
                                         />
@@ -558,7 +570,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                             icon={<IconClose size={14} />}
                             onClick={handleAbort}
                         >
-                            停止调试
+                            {t('停止调试')}
                         </Button>
                     ) : (
                         <Button
@@ -569,7 +581,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                 void handleRun();
                             }}
                         >
-                            运行调试
+                            {t('运行调试')}
                         </Button>
                     )}
 
@@ -581,7 +593,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                             void handleCopySnippet();
                         }}
                     >
-                        复制调用代码
+                        {t('复制调用代码')}
                     </Button>
                 </div>
 
@@ -597,7 +609,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                     >
                         <span class="ag-row" style={{ gap: '6px', fontWeight: 600 }}>
                             <IconCode size={14} />
-                            <span>角色卡脚本调用代码（可直接粘贴使用）</span>
+                            <span>{t('角色卡脚本调用代码（可直接粘贴使用）')}</span>
                         </span>
                     </div>
                     <pre class="ag-pre" style={{ color: 'var(--primary)' }}>
@@ -617,18 +629,24 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                     <div class="ag-stack-v" style={{ gap: '8px' }}>
                         <div class="ag-row-wrap" style={{ gap: '6px' }}>
                             <Badge tone="success">
-                                耗时 {formatDurationMs(lastResult.durationMs)}
+                                {t('耗时 {duration}', {
+                                    duration: formatDurationMs(lastResult.durationMs),
+                                })}
                             </Badge>
                             {lastResult.sessionId ? (
-                                <Badge tone="primary">支线 {lastResult.sessionId}</Badge>
+                                <Badge tone="primary">
+                                    {t('支线 {id}', { id: lastResult.sessionId })}
+                                </Badge>
                             ) : (
-                                <Badge tone="neutral">单次调用 · 不留记录</Badge>
+                                <Badge tone="neutral">{t('单次调用 · 不留记录')}</Badge>
                             )}
                             {lastResult.usage ? (
                                 <Badge tone="neutral">
-                                    输入 {formatTokenCount(lastResult.usage.inputTokens)} / 缓存{' '}
-                                    {formatTokenCount(lastResult.usage.cachedTokens)} / 输出{' '}
-                                    {formatTokenCount(lastResult.usage.outputTokens)} tok
+                                    {t('输入 {input} / 缓存 {cached} / 输出 {output} tok', {
+                                        input: formatTokenCount(lastResult.usage.inputTokens),
+                                        cached: formatTokenCount(lastResult.usage.cachedTokens),
+                                        output: formatTokenCount(lastResult.usage.outputTokens),
+                                    })}
                                     {resultCacheRate ? ` (${resultCacheRate})` : ''}
                                 </Badge>
                             ) : null}
@@ -638,13 +656,13 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                     size="sm"
                                     onClick={() => handleJumpToBridgedClue(lastResult.bridgedPath!)}
                                 >
-                                    已保存：{lastResult.bridgedPath} →
+                                    {t('已保存：{path} →', { path: lastResult.bridgedPath })}
                                 </Button>
                             ) : null}
                         </div>
 
                         <div class="ag-side-sdk-output" data-sdk-output="true">
-                            {lastResult.text || '(空输出)'}
+                            {lastResult.text || t('(空输出)')}
                         </div>
                     </div>
                 ) : null}

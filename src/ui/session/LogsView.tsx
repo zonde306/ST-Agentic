@@ -41,6 +41,7 @@ import {
     IconTrash,
     IconUndo,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import type { ConsoleViewProps } from '@/ui/store';
 import {
     computeCacheHitPercent,
@@ -73,29 +74,34 @@ function resolveResponseModelMeta(
         model: trimmed,
         differs,
         tooltip: differs
-            ? `配置: ${configuredModel} → 实际响应: ${trimmed}`
-            : `实际响应模型: ${trimmed}`,
+            ? t('配置: {configured} → 实际响应: {actual}', {
+                  configured: configuredModel,
+                  actual: trimmed,
+              })
+            : t('实际响应模型: {actual}', { actual: trimmed }),
     };
 }
 
-const PHASE_OPTIONS: readonly { value: PhaseFilter; label: string }[] = [
-    { value: 'all', label: '全部时机' },
-    { value: 'before_turn', label: '1. 生成回复前' },
-    { value: 'main_turn', label: '2. 生成主回复时' },
-    { value: 'after_turn', label: '3. 生成回复后' },
-    { value: 'maintenance', label: '4. 历史整理时' },
-];
+function getPhaseOptions(): readonly { value: PhaseFilter; label: string }[] {
+    return [
+        { value: 'all', label: t('全部时机') },
+        { value: 'before_turn', label: t('1. 生成回复前') },
+        { value: 'main_turn', label: t('2. 生成主回复时') },
+        { value: 'after_turn', label: t('3. 生成回复后') },
+        { value: 'maintenance', label: t('4. 历史整理时') },
+    ];
+}
 
 function getPlainPhaseLabel(phase: PipelinePhase): string {
     switch (phase) {
         case 'before_turn':
-            return '生成回复前';
+            return t('生成回复前');
         case 'main_turn':
-            return '生成主回复时';
+            return t('生成主回复时');
         case 'after_turn':
-            return '生成回复后';
+            return t('生成回复后');
         case 'maintenance':
-            return '历史整理时';
+            return t('历史整理时');
     }
 }
 
@@ -479,10 +485,10 @@ function LogRunItemButton({
                 </span>
                 <span style={{ flexShrink: 0 }}>
                     {isScriptTrace ? (
-                        <Badge tone="neutral">脚本</Badge>
+                        <Badge tone="neutral">{t('脚本')}</Badge>
                     ) : (
                         <Badge tone={hitRate >= 70 ? 'success' : 'neutral'}>
-                            {hitRate.toFixed(1)}% 命中
+                            {t('{rate}% 命中', { rate: hitRate.toFixed(1) })}
                         </Badge>
                     )}
                 </span>
@@ -491,10 +497,12 @@ function LogRunItemButton({
                 <span class="ag-row" style={{ gap: '4px', flexWrap: 'wrap' }}>
                     <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
                     {isSuperseded ? (
-                        <Badge tone="neutral">已重跑</Badge>
+                        <Badge tone="neutral">{t('已重跑')}</Badge>
                     ) : null}
                     {(trace.retryCount ?? 0) > 0 ? (
-                        <Badge tone="warning">重试 {trace.retryCount} 次</Badge>
+                        <Badge tone="warning">
+                            {t('重试 {count} 次', { count: trace.retryCount! })}
+                        </Badge>
                     ) : null}
                     {(trace.resumeSegments?.length ?? 0) > 0 ? (
                         <span
@@ -502,7 +510,7 @@ function LogRunItemButton({
                             style={{ display: 'inline-flex' }}
                         >
                             <Badge tone="primary">
-                                续跑 {trace.resumeSegments!.length} 次
+                                {t('续跑 {count} 次', { count: trace.resumeSegments!.length })}
                             </Badge>
                         </span>
                     ) : null}
@@ -510,7 +518,10 @@ function LogRunItemButton({
                         <span title={trace.phase}>
                             {isScriptTrace
                                 ? getPlainPhaseLabel(trace.phase)
-                                : `${getPlainPhaseLabel(trace.phase)} · ${trace.toolSteps.length} 步`}
+                                : t('{phase} · {count} 步', {
+                                      phase: getPlainPhaseLabel(trace.phase),
+                                      count: trace.toolSteps.length,
+                                  })}
                         </span>
                         {hasSteps ? (
                             <span
@@ -530,7 +541,7 @@ function LogRunItemButton({
             {lorebookLabel ? (
                 <div
                     class="ag-row"
-                    title={`世界书：${lorebookLabel}`}
+                    title={t('世界书：{label}', { label: lorebookLabel })}
                     style={{
                         gap: '4px',
                         fontSize: '11px',
@@ -561,7 +572,7 @@ function LogRunItemButton({
                         marginTop: '2px',
                     }}
                 >
-                    来源：预设触发器
+                    {t('来源：预设触发器')}
                 </div>
             ) : null}
         </button>
@@ -606,8 +617,8 @@ function LogStepBranchButton({
             <span class="ag-log-step-meta">
                 {isStepRunning(step) ? (
                     <>
-                        <Badge tone="primary">运行中</Badge>
-                        <span class="ag-log-step-duration">执行中</span>
+                        <Badge tone="primary">{t('运行中')}</Badge>
+                        <span class="ag-log-step-duration">{t('执行中')}</span>
                     </>
                 ) : (
                     <>
@@ -673,7 +684,7 @@ function LogStepCardHeader({
                     <IconChevronRight size={14} />
                 </span>
                 <Badge tone={stepRunning ? 'primary' : step.ok ? 'success' : 'error'}>
-                    步骤 #{step.stepIndex + 1}
+                    {t('步骤 #{step}', { step: step.stepIndex + 1 })}
                 </Badge>
                 <span class="ag-mono" style={{ fontWeight: 700 }}>
                     {step.toolName}
@@ -708,7 +719,7 @@ function LogStepCardHeader({
                     <span
                         class="ag-mono"
                         data-log-step-ttft={String(ttftMs)}
-                        title="首字延迟 (TTFT)"
+                        title={t('首字延迟 (TTFT)')}
                         style={{
                             fontSize: '11px',
                             color: 'var(--muted-foreground)',
@@ -721,12 +732,12 @@ function LogStepCardHeader({
                 {stepRunning ? (
                     <Badge tone="primary">
                         <IconRefresh size={12} />
-                        <span>执行中</span>
+                        <span>{t('执行中')}</span>
                     </Badge>
                 ) : (
                     <Badge tone={step.ok ? 'success' : 'error'}>
                         {step.ok ? <IconCheck size={12} /> : <IconAlertTriangle size={12} />}
-                        <span>{step.ok ? '成功' : '失败'}</span>
+                        <span>{step.ok ? t('成功') : t('失败')}</span>
                     </Badge>
                 )}
                 <span
@@ -738,7 +749,9 @@ function LogStepCardHeader({
                         whiteSpace: 'nowrap',
                     }}
                 >
-                    {stepRunning ? '进行中...' : `执行 ${formatDurationMs(step.durationMs)}`}
+                    {stepRunning
+                        ? t('进行中...')
+                        : t('执行 {duration}', { duration: formatDurationMs(step.durationMs) })}
                 </span>
             </span>
         </button>
@@ -746,6 +759,8 @@ function LogStepCardHeader({
 }
 
 export function LogsView({ store, isMobile }: ConsoleViewProps) {
+    const { locale } = useI18n();
+    const phaseOptions = useMemo(() => getPhaseOptions(), [locale]);
     const traces = useStoreSlice(store, (s) => s.traces);
     const deepLink = useStoreSlice(store, (s) => s.deepLink);
 
@@ -787,7 +802,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             await store.refreshTraces();
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`刷新日志失败：${msg}`, 'error');
+            store.pushToast(t('刷新日志失败：{error}', { error: msg }), 'error');
         } finally {
             setRefreshing(false);
         }
@@ -1076,10 +1091,10 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             setSelectedRunId(null);
             setHighlightedStepKey(null);
             setExpandedRunId(null);
-            store.pushToast('已清空内存运行日志', 'warning');
+            store.pushToast(t('已清空内存运行日志'), 'warning');
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`清空日志失败：${msg}`, 'error');
+            store.pushToast(t('清空日志失败：{error}', { error: msg }), 'error');
         }
     };
 
@@ -1087,7 +1102,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
         const json = formatJsonBlock(value);
         const ok = await copyTextToClipboard(json);
         store.pushToast(
-            ok ? `已复制 ${label} 到剪贴板` : '剪贴板不可用，复制失败',
+            ok ? t('已复制 {label} 到剪贴板', { label }) : t('剪贴板不可用，复制失败'),
             ok ? 'success' : 'warning',
         );
     };
@@ -1095,7 +1110,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
     const handleCopyPlainText = async (label: string, text: string) => {
         const ok = await copyTextToClipboard(text);
         store.pushToast(
-            ok ? `已复制 ${label} 到剪贴板` : '剪贴板不可用，复制失败',
+            ok ? t('已复制 {label} 到剪贴板', { label }) : t('剪贴板不可用，复制失败'),
             ok ? 'success' : 'warning',
         );
     };
@@ -1109,7 +1124,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             if (store.services.stopTrace) {
                 const stopped = await store.services.stopTrace(trace);
                 store.pushToast(
-                    stopped ? '已发送停止信号' : '当前任务已结束或无法停止',
+                    stopped ? t('已发送停止信号') : t('当前任务已结束或无法停止'),
                     'warning',
                 );
                 if (stopped) {
@@ -1123,11 +1138,11 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                 await store.cancelBackgroundTask(trace.taskId);
                 await store.refreshTraces().catch(() => {});
             } else {
-                store.pushToast('当前运行时不支持停止该运行任务', 'warning');
+                store.pushToast(t('当前运行时不支持停止该运行任务'), 'warning');
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`停止运行失败：${msg}`, 'error');
+            store.pushToast(t('停止运行失败：{error}', { error: msg }), 'error');
         } finally {
             setStoppingRunId((prev) => (prev === trace.runId ? null : prev));
         }
@@ -1151,8 +1166,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             } else {
                 store.pushToast(
                     options?.rollbackLastToolRound
-                        ? '当前运行时不支持回退工具轮并重试'
-                        : '当前运行时不支持断点继续',
+                        ? t('当前运行时不支持回退工具轮并重试')
+                        : t('当前运行时不支持断点继续'),
                     'warning',
                 );
             }
@@ -1160,8 +1175,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             const msg = error instanceof Error ? error.message : String(error);
             store.pushToast(
                 options?.rollbackLastToolRound
-                    ? `回退并重试失败：${msg}`
-                    : `继续执行失败：${msg}`,
+                    ? t('回退并重试失败：{error}', { error: msg })
+                    : t('继续执行失败：{error}', { error: msg }),
                 'error',
             );
         } finally {
@@ -1195,7 +1210,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                 );
                 await store.refreshTraces().catch(() => {});
             } else {
-                store.pushToast('当前运行时不支持整轮重试', 'warning');
+                store.pushToast(t('当前运行时不支持整轮重试'), 'warning');
                 return;
             }
             const newestTrace = store
@@ -1213,7 +1228,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`重试失败：${msg}`, 'error');
+            store.pushToast(t('重试失败：{error}', { error: msg }), 'error');
         } finally {
             setContinuingRunId((prev) => (prev === trace.runId ? null : prev));
         }
@@ -1255,7 +1270,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`重新运行触发器失败：${msg}`, 'error');
+            store.pushToast(t('重新运行触发器失败：{error}', { error: msg }), 'error');
         } finally {
             setRerunningRunId((prev) => (prev === trace.runId ? null : prev));
         }
@@ -1283,14 +1298,17 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             .filter(Boolean)[0];
 
         return {
-            ariaLabel: `日志 #${trace.target.messageId} ${trace.agentName} 操作菜单`,
+            ariaLabel: t('日志 #{messageId} {agentName} 操作菜单', {
+                messageId: trace.target.messageId,
+                agentName: trace.agentName,
+            }),
             headerLabel: `#${trace.target.messageId}#${trace.target.swipeId} · ${trace.agentName}`,
             items: [
                 ...(isRunning
                     ? [
                           {
                               id: 'stop_trace',
-                              label: '取消 / 停止运行',
+                              label: t('取消 / 停止运行'),
                               icon: <IconStop size={14} />,
                               danger: true,
                               disabled: stoppingRunId === trace.runId,
@@ -1301,15 +1319,15 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                       ? [
                             {
                                 id: 'continue_trace',
-                                label: '从断点继续',
+                                label: t('从断点继续'),
                                 icon: <IconPlay size={14} />,
                                 disabled: continuingRunId !== null || rerunningRunId !== null,
                                 onSelect: () => void handleContinueTrace(trace),
                             },
                             {
                                 id: 'rollback_retry',
-                                label: '回退并重试',
-                                description: '回退最近 1 轮工具调用后继续',
+                                label: t('回退并重试'),
+                                description: t('回退最近 1 轮工具调用后继续'),
                                 icon: <IconUndo size={14} />,
                                 disabled:
                                     !canRollback
@@ -1322,7 +1340,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             },
                             {
                                 id: 'retry_trace',
-                                label: '从头重试',
+                                label: t('从头重试'),
                                 icon: <IconRefresh size={14} />,
                                 danger: true,
                                 disabled: continuingRunId !== null || rerunningRunId !== null,
@@ -1333,7 +1351,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                         ? [
                               {
                                   id: 'rerun_after',
-                                  label: trace.triggerId ? '重跑此触发器' : '重跑后置触发',
+                                  label: trace.triggerId ? t('重跑此触发器') : t('重跑后置触发'),
                                   icon: <IconRefresh size={14} />,
                                   disabled: rerunningRunId !== null || continuingRunId !== null,
                                   onSelect: () => void handleRerunTrace(trace),
@@ -1342,7 +1360,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                         : []),
                 {
                     id: 'view_steps',
-                    label: '查看步骤详情',
+                    label: t('查看步骤详情'),
                     icon: <IconEye size={14} />,
                     separatorBefore: isRunning || isRecoverable || isCompletedAfter,
                     onSelect: () => {
@@ -1354,7 +1372,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                 },
                 {
                     id: 'view_raw',
-                    label: '查看原始 JSON',
+                    label: t('查看原始 JSON'),
                     icon: <IconCode size={14} />,
                     onSelect: () => {
                         setSelectedRunId(trace.runId);
@@ -1365,8 +1383,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                 {
                     id: 'filter_floor',
                     label: isFilteredToFloor
-                        ? '显示全部楼层'
-                        : `只看楼层 #${trace.target.messageId}`,
+                        ? t('显示全部楼层')
+                        : t('只看楼层 #{messageId}', { messageId: trace.target.messageId }),
                     icon: <IconFilter size={14} />,
                     onSelect: () => setMessageFilter(isFilteredToFloor ? 'all' : floorStr),
                 },
@@ -1374,28 +1392,28 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     ? [
                           {
                               id: 'copy_error',
-                              label: '复制报错信息',
+                              label: t('复制报错信息'),
                               icon: <IconCopy size={14} />,
                               separatorBefore: true,
                               onSelect: () =>
-                                  void handleCopyPlainText('报错信息', trace.error ?? ''),
+                                  void handleCopyPlainText(t('报错信息'), trace.error ?? ''),
                           },
                       ]
                     : []),
                 {
                     id: 'copy_snapshot',
-                    label: '复制完整快照 JSON',
+                    label: t('复制完整快照 JSON'),
                     icon: <IconCopy size={14} />,
                     separatorBefore: !trace.error,
                     onSelect: () =>
                         void handleCopyPayload(
-                            '完整运行快照 JSON',
+                            t('完整运行快照 JSON'),
                             buildTraceSnapshotPayload(trace),
                         ),
                 },
                 {
                     id: 'goto_agent',
-                    label: '跳转到智能体配置',
+                    label: t('跳转到智能体配置'),
                     icon: <IconBot size={14} />,
                     separatorBefore: true,
                     onSelect: () =>
@@ -1405,7 +1423,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     ? [
                           {
                               id: 'goto_trigger',
-                              label: '跳转到自动任务配置',
+                              label: t('跳转到自动任务配置'),
                               icon: <IconGitBranch size={14} />,
                               onSelect: () =>
                                   store.openConsole('pipeline', { triggerId: firstTriggerId }),
@@ -1423,14 +1441,17 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
     ): ContextMenuDescriptor => {
         const argPath = extractPathFromStepArgs(step.args);
         return {
-            ariaLabel: `工具步骤 #${step.stepIndex + 1} ${step.toolName} 操作菜单`,
+            ariaLabel: t('工具步骤 #{step} {toolName} 操作菜单', {
+                step: step.stepIndex + 1,
+                toolName: step.toolName,
+            }),
             headerLabel: `#${step.stepIndex + 1} ${step.toolName}`,
             items: [
                 ...(stepKey
                     ? [
                           {
                               id: 'locate_step',
-                              label: '定位到此步骤',
+                              label: t('定位到此步骤'),
                               icon: <IconEye size={14} />,
                               onSelect: () => handleSelectStep(trace.runId, stepKey),
                           },
@@ -1438,31 +1459,38 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     : []),
                 {
                     id: 'copy_args',
-                    label: '复制调用参数 (Args)',
+                    label: t('复制调用参数 (Args)'),
                     icon: <IconCopy size={14} />,
                     separatorBefore: Boolean(stepKey),
-                    onSelect: () => void handleCopyPayload(`${step.toolName} 参数`, step.args),
+                    onSelect: () =>
+                        void handleCopyPayload(
+                            t('{toolName} 参数', { toolName: step.toolName }),
+                            step.args,
+                        ),
                 },
                 {
                     id: 'copy_result',
-                    label: '复制返回结果 (Result)',
+                    label: t('复制返回结果 (Result)'),
                     icon: <IconCopy size={14} />,
                     onSelect: () =>
-                        void handleCopyPayload(`${step.toolName} 返回结果`, step.result),
+                        void handleCopyPayload(
+                            t('{toolName} 返回结果', { toolName: step.toolName }),
+                            step.result,
+                        ),
                 },
                 {
                     id: 'copy_tool_name',
-                    label: '复制工具名称',
+                    label: t('复制工具名称'),
                     icon: <IconCopy size={14} />,
-                    onSelect: () => void handleCopyPlainText('工具名称', step.toolName),
+                    onSelect: () => void handleCopyPlainText(t('工具名称'), step.toolName),
                 },
                 ...(argPath
                     ? [
                           {
                               id: 'open_path',
                               label: argPath.startsWith('/side/')
-                                  ? '在「暗线笔记」中打开'
-                                  : '在「文件与变量」中打开',
+                                  ? t('在「暗线笔记」中打开')
+                                  : t('在「文件与变量」中打开'),
                               icon: <IconFolder size={14} />,
                               separatorBefore: true,
                               onSelect: () => {
@@ -1496,7 +1524,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                         active={messageFilter === 'all'}
                         onClick={() => setMessageFilter('all')}
                     >
-                        全部楼层
+                        {t('全部楼层')}
                     </Button>
                     {distinctFloors.slice(0, 6).map((floor) => {
                         const floorStr = String(floor);
@@ -1519,8 +1547,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                         size="sm"
                         variant="ghost"
                         icon={<IconRefresh size={14} />}
-                        ariaLabel="刷新日志"
-                        title="刷新日志"
+                        ariaLabel={t('刷新日志')}
+                        title={t('刷新日志')}
                         loading={refreshing}
                         onClick={() => void handleRefresh()}
                     />
@@ -1529,8 +1557,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             size="sm"
                             variant="danger"
                             icon={<IconTrash size={14} />}
-                            ariaLabel="清空日志"
-                            title="清空日志"
+                            ariaLabel={t('清空日志')}
+                            title={t('清空日志')}
                             onClick={() => void handleClearTraces()}
                         />
                     ) : null}
@@ -1541,14 +1569,14 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                 <TextInput
                     type="search"
                     value={messageFilter === 'all' ? '' : messageFilter}
-                    placeholder="按楼层号过滤 (如 12)"
-                    ariaLabel="按消息楼层 ID 过滤"
+                    placeholder={t('按楼层号过滤 (如 12)')}
+                    ariaLabel={t('按消息楼层 ID 过滤')}
                     onInput={(val) => setMessageFilter(val.trim() ? val : 'all')}
                 />
                 <SelectInput<PhaseFilter>
-                    ariaLabel="按执行时机过滤"
+                    ariaLabel={t('按执行时机过滤')}
                     value={phaseFilter}
-                    options={PHASE_OPTIONS}
+                    options={phaseOptions}
                     onChange={setPhaseFilter}
                 />
             </div>
@@ -1556,16 +1584,16 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             <TextInput
                 type="search"
                 value={searchQuery}
-                placeholder="全局搜索智能体 / 世界书 / 模型 / 工具名..."
-                ariaLabel="全局搜索生成日志"
+                placeholder={t('全局搜索智能体 / 世界书 / 模型 / 工具名...')}
+                ariaLabel={t('全局搜索生成日志')}
                 onInput={setSearchQuery}
             />
 
             {filteredTraces.length === 0 ? (
                 <EmptyState
                     icon={<IconTerminal size={20} />}
-                    title="暂无匹配的运行日志"
-                    description="请尝试切换楼层或时机筛选，或在聊天中生成一次回复。"
+                    title={t('暂无匹配的运行日志')}
+                    description={t('请尝试切换楼层或时机筛选，或在聊天中生成一次回复。')}
                 />
             ) : (
                 <div class="ag-list" style={{ padding: 0, gap: '8px' }}>
@@ -1653,27 +1681,29 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             || selectedTrace.status === 'aborted';
         const isCompletedAfterTurn =
             selectedTrace.phase === 'after_turn' && selectedTrace.status === 'completed';
-        const completedRerunLabel = selectedTrace.triggerId ? '重跑此触发器' : '重跑后置触发';
+        const completedRerunLabel = selectedTrace.triggerId
+            ? t('重跑此触发器')
+            : t('重跑后置触发');
         const canRollbackLastRound = Boolean(
             selectedTrace.hasRollbackableRound || selectedTrace.toolSteps.length > 0,
         );
         const recoveryMenuItems: SplitActionMenuItem[] = [
             {
                 id: 'rollback_retry',
-                label: '回退并重试',
-                description: '回退最近 1 轮工具调用及暂存状态后继续',
+                label: t('回退并重试'),
+                description: t('回退最近 1 轮工具调用及暂存状态后继续'),
                 icon: <IconUndo size={14} />,
                 disabled: !canRollbackLastRound,
                 title: canRollbackLastRound
-                    ? '回退最近 1 轮工具调用及暂存状态后继续'
-                    : '尚无已完成工具轮可回退',
+                    ? t('回退最近 1 轮工具调用及暂存状态后继续')
+                    : t('尚无已完成工具轮可回退'),
                 onClick: () =>
                     void handleContinueTrace(selectedTrace, { rollbackLastToolRound: true }),
             },
             {
                 id: 'retry',
-                label: '重试',
-                description: '清空断点，整轮从头重跑',
+                label: t('重试'),
+                description: t('清空断点，整轮从头重跑'),
                 icon: <IconRefresh size={14} />,
                 tone: 'danger',
                 onClick: () => void handleRetryTrace(selectedTrace),
@@ -1756,8 +1786,10 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                 >
                     <div class="ag-round-interlude-header">
                         <span class="ag-row-wrap" style={{ gap: '6px', minWidth: 0 }}>
-                            <Badge tone="neutral">第 {round.roundIndex + 1} 轮</Badge>
-                            <span>AI 推理</span>
+                            <Badge tone="neutral">
+                                {t('第 {round} 轮', { round: round.roundIndex + 1 })}
+                            </Badge>
+                            <span>{t('AI 推理')}</span>
                             {roundModelMeta ? (
                                 <span
                                     data-log-round-response-model={roundModelMeta.model}
@@ -1777,7 +1809,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                 <span
                                     class="ag-mono"
                                     data-log-round-ttft={String(roundTtftMs)}
-                                    title="首字延迟 (TTFT)"
+                                    title={t('首字延迟 (TTFT)')}
                                     style={{ whiteSpace: 'nowrap' }}
                                 >
                                     TTFT {formatDurationMs(roundTtftMs)}
@@ -1792,14 +1824,14 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                         <details class="ag-round-reasoning">
                             <summary>
                                 <IconChevronRight size={12} />
-                                <span>AI 思考过程（{reasoning.length} 字）</span>
+                                <span>{t('AI 思考过程（{count} 字）', { count: reasoning.length })}</span>
                             </summary>
                             <div>{reasoning}</div>
                         </details>
                     ) : null}
                     {content ? (
                         <div class="ag-round-content">
-                            <div class="ag-field-label">AI 中间说明</div>
+                            <div class="ag-field-label">{t('AI 中间说明')}</div>
                             <div>{content}</div>
                         </div>
                     ) : null}
@@ -1838,9 +1870,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             const rollbackSummary = seg.rolledBackToolSummary?.trim();
             const labelText = isRollback
                 ? rollbackSummary
-                    ? `↺ 已回滚上一拍工具（${rollbackSummary}）并从断点继续`
-                    : '↺ 已回滚上一拍工具并从断点继续'
-                : `↻ 从断点继续 · 已承接前序 ${seg.beforeStepIndex} 步`;
+                    ? `↺ ${t('已回滚上一拍工具（{summary}）并从断点继续', { summary: rollbackSummary })}`
+                    : `↺ ${t('已回滚上一拍工具并从断点继续')}`
+                : `↻ ${t('从断点继续 · 已承接前序 {count} 步', { count: seg.beforeStepIndex })}`;
             return (
                 <div
                     key={`${selectedTrace.runId}_resume_${segIndex}_${seg.beforeStepIndex}`}
@@ -1857,7 +1889,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     <span class="ag-log-resume-divider-label">{labelText}</span>
                     <span class="ag-log-resume-divider-meta">
                         {isRollback && seg.beforeStepIndex > 0 ? (
-                            <Badge tone="neutral">已承接前序 {seg.beforeStepIndex} 步</Badge>
+                            <Badge tone="neutral">
+                                {t('已承接前序 {count} 步', { count: seg.beforeStepIndex })}
+                            </Badge>
                         ) : null}
                         {seg.reason ? <Badge tone="neutral">{seg.reason}</Badge> : null}
                         {seg.resumedAt ? (
@@ -1888,14 +1922,16 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                     {isSelectedSuperseded ? (
                                         <Badge
                                             tone="neutral"
-                                            title="该楼层的此触发器已有更新的成功运行记录"
+                                            title={t('该楼层的此触发器已有更新的成功运行记录')}
                                         >
-                                            已重跑
+                                            {t('已重跑')}
                                         </Badge>
                                     ) : null}
                                     {(selectedTrace.retryCount ?? 0) > 0 ? (
                                         <Badge tone="warning">
-                                            自动重试 {selectedTrace.retryCount} 次
+                                            {t('自动重试 {count} 次', {
+                                                count: selectedTrace.retryCount!,
+                                            })}
                                         </Badge>
                                     ) : null}
                                     {resumeSegments.length > 0 ? (
@@ -1904,7 +1940,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             style={{ display: 'inline-flex' }}
                                         >
                                             <Badge tone="primary">
-                                                续跑 {resumeSegments.length} 次
+                                                {t('续跑 {count} 次', {
+                                                    count: resumeSegments.length,
+                                                })}
                                             </Badge>
                                         </span>
                                     ) : null}
@@ -1931,13 +1969,13 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                     {headerTtftMs !== undefined ? (
                                         <span
                                             data-log-header-ttft={String(headerTtftMs)}
-                                            title="首字延迟 (TTFT)"
+                                            title={t('首字延迟 (TTFT)')}
                                             style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
                                         >
                                             <Badge
                                                 tone="neutral"
                                                 className="ag-mono"
-                                                title="首字延迟 (TTFT)"
+                                                title={t('首字延迟 (TTFT)')}
                                             >
                                                 TTFT {formatDurationMs(headerTtftMs)}
                                             </Badge>
@@ -1947,7 +1985,12 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                         <Badge tone="neutral">{selectedTrace.triggerLabel}</Badge>
                                     ) : null}
                                     {selectedLorebookLabel ? (
-                                        <Badge tone="neutral" title={`世界书：${selectedLorebookLabel}`}>
+                                        <Badge
+                                            tone="neutral"
+                                            title={t('世界书：{label}', {
+                                                label: selectedLorebookLabel,
+                                            })}
+                                        >
                                             <IconBookOpen size={12} />
                                             <span
                                                 style={{
@@ -1957,13 +2000,19 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                     whiteSpace: 'nowrap',
                                                 }}
                                             >
-                                                世界书：{selectedLorebookLabel}
+                                                {t('世界书：{label}', {
+                                                    label: selectedLorebookLabel,
+                                                })}
                                             </span>
                                         </Badge>
                                     ) : selectedTrace.triggerSource === 'preset' ? (
-                                        <Badge tone="neutral">来源：预设触发器</Badge>
+                                        <Badge tone="neutral">{t('来源：预设触发器')}</Badge>
                                     ) : null}
-                                    <span>开始：{formatTimestamp(selectedTrace.startedAt)}</span>
+                                    <span>
+                                        {t('开始：{time}', {
+                                            time: formatTimestamp(selectedTrace.startedAt),
+                                        })}
+                                    </span>
                                 </div>
                             </div>
 
@@ -1974,25 +2023,25 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                         variant="danger"
                                         icon={<IconStop size={14} />}
                                         loading={stoppingRunId === selectedTrace.runId}
-                                        ariaLabel="停止运行"
-                                        title="发送中断信号以停止当前运行"
+                                        ariaLabel={t('停止运行')}
+                                        title={t('发送中断信号以停止当前运行')}
                                         className="ag-log-stop-btn"
                                         onClick={() => void handleStopTrace(selectedTrace)}
                                     >
-                                        停止
+                                        {t('停止')}
                                     </Button>
                                 ) : isRecoverableStatus ? (
                                     <SplitActionButton
-                                        label="继续"
+                                        label={t('继续')}
                                         icon={<IconPlay size={14} />}
                                         variant={!isSelectedSuperseded ? 'primary' : 'secondary'}
                                         size="sm"
                                         disabled={
                                             continuingRunId !== null || rerunningRunId !== null
                                         }
-                                        ariaLabel="继续"
-                                        menuAriaLabel="更多恢复操作"
-                                        title="从断点继续执行当前回合"
+                                        ariaLabel={t('继续')}
+                                        menuAriaLabel={t('更多恢复操作')}
+                                        title={t('从断点继续执行当前回合')}
                                         className="ag-log-recovery-btn"
                                         onClick={() => void handleContinueTrace(selectedTrace)}
                                         menuItems={recoveryMenuItems}
@@ -2013,11 +2062,11 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                     </Button>
                                 ) : null}
                                 <SegmentedControl<DetailViewTab>
-                                    ariaLabel="日志详情视图"
+                                    ariaLabel={t('日志详情视图')}
                                     value={detailTab}
                                     options={[
-                                        { value: 'steps', label: '步骤详情' },
-                                        { value: 'raw', label: '原始 JSON' },
+                                        { value: 'steps', label: t('步骤详情') },
+                                        { value: 'raw', label: t('原始 JSON') },
                                     ]}
                                     onChange={setDetailTab}
                                 />
@@ -2026,10 +2075,13 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                     variant="secondary"
                                     icon={<IconCopy size={14} />}
                                     onClick={() =>
-                                        void handleCopyPayload('完整运行快照 JSON', fullSnapshotPayload)
+                                        void handleCopyPayload(
+                                            t('完整运行快照 JSON'),
+                                            fullSnapshotPayload,
+                                        )
                                     }
                                 >
-                                    复制完整 JSON
+                                    {t('复制完整 JSON')}
                                 </Button>
                             </div>
                         </div>
@@ -2039,7 +2091,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     {isScriptTrace ? (
                         <div class="ag-card">
                             <div class="ag-card-body">
-                                <div class="ag-field-label">总耗时</div>
+                                <div class="ag-field-label">{t('总耗时')}</div>
                                 <div
                                     class="ag-mono"
                                     style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}
@@ -2052,7 +2104,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                         <div class="ag-grid-4">
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">输入字数 (Tokens)</div>
+                                    <div class="ag-field-label">{t('输入字数 (Tokens)')}</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}
@@ -2070,7 +2122,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             >
                                 <div class="ag-card-body">
                                     <div class="ag-field-label" style={{ color: 'var(--success)' }}>
-                                        缓存命中 ({hitRate.toFixed(1)}%)
+                                        {t('缓存命中 ({rate}%)', { rate: hitRate.toFixed(1) })}
                                     </div>
                                     <div
                                         class="ag-mono"
@@ -2088,7 +2140,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">输出字数 (Tokens)</div>
+                                    <div class="ag-field-label">{t('输出字数 (Tokens)')}</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}
@@ -2100,7 +2152,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">总耗时</div>
+                                    <div class="ag-field-label">{t('总耗时')}</div>
                                     <div
                                         class="ag-mono"
                                         style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}
@@ -2121,19 +2173,29 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                 </div>
                                 {!isScriptTrace && (selectedTrace.retryCount ?? 0) > 0 ? (
                                     <div style={{ fontSize: '12px', opacity: 0.9 }}>
-                                        已自动重试 {selectedTrace.retryCount}
-                                        {selectedTrace.roundMaxRetries !== undefined
-                                            ? `/${selectedTrace.roundMaxRetries}`
-                                            : ''}
-                                        {' '}次后仍失败（可在「API 连接」中调整单拍自动重试次数
                                         {isRecoverableStatus
-                                            ? '，或点击上方「继续 / 重试」手动恢复'
-                                            : ''}
-                                        ）。
+                                            ? t(
+                                                  '已自动重试 {attempts} 次后仍失败（可在「API 连接」中调整单拍自动重试次数，或点击上方「继续 / 重试」手动恢复）。',
+                                                  {
+                                                      attempts:
+                                                          selectedTrace.roundMaxRetries !== undefined
+                                                              ? `${selectedTrace.retryCount}/${selectedTrace.roundMaxRetries}`
+                                                              : String(selectedTrace.retryCount),
+                                                  },
+                                              )
+                                            : t(
+                                                  '已自动重试 {attempts} 次后仍失败（可在「API 连接」中调整单拍自动重试次数）。',
+                                                  {
+                                                      attempts:
+                                                          selectedTrace.roundMaxRetries !== undefined
+                                                              ? `${selectedTrace.retryCount}/${selectedTrace.roundMaxRetries}`
+                                                              : String(selectedTrace.retryCount),
+                                                  },
+                                              )}
                                     </div>
                                 ) : !isScriptTrace && selectedTrace.roundMaxRetries === 0 ? (
                                     <div style={{ fontSize: '12px', opacity: 0.9 }}>
-                                        当前连接的单拍自动重试次数为 0，未执行自动重试。
+                                        {t('当前连接的单拍自动重试次数为 0，未执行自动重试。')}
                                     </div>
                                 ) : null}
                             </div>
@@ -2146,7 +2208,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                 <div class="ag-card" data-log-retry-history={selectedTrace.runId}>
                                     <div class="ag-card-header">
                                         <span class="ag-card-title">
-                                            自动重试记录 ({selectedTrace.retryEvents.length})
+                                            {t('自动重试记录 ({count})', {
+                                                count: selectedTrace.retryEvents.length,
+                                            })}
                                         </span>
                                     </div>
                                     <div class="ag-card-body ag-stack-v" style={{ gap: '8px' }}>
@@ -2163,7 +2227,10 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                     <div class="ag-row-wrap" style={{ gap: '6px' }}>
                                                         <Badge tone="neutral">Round #{ev.round}</Badge>
                                                         <Badge tone="warning">
-                                                            第 {ev.attempt}/{ev.maxAttempts} 次
+                                                            {t('第 {attempt}/{max} 次', {
+                                                                attempt: ev.attempt,
+                                                                max: ev.maxAttempts,
+                                                            })}
                                                         </Badge>
                                                         <span class="ag-mono" style={{ fontWeight: 600 }}>
                                                             {ev.reason}
@@ -2179,7 +2246,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                             </Badge>
                                                         ) : null}
                                                         {ev.hasReasoning ? (
-                                                            <Badge tone="primary">含思考内容</Badge>
+                                                            <Badge tone="primary">{t('含思考内容')}</Badge>
                                                         ) : null}
                                                     </div>
                                                     <span
@@ -2189,8 +2256,10 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                             color: 'var(--muted-foreground)',
                                                         }}
                                                     >
-                                                        等待 {formatDurationMs(ev.delayMs)} ·{' '}
-                                                        {formatTimestamp(ev.timestamp)}
+                                                        {t('等待 {delay} · {time}', {
+                                                            delay: formatDurationMs(ev.delayMs),
+                                                            time: formatTimestamp(ev.timestamp),
+                                                        })}
                                                     </span>
                                                 </div>
                                             </div>
@@ -2203,10 +2272,10 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                 <>
                                     <div class="ag-banner ag-banner-neutral">
                                         {isScriptTrace
-                                            ? '纯脚本触发器运行（无 LLM 生成步骤）。'
+                                            ? t('纯脚本触发器运行（无 LLM 生成步骤）。')
                                             : selectedTrace.status === 'running'
-                                                ? '运行中，正在等待模型响应或工具调用...'
-                                                : '本轮运行未调用工具（纯文本推理/输出）。'}
+                                                ? t('运行中，正在等待模型响应或工具调用...')
+                                                : t('本轮运行未调用工具（纯文本推理/输出）。')}
                                     </div>
                                     {trailingResumeSegments.map(({ seg, segIndex }) =>
                                         renderResumeDivider(seg, segIndex),
@@ -2241,7 +2310,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                 data-log-steps-toolbar={selectedTrace.runId}
                                             >
                                                 <span class="ag-field-label">
-                                                    工具调用步骤 ({selectedTrace.toolSteps.length})
+                                                    {t('工具调用步骤 ({count})', {
+                                                        count: selectedTrace.toolSteps.length,
+                                                    })}
                                                 </span>
                                                 <div class="ag-row" style={{ gap: '6px' }}>
                                                     <Button
@@ -2252,7 +2323,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                             handleExpandAllSteps(selectedTrace)
                                                         }
                                                     >
-                                                        全部展开
+                                                        {t('全部展开')}
                                                     </Button>
                                                     <Button
                                                         size="sm"
@@ -2262,7 +2333,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                             handleCollapseAllSteps(selectedTrace)
                                                         }
                                                     >
-                                                        全部折叠
+                                                        {t('全部折叠')}
                                                     </Button>
                                                 </div>
                                             </div>
@@ -2333,19 +2404,23 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                                         marginBottom: '4px',
                                                                     }}
                                                                 >
-                                                                    <span class="ag-field-label" title="args">传入参数</span>
+                                                                    <span class="ag-field-label" title="args">
+                                                                        {t('传入参数')}
+                                                                    </span>
                                                                     <Button
                                                                         size="sm"
                                                                         variant="ghost"
                                                                         icon={<IconCopy size={13} />}
                                                                         onClick={() =>
                                                                             void handleCopyPayload(
-                                                                                `${step.toolName} 参数`,
+                                                                                t('{toolName} 参数', {
+                                                                                    toolName: step.toolName,
+                                                                                }),
                                                                                 step.args,
                                                                             )
                                                                         }
                                                                     >
-                                                                        复制参数
+                                                                        {t('复制参数')}
                                                                     </Button>
                                                                 </div>
                                                                 <pre class="ag-pre">{formatJsonBlock(step.args)}</pre>
@@ -2359,29 +2434,38 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                                         marginBottom: '4px',
                                                                     }}
                                                                 >
-                                                                    <span class="ag-field-label" title="result">返回结果</span>
+                                                                    <span class="ag-field-label" title="result">
+                                                                        {t('返回结果')}
+                                                                    </span>
                                                                     <Button
                                                                         size="sm"
                                                                         variant="ghost"
                                                                         icon={<IconCopy size={13} />}
                                                                         onClick={() =>
                                                                             void handleCopyPayload(
-                                                                                `${step.toolName} 返回结果`,
+                                                                                t('{toolName} 返回结果', {
+                                                                                    toolName: step.toolName,
+                                                                                }),
                                                                                 step.result,
                                                                             )
                                                                         }
                                                                     >
-                                                                        复制返回
+                                                                        {t('复制返回')}
                                                                     </Button>
                                                                 </div>
                                                                 <pre class="ag-pre">
-                                                                    {step.result || (stepRunning ? '工具执行中，等待返回结果...' : '(空)')}
+                                                                    {step.result
+                                                                        || (stepRunning
+                                                                            ? t('工具执行中，等待返回结果...')
+                                                                            : t('(空)'))}
                                                                 </pre>
                                                             </div>
 
                                                             {step.error ? (
                                                                 <div class="ag-banner ag-banner-error ag-mono">
-                                                                    错误：{step.error}
+                                                                    {t('错误：{error}', {
+                                                                        error: step.error,
+                                                                    })}
                                                                 </div>
                                                             ) : null}
                                                         </div>
@@ -2406,9 +2490,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             <span class="ag-card-title">
                                                 {finalFinishRound
                                                     ? resolvedSummary
-                                                        ? '结束回合 · AI 输出摘要'
-                                                        : '结束回合'
-                                                    : 'AI 输出摘要'}
+                                                        ? t('结束回合 · AI 输出摘要')
+                                                        : t('结束回合')
+                                                    : t('AI 输出摘要')}
                                             </span>
                                             {finishModelMeta ? (
                                                 <span
@@ -2428,13 +2512,13 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             {finishTtftMs !== undefined ? (
                                                 <span
                                                     data-log-finish-ttft={String(finishTtftMs)}
-                                                    title="结束回合首字延迟 (TTFT)"
+                                                    title={t('结束回合首字延迟 (TTFT)')}
                                                     style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
                                                 >
                                                     <Badge
                                                         tone="neutral"
                                                         className="ag-mono"
-                                                        title="结束回合首字延迟 (TTFT)"
+                                                        title={t('结束回合首字延迟 (TTFT)')}
                                                     >
                                                         TTFT {formatDurationMs(finishTtftMs)}
                                                     </Badge>
@@ -2448,12 +2532,12 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                 icon={<IconCopy size={13} />}
                                                 onClick={() =>
                                                     void handleCopyPlainText(
-                                                        'AI 输出摘要',
+                                                        t('AI 输出摘要'),
                                                         resolvedSummary,
                                                     )
                                                 }
                                             >
-                                                复制正文
+                                                {t('复制正文')}
                                             </Button>
                                         ) : null}
                                     </div>
@@ -2480,7 +2564,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             </pre>
                                         ) : (
                                             <div class="ag-field-hint">
-                                                本轮已正常结束（无额外正文摘要）。
+                                                {t('本轮已正常结束（无额外正文摘要）。')}
                                             </div>
                                         )}
                                     </div>
@@ -2492,11 +2576,18 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             <div class="ag-card">
                                 <div class="ag-card-header">
                                     <div class="ag-card-headings">
-                                        <span class="ag-card-title">发送给 AI 的完整消息 (messages)</span>
+                                        <span class="ag-card-title">
+                                            {t('发送给 AI 的完整消息 (messages)')}
+                                        </span>
                                         <span class="ag-card-subtitle">
                                             {selectedTrace.requestSnapshot
-                                                ? `${selectedTrace.requestSnapshot.messages.length} 条消息 · 缓存断点: ${JSON.stringify(selectedTrace.requestSnapshot.cacheBreakpoints ?? [])}`
-                                                : '本次运行未采集请求消息快照'}
+                                                ? t('{count} 条消息 · 缓存断点: {breakpoints}', {
+                                                      count: selectedTrace.requestSnapshot.messages.length,
+                                                      breakpoints: JSON.stringify(
+                                                          selectedTrace.requestSnapshot.cacheBreakpoints ?? [],
+                                                      ),
+                                                  })
+                                                : t('本次运行未采集请求消息快照')}
                                         </span>
                                     </div>
                                     <Button
@@ -2510,7 +2601,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             )
                                         }
                                     >
-                                        复制 messages
+                                        {t('复制 messages')}
                                     </Button>
                                 </div>
                                 <div class="ag-card-body">
@@ -2525,10 +2616,14 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                             <div class="ag-card">
                                 <div class="ag-card-header">
                                     <div class="ag-card-headings">
-                                        <span class="ag-card-title">工具调用与工具列表快照 (tool_calls)</span>
+                                        <span class="ag-card-title">
+                                            {t('工具调用与工具列表快照 (tool_calls)')}
+                                        </span>
                                         <span class="ag-card-subtitle">
-                                            步骤调用 {extractedCalls.fromSteps.length} 次 · 已注册工具{' '}
-                                            {selectedTrace.requestSnapshot?.tools?.length ?? 0} 个
+                                            {t('步骤调用 {steps} 次 · 已注册工具 {tools} 个', {
+                                                steps: extractedCalls.fromSteps.length,
+                                                tools: selectedTrace.requestSnapshot?.tools?.length ?? 0,
+                                            })}
                                         </span>
                                     </div>
                                     <Button
@@ -2543,7 +2638,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             })
                                         }
                                     >
-                                        复制 tool_calls
+                                        {t('复制 tool_calls')}
                                     </Button>
                                 </div>
                                 <div class="ag-card-body">
@@ -2571,10 +2666,10 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             detailTitle={
                 selectedTrace
                     ? `#${selectedTrace.target.messageId} · ${selectedTrace.agentName}`
-                    : '运行详情'
+                    : t('运行详情')
             }
-            emptyDetailTitle="选择左侧运行记录"
-            emptyDetailDescription="查看输入输出字数、缓存命中率、工具调用步骤与原始请求 JSON。"
+            emptyDetailTitle={t('选择左侧运行记录')}
+            emptyDetailDescription={t('查看输入输出字数、缓存命中率、工具调用步骤与原始请求 JSON。')}
             master={masterPane}
             detail={detailPane}
         />

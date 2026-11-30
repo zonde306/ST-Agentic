@@ -1,23 +1,28 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { Button } from '@/ui/components';
 import { IconRefresh } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import type { ConsoleViewProps, SideGenSubTab } from '@/ui/store';
 import { CluesManagerPane } from './CluesManagerPane';
 import { SdkPlaygroundPane } from './SdkPlaygroundPane';
 import { SideSessionsPane } from './SideSessionsPane';
 import { formatErrorMessage, useSideGenStoreSlice } from './sidegen-helpers';
 
-const SUB_TABS: readonly { id: SideGenSubTab; label: string }[] = [
-    { id: 'clues', label: '暗线笔记 (/side/*)' },
-    { id: 'sessions', label: '支线对话' },
-    { id: 'sdk', label: '接口调试' },
-];
+function getSubTabs(): readonly { id: SideGenSubTab; label: string }[] {
+    return [
+        { id: 'clues', label: t('暗线笔记 (/side/*)') },
+        { id: 'sessions', label: t('支线对话') },
+        { id: 'sdk', label: t('接口调试') },
+    ];
+}
 
 /**
  * SideGen Off-Mainline Sessions & `/side/*` Clues Console View (`sidegen` tab).
  * Registered into the console view registry via `registerSideGenView()`.
  */
 export function SideGenView({ store, isMobile }: ConsoleViewProps) {
+    const { locale } = useI18n();
+    const subTabs = useMemo(() => getSubTabs(), [locale]);
     const sideGenSubTab = useSideGenStoreSlice(store, (s) => s.sideGenSubTab);
     const sideCluesCount = useSideGenStoreSlice(store, (s) => s.sideClues.length);
     const sideSessionsCount = useSideGenStoreSlice(store, (s) => s.sideSessions.length);
@@ -29,7 +34,7 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
         async (showToastOnDone = false) => {
             if (!store.getSideGenRuntime()) {
                 if (showToastOnDone) {
-                    store.pushToast('支线运行时未连接，展示当前缓存数据', 'primary');
+                    store.pushToast(t('支线运行时未连接，展示当前缓存数据'), 'primary');
                 }
                 return;
             }
@@ -37,10 +42,13 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
             try {
                 await store.refreshSideGenState(activeTarget);
                 if (showToastOnDone) {
-                    store.pushToast('已刷新暗线笔记与支线对话', 'success');
+                    store.pushToast(t('已刷新暗线笔记与支线对话'), 'success');
                 }
             } catch (err) {
-                store.pushToast(`刷新支线数据失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('刷新支线数据失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
             } finally {
                 setRefreshing(false);
             }
@@ -59,9 +67,9 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
                 <div
                     class="ag-side-tabs ag-no-scrollbar ag-min-w-0"
                     role="tablist"
-                    aria-label="支线对话与暗线子视图"
+                    aria-label={t('支线对话与暗线子视图')}
                 >
-                    {SUB_TABS.map((tab) => {
+                    {subTabs.map((tab) => {
                         const isActive = sideGenSubTab === tab.id;
                         const count =
                             tab.id === 'clues'
@@ -89,16 +97,17 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
                 <div class="ag-row" style={{ gap: '8px', flexShrink: 0, maxWidth: '50%' }}>
                     {!isMobile ? (
                         <span class="ag-side-subbar-hint">
-                            角色卡脚本可通过{' '}
-                            <code class="ag-mono">Agentic.sideGen</code> 调用支线对话
+                            {t('角色卡脚本可通过')}{' '}
+                            <code class="ag-mono">Agentic.sideGen</code>{' '}
+                            {t('调用支线对话')}
                         </span>
                     ) : null}
                     <Button
                         variant="ghost"
                         size="sm"
                         loading={refreshing}
-                        ariaLabel="刷新暗线笔记与支线对话"
-                        title="刷新暗线笔记与支线对话"
+                        ariaLabel={t('刷新暗线笔记与支线对话')}
+                        title={t('刷新暗线笔记与支线对话')}
                         icon={<IconRefresh size={14} />}
                         onClick={() => {
                             void refreshData(true);

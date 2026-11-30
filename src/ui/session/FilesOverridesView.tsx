@@ -39,8 +39,8 @@ import type {
     FileOverrideItem,
 } from '@/ui/store';
 import { isChatBaseWorkspacePath, isInstructionIndexPath } from '@/core/vfs';
+import { t, useI18n } from '@/ui/i18n';
 import {
-    FILE_DESTINATION_SCOPE_OPTIONS,
     type FileDestinationScope,
     type FileTransferMode,
     type ResolveTargetResult,
@@ -49,6 +49,7 @@ import {
     canManageFileItem,
     collectExistingDirectories,
     executeFileTransfer,
+    getFileDestinationScopeOptions,
     inferScopeAndRelPath,
     replaceDirectoryKeepingBasename,
     resolveBasename,
@@ -68,27 +69,31 @@ import {
 type CategoryFilter = 'all' | FileOverrideCategory;
 type EditorViewMode = 'edit' | 'diff';
 
-const CATEGORY_FILTERS: readonly { id: CategoryFilter; label: string }[] = [
-    { id: 'all', label: '全部' },
-    { id: 'instructions', label: '规范与文档' },
-    { id: 'workspace', label: '工作区' },
-    { id: 'variables', label: '变量' },
-    { id: 'worldinfo', label: '世界书临时改动' },
-    { id: 'message', label: '输出 (/output.md)' },
-];
+function getCategoryFilters(): readonly { id: CategoryFilter; label: string }[] {
+    return [
+        { id: 'all', label: t('全部') },
+        { id: 'instructions', label: t('规范与文档') },
+        { id: 'workspace', label: t('工作区') },
+        { id: 'variables', label: t('变量') },
+        { id: 'worldinfo', label: t('世界书临时改动') },
+        { id: 'message', label: t('输出 (/output.md)') },
+    ];
+}
 
-const DEFAULT_AGENTS_MD_TEMPLATE = [
-    '# Agent 工作规范索引 (AGENTS.md)',
-    '',
-    '## 核心硬性规范（始终生效）',
-    '- 严格遵守世界观与角色设定，禁止抢写 {{user}} 的发言与内心想法。',
-    '- 输出前必须核对 `/state/variables.json` 中的最新状态并在 `/output.md` 保持格式一致。',
-    '',
-    '## 按需参考文档（仅在涉及对应场景时调用 read_file 读取）',
-    '- 文风与禁用词规范：`docs/writing-style.md`（若在本目录则对应 `/workspace/docs/writing-style.md`）',
-    '- 特殊战斗或数值判定：`docs/combat-rules.md`',
-    '',
-].join('\n');
+function getDefaultAgentsMdTemplate(): string {
+    return [
+        t('# Agent 工作规范索引 (AGENTS.md)'),
+        '',
+        t('## 核心硬性规范（始终生效）'),
+        t('- 严格遵守世界观与角色设定，禁止抢写 {{user}} 的发言与内心想法。'),
+        t('- 输出前必须核对 `/state/variables.json` 中的最新状态并在 `/output.md` 保持格式一致。'),
+        '',
+        t('## 按需参考文档（仅在涉及对应场景时调用 read_file 读取）'),
+        t('- 文风与禁用词规范：`docs/writing-style.md`（若在本目录则对应 `/workspace/docs/writing-style.md`）'),
+        t('- 特殊战斗或数值判定：`docs/combat-rules.md`'),
+        '',
+    ].join('\n');
+}
 
 function resolveMimeType(filePath: string): string {
     const lower = filePath.toLowerCase();
@@ -260,17 +265,17 @@ function FileOverrideRow({
                 >
                     {isInstructionIndexPath(item.path) ? (
                         <span style={{ flexShrink: 0 }}>
-                            <Badge tone="primary">索引</Badge>
+                            <Badge tone="primary">{t('索引')}</Badge>
                         </span>
                     ) : null}
                     {isTargetMatch ? (
                         <span style={{ flexShrink: 0 }}>
-                            <Badge tone="primary">定位</Badge>
+                            <Badge tone="primary">{t('定位')}</Badge>
                         </span>
                     ) : null}
                     {item.renderedOnlyOverride ? (
                         <span style={{ flexShrink: 0 }}>
-                            <Badge tone="warning">仅模板展开</Badge>
+                            <Badge tone="warning">{t('仅模板展开')}</Badge>
                         </span>
                     ) : null}
                     <Badge tone={item.overridden ? 'success' : 'neutral'} title={item.layerLabel}>
@@ -330,6 +335,9 @@ export function filterVisibleFileOverrideItems(
 }
 
 export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
+    const { locale } = useI18n();
+    const categoryFilters = useMemo(() => getCategoryFilters(), [locale]);
+    const destinationScopeOptions = useMemo(() => getFileDestinationScopeOptions(), [locale]);
     const deepLink = useStoreSlice(store, (s) => s.deepLink);
     const activeTarget = useStoreSlice(store, (s) => s.activeTarget);
 
@@ -409,7 +417,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 });
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
-                setErrorText(`加载文件与改动列表失败：${msg}`);
+                setErrorText(t('加载文件与改动列表失败：{error}', { error: msg }));
             } finally {
                 setLoading(false);
             }
@@ -561,17 +569,23 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 setItems(nextItems);
                 setDetailOpen(false);
                 setSelectedId((prev) => (prev === selectedItem.id ? (nextItems[0]?.id ?? null) : prev));
-                store.pushToast(`内容与世界书原文一致，已移出改动列表：${saved.path}`, 'primary');
+                store.pushToast(
+                    t('内容与世界书原文一致，已移出改动列表：{path}', { path: saved.path }),
+                    'primary',
+                );
                 return;
             }
             setItems((prev) =>
                 prev.map((item) => (item.id === selectedItem.id ? { ...item, ...saved } : item)),
             );
             setDraftContent(saved.content);
-            store.pushToast(`已保存至 ${saved.layerLabel}：${saved.path}`, 'success');
+            store.pushToast(
+                t('已保存至 {layer}：{path}', { layer: saved.layerLabel, path: saved.path }),
+                'success',
+            );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(`保存失败：${msg}`, 'error');
+            store.pushToast(t('保存失败：{error}', { error: msg }), 'error');
         } finally {
             setSaving(false);
         }
@@ -584,7 +598,9 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         const text = targetItem.id === selectedItem?.id ? draftContent : targetItem.content;
         const ok = await copyTextToClipboard(text);
         store.pushToast(
-            ok ? `已复制 ${targetItem.path} 内容到剪贴板` : '剪贴板不可用，复制失败',
+            ok
+                ? t('已复制 {path} 内容到剪贴板', { path: targetItem.path })
+                : t('剪贴板不可用，复制失败'),
             ok ? 'success' : 'warning',
         );
     };
@@ -592,7 +608,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
     const handleCopyPath = async (targetItem: FileOverrideItem) => {
         const ok = await copyTextToClipboard(targetItem.path);
         store.pushToast(
-            ok ? `已复制路径：${targetItem.path}` : '剪贴板不可用，复制失败',
+            ok ? t('已复制路径：{path}', { path: targetItem.path }) : t('剪贴板不可用，复制失败'),
             ok ? 'success' : 'warning',
         );
     };
@@ -605,14 +621,14 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         const filename = resolveBasename(targetItem.path);
         const ok = downloadTextFile(filename, text, resolveMimeType(targetItem.path));
         store.pushToast(
-            ok ? `已导出 ${filename}` : '当前环境不支持文件导出',
+            ok ? t('已导出 {filename}', { filename }) : t('当前环境不支持文件导出'),
             ok ? 'success' : 'warning',
         );
     };
 
     const handleExportBundle = () => {
         if (filteredItems.length === 0) {
-            store.pushToast('当前筛选结果为空，暂无可导出文件', 'warning');
+            store.pushToast(t('当前筛选结果为空，暂无可导出文件'), 'warning');
             return;
         }
         const bundle = {
@@ -632,7 +648,9 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             'application/json;charset=utf-8',
         );
         store.pushToast(
-            ok ? `已导出 ${filteredItems.length} 个文件打包 JSON` : '当前环境不支持文件导出',
+            ok
+                ? t('已导出 {count} 个文件打包 JSON', { count: filteredItems.length })
+                : t('当前环境不支持文件导出'),
             ok ? 'success' : 'warning',
         );
     };
@@ -664,7 +682,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             setSaving(true);
             setCreateError(null);
             const initialContent = isInstructionIndexPath(target.fullPath)
-                ? DEFAULT_AGENTS_MD_TEMPLATE
+                ? getDefaultAgentsMdTemplate()
                 : '';
             const saved = await store.services.saveFileOrOverride({
                 path: target.fullPath,
@@ -682,7 +700,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             setDetailOpen(true);
             setViewMode('edit');
             setCreateModalOpen(false);
-            store.pushToast(`已创建 ${saved.path}`, 'success');
+            store.pushToast(t('已创建 {path}', { path: saved.path }), 'success');
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             setCreateError(msg);
@@ -700,14 +718,14 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 setSelectedId(existing.id);
                 setDetailOpen(true);
                 setCreateModalOpen(false);
-                store.pushToast('已定位到现有的 /workspace/AGENTS.md', 'primary');
+                store.pushToast(t('已定位到现有的 /workspace/AGENTS.md'), 'primary');
                 return;
             }
             const saved = await store.services.saveFileOrOverride({
                 path: '/workspace/AGENTS.md',
                 namespace: 'files',
                 key: 'workspace/AGENTS.md',
-                content: DEFAULT_AGENTS_MD_TEMPLATE,
+                content: getDefaultAgentsMdTemplate(),
                 target: effectiveTarget,
                 storageScope: 'chat_base',
             });
@@ -717,7 +735,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             setDetailOpen(true);
             setViewMode('edit');
             setCreateModalOpen(false);
-            store.pushToast('已创建规范索引模板 /workspace/AGENTS.md', 'success');
+            store.pushToast(t('已创建规范索引模板 /workspace/AGENTS.md'), 'success');
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             setCreateError(msg);
@@ -849,11 +867,19 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             const isDuplicate = (pathCounts.get(lowerPath) ?? 0) > 1;
             return {
                 ...entry,
-                duplicateError: isDuplicate ? '本次上传列表中存在重复的目标路径' : null,
+                duplicateError: isDuplicate ? t('本次上传列表中存在重复的目标路径') : null,
                 willOverwrite: existingPathSet.has(lowerPath),
             };
         });
-    }, [existingPathSet, pendingUploadFiles, uploadBranchWide, uploadScope, uploadSingleName, uploadSubdir]);
+    }, [
+        existingPathSet,
+        locale,
+        pendingUploadFiles,
+        uploadBranchWide,
+        uploadScope,
+        uploadSingleName,
+        uploadSubdir,
+    ]);
 
     const uploadHasBlockingError = useMemo(
         () => uploadEntries.some((entry) => !entry.resolved.ok || Boolean(entry.duplicateError)),
@@ -867,11 +893,11 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
 
     const handleConfirmUpload = async () => {
         if (pendingUploadFiles.length === 0) {
-            setUploadError('请先选择或拖拽至少一个本地文件');
+            setUploadError(t('请先选择或拖拽至少一个本地文件'));
             return;
         }
         if (uploadHasBlockingError) {
-            setUploadError('请先修正标红的无效或重复目标路径后再上传');
+            setUploadError(t('请先修正标红的无效或重复目标路径后再上传'));
             return;
         }
 
@@ -917,14 +943,15 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             if (successCount > 0) {
                 store.pushToast(
                     successCount === 1 && lastSaved
-                        ? `已上传 ${lastSaved.path}`
-                        : `已成功上传 ${successCount} 个文件`,
+                        ? t('已上传 {path}', { path: lastSaved.path })
+                        : t('已成功上传 {count} 个文件', { count: successCount }),
                     'success',
                 );
             }
             if (failures.length > 0) {
-                setUploadError(`部分文件上传失败：${failures[0]}`);
-                store.pushToast(`部分文件上传失败：${failures[0]}`, 'error');
+                const errMsg = t('部分文件上传失败：{error}', { error: failures[0] });
+                setUploadError(errMsg);
+                store.pushToast(errMsg, 'error');
             } else {
                 setUploadModalOpen(false);
                 setPendingUploadFiles([]);
@@ -966,7 +993,15 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             return buildRenamedPath(activeTransferItem, transferRenameInput);
         }
         return resolveTargetPathAndScope(transferScope, transferRelPath, transferBranchWide);
-    }, [activeTransferItem, transferBranchWide, transferModalMode, transferRelPath, transferRenameInput, transferScope]);
+    }, [
+        activeTransferItem,
+        locale,
+        transferBranchWide,
+        transferModalMode,
+        transferRelPath,
+        transferRenameInput,
+        transferScope,
+    ]);
 
     const transferIsSameTarget = Boolean(
         activeTransferItem
@@ -1000,7 +1035,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             return;
         }
         if (transferIsSameTarget) {
-            setTransferError('目标路径与当前文件相同，请修改目标位置或路径');
+            setTransferError(t('目标路径与当前文件相同，请修改目标位置或路径'));
             return;
         }
 
@@ -1034,14 +1069,12 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             }
             setTransferModalMode(null);
             setTransferTargetItem(null);
-            const actionLabel =
-                transferModalMode === 'rename'
-                    ? '已重命名'
-                    : transferModalMode === 'move'
-                        ? '已移动'
-                        : '已复制文件';
             store.pushToast(
-                `${actionLabel}：${sourcePath} → ${saved.path}`,
+                transferModalMode === 'rename'
+                    ? t('已重命名：{from} → {to}', { from: sourcePath, to: saved.path })
+                    : transferModalMode === 'move'
+                        ? t('已移动：{from} → {to}', { from: sourcePath, to: saved.path })
+                        : t('已复制文件：{from} → {to}', { from: sourcePath, to: saved.path }),
                 'success',
             );
         } catch (error) {
@@ -1064,17 +1097,26 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         store.openModal({
             kind: 'confirm',
             title: isWorldInfo
-                ? '确认恢复世界书原文'
+                ? t('确认恢复世界书原文')
                 : isVariables
-                    ? '确认清除当前分支的变量改动'
-                    : '确认删除文件',
+                    ? t('确认清除当前分支的变量改动')
+                    : t('确认删除文件'),
             message: isWorldInfo
-                ? `确定清除 ${targetItem.path} 在 ${targetItem.layerLabel} 的临时改动并恢复世界书原文吗？`
+                ? t('确定清除 {path} 在 {layer} 的临时改动并恢复世界书原文吗？', {
+                      path: targetItem.path,
+                      layer: targetItem.layerLabel,
+                  })
                 : isVariables
-                    ? `确定清除 ${targetItem.path} 在 ${targetItem.layerLabel} 的变量改动吗？`
-                    : `确定永久删除 ${targetItem.path}（${targetItem.layerLabel}）吗？`,
-            confirmLabel: isWorldInfo ? '恢复原文' : '确认删除',
-            cancelLabel: '取消',
+                    ? t('确定清除 {path} 在 {layer} 的变量改动吗？', {
+                          path: targetItem.path,
+                          layer: targetItem.layerLabel,
+                      })
+                    : t('确定永久删除 {path}（{layer}）吗？', {
+                          path: targetItem.path,
+                          layer: targetItem.layerLabel,
+                      }),
+            confirmLabel: isWorldInfo ? t('恢复原文') : t('确认删除'),
+            cancelLabel: t('取消'),
             tone: 'danger',
             onConfirm: async () => {
                 await store.services.deleteFileOrOverride({
@@ -1090,8 +1132,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 }
                 store.pushToast(
                     isWorldInfo
-                        ? `已清除临时改动并恢复世界书原文：${targetItem.path}`
-                        : `已移除：${targetItem.path}`,
+                        ? t('已清除临时改动并恢复世界书原文：{path}', { path: targetItem.path })
+                        : t('已移除：{path}', { path: targetItem.path }),
                     'warning',
                 );
             },
@@ -1111,12 +1153,18 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
         const renderedOnlyCount = targets.filter((item) => item.renderedOnlyOverride).length;
         store.openModal({
             kind: 'confirm',
-            title: '确认批量恢复世界书原文',
-            message: `确定清除当前列表中 ${targets.length} 条世界书临时改动${
-                renderedOnlyCount > 0 ? `（其中 ${renderedOnlyCount} 条仅包含宏/模板展开结果）` : ''
-            }并恢复原文内容吗？`,
-            confirmLabel: '批量恢复原文',
-            cancelLabel: '取消',
+            title: t('确认批量恢复世界书原文'),
+            message:
+                renderedOnlyCount > 0
+                    ? t(
+                          '确定清除当前列表中 {count} 条世界书临时改动（其中 {renderedOnly} 条仅包含宏/模板展开结果）并恢复原文内容吗？',
+                          { count: targets.length, renderedOnly: renderedOnlyCount },
+                      )
+                    : t('确定清除当前列表中 {count} 条世界书临时改动并恢复原文内容吗？', {
+                          count: targets.length,
+                      }),
+            confirmLabel: t('批量恢复原文'),
+            cancelLabel: t('取消'),
             tone: 'danger',
             onConfirm: async () => {
                 setSaving(true);
@@ -1134,10 +1182,13 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     }
                     await loadFiles(scopeByTarget ? effectiveTarget : undefined);
                     setDetailOpen(false);
-                    store.pushToast(`已批量清除 ${cleared} 条世界书临时改动并恢复原文`, 'warning');
+                    store.pushToast(
+                        t('已批量清除 {count} 条世界书临时改动并恢复原文', { count: cleared }),
+                        'warning',
+                    );
                 } catch (error) {
                     const msg = error instanceof Error ? error.message : String(error);
-                    store.pushToast(`批量恢复失败：${msg}`, 'error');
+                    store.pushToast(t('批量恢复失败：{error}', { error: msg }), 'error');
                 } finally {
                     setSaving(false);
                 }
@@ -1147,7 +1198,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
 
     const previewResolvedCreate = useMemo(
         () => resolveTargetPathAndScope(createScope, newRelPath, newBranchWide),
-        [createScope, newBranchWide, newRelPath],
+        [createScope, locale, newBranchWide, newRelPath],
     );
 
     const masterPane = (
@@ -1188,7 +1239,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
 
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <div class="ag-row-wrap" style={{ gap: '6px' }}>
-                    {CATEGORY_FILTERS.map((cat) => (
+                    {categoryFilters.map((cat) => (
                         <Button
                             key={cat.id}
                             size="sm"
@@ -1204,8 +1255,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     size="sm"
                     variant="ghost"
                     icon={<IconRefresh size={14} />}
-                    ariaLabel="刷新文件列表"
-                    title="刷新文件列表"
+                    ariaLabel={t('刷新文件列表')}
+                    title={t('刷新文件列表')}
                     loading={loading}
                     onClick={() => void loadFiles(scopeByTarget ? effectiveTarget : undefined)}
                 />
@@ -1216,8 +1267,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     <TextInput
                         type="search"
                         value={searchQuery}
-                        placeholder="搜索路径 / 来源 / 保存位置..."
-                        ariaLabel="搜索文件或改动"
+                        placeholder={t('搜索路径 / 来源 / 保存位置...')}
+                        ariaLabel={t('搜索文件或改动')}
                         onInput={setSearchQuery}
                     />
                 </div>
@@ -1225,12 +1276,15 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     size="sm"
                     variant={scopeByTarget ? 'primary' : 'secondary'}
                     active={scopeByTarget}
-                    title="切换仅看当前回复进度，或查看全部保存位置"
+                    title={t('切换仅看当前回复进度，或查看全部保存位置')}
                     onClick={() => setScopeByTarget((prev) => !prev)}
                 >
                     {scopeByTarget
-                        ? `当前进度 #${effectiveTarget.messageId}#${effectiveTarget.swipeId}`
-                        : '全部文件'}
+                        ? t('当前进度 #{messageId}#{swipeId}', {
+                              messageId: effectiveTarget.messageId,
+                              swipeId: effectiveTarget.swipeId,
+                          })
+                        : t('全部文件')}
                 </Button>
             </div>
 
@@ -1241,27 +1295,27 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     icon={<IconPlus size={14} />}
                     onClick={handleOpenCreateModal}
                 >
-                    新建
+                    {t('新建')}
                 </Button>
                 <Button
                     size="sm"
                     variant="secondary"
                     icon={<IconImport size={14} />}
                     loading={saving}
-                    title="上传本地文件并指定保存位置（或直接拖拽文件到列表）"
+                    title={t('上传本地文件并指定保存位置（或直接拖拽文件到列表）')}
                     onClick={() => handleOpenUploadModal()}
                 >
-                    导入
+                    {t('导入')}
                 </Button>
                 <Button
                     size="sm"
                     variant="secondary"
                     icon={<IconExport size={14} />}
                     disabled={filteredItems.length === 0}
-                    title="将当前筛选结果导出为 JSON 打包文件"
+                    title={t('将当前筛选结果导出为 JSON 打包文件')}
                     onClick={handleExportBundle}
                 >
-                    导出包
+                    {t('导出包')}
                 </Button>
                 {worldinfoOverrideItems.length > 0 ? (
                     <Button
@@ -1269,17 +1323,19 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         variant="danger"
                         icon={<IconTrash size={14} />}
                         loading={saving}
-                        title="批量清除当前列表中的世界书临时改动并恢复原文"
+                        title={t('批量清除当前列表中的世界书临时改动并恢复原文')}
                         onClick={handleBatchRestoreWorldInfo}
                     >
-                        批量恢复世界书原文 ({worldinfoOverrideItems.length})
+                        {t('批量恢复世界书原文 ({count})', {
+                            count: worldinfoOverrideItems.length,
+                        })}
                     </Button>
                 ) : null}
             </div>
 
             {dragActive ? (
                 <div class="ag-banner ag-banner-primary">
-                    松开鼠标即可选择上传目标位置并导入文件
+                    {t('松开鼠标即可选择上传目标位置并导入文件')}
                 </div>
             ) : null}
 
@@ -1288,13 +1344,13 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
             {loading && items.length === 0 ? (
                 <EmptyState
                     icon={<IconFolder size={20} />}
-                    title="正在加载文件与临时改动..."
+                    title={t('正在加载文件与临时改动...')}
                 />
             ) : filteredItems.length === 0 ? (
                 <EmptyState
                     icon={<IconFolder size={20} />}
-                    title="暂无匹配的文件或改动"
-                    description="可切换分类筛选、取消当前进度限定，或在聊天中产生变量或世界书改动后再查看。"
+                    title={t('暂无匹配的文件或改动')}
+                    description={t('可切换分类筛选、取消当前进度限定，或在聊天中产生变量或世界书改动后再查看。')}
                 />
             ) : (
                 <div class="ag-list" style={{ padding: 0 }}>
@@ -1316,17 +1372,19 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     const deletable = canDeleteFileItem(targetItem);
                                     const deleteLabel =
                                         targetItem.category === 'worldinfo'
-                                            ? '恢复世界书原文'
+                                            ? t('恢复世界书原文')
                                             : targetItem.category === 'variables'
-                                                ? '清除变量改动'
-                                                : '删除文件';
+                                                ? t('清除变量改动')
+                                                : t('删除文件');
                                     return {
-                                        ariaLabel: `文件 ${targetItem.path} 操作菜单`,
+                                        ariaLabel: t('文件 {path} 操作菜单', {
+                                            path: targetItem.path,
+                                        }),
                                         headerLabel: targetItem.path,
                                         items: [
                                             {
                                                 id: 'open_edit',
-                                                label: '打开编辑',
+                                                label: t('打开编辑'),
                                                 icon: <IconEdit size={14} />,
                                                 onSelect: () => {
                                                     setSelectedId(targetItem.id);
@@ -1336,7 +1394,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                             },
                                             {
                                                 id: 'open_diff',
-                                                label: '查看改动对比 (Diff)',
+                                                label: t('查看改动对比 (Diff)'),
                                                 icon: <IconEye size={14} />,
                                                 onSelect: () => {
                                                     setSelectedId(targetItem.id);
@@ -1348,7 +1406,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                                 ? [
                                                       {
                                                           id: 'rename',
-                                                          label: '重命名',
+                                                          label: t('重命名'),
                                                           icon: <IconEdit size={14} />,
                                                           disabled: saving,
                                                           separatorBefore: true,
@@ -1357,7 +1415,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                                       },
                                                       {
                                                           id: 'move',
-                                                          label: '移动位置',
+                                                          label: t('移动位置'),
                                                           icon: <IconFolder size={14} />,
                                                           disabled: saving,
                                                           onSelect: () =>
@@ -1365,7 +1423,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                                       },
                                                       {
                                                           id: 'copy_file',
-                                                          label: '复制文件（创建副本）',
+                                                          label: t('复制文件（创建副本）'),
                                                           icon: <IconFiles size={14} />,
                                                           disabled: saving,
                                                           onSelect: () =>
@@ -1375,20 +1433,20 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                                 : []),
                                             {
                                                 id: 'copy_path',
-                                                label: '复制文件路径',
+                                                label: t('复制文件路径'),
                                                 icon: <IconCopy size={14} />,
                                                 separatorBefore: true,
                                                 onSelect: () => void handleCopyPath(targetItem),
                                             },
                                             {
                                                 id: 'copy_content',
-                                                label: '复制文件内容',
+                                                label: t('复制文件内容'),
                                                 icon: <IconCopy size={14} />,
                                                 onSelect: () => void handleCopy(targetItem),
                                             },
                                             {
                                                 id: 'export_file',
-                                                label: '导出单文件',
+                                                label: t('导出单文件'),
                                                 icon: <IconExport size={14} />,
                                                 onSelect: () => handleDownloadSelected(targetItem),
                                             },
@@ -1438,27 +1496,27 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             <Badge tone={getCategoryTone(selectedItem.category)}>
                                 {getCategoryLabel(selectedItem.category)}
                             </Badge>
-                            <span>归属位置：{selectedItem.layerLabel}</span>
-                            <span>来源：{selectedItem.source}</span>
+                            <span>{t('归属位置：{layer}', { layer: selectedItem.layerLabel })}</span>
+                            <span>{t('来源：{source}', { source: selectedItem.source })}</span>
                             <Badge tone={selectedItem.overridden ? 'success' : 'neutral'}>
-                                {selectedItem.overridden ? '已修改' : '原始内容'}
+                                {selectedItem.overridden ? t('已修改') : t('原始内容')}
                             </Badge>
                             {selectedItem.renderedOnlyOverride ? (
-                                <Badge tone="warning">仅模板展开</Badge>
+                                <Badge tone="warning">{t('仅模板展开')}</Badge>
                             ) : null}
                             {hasUnsavedChanges ? (
-                                <Badge tone="warning">未保存修改</Badge>
+                                <Badge tone="warning">{t('未保存修改')}</Badge>
                             ) : null}
                         </div>
                     </div>
 
                     <div class="ag-card-actions">
                         <SegmentedControl<EditorViewMode>
-                            ariaLabel="视图模式"
+                            ariaLabel={t('视图模式')}
                             value={viewMode}
                             options={[
-                                { value: 'edit', label: '编辑' },
-                                { value: 'diff', label: '改动对比' },
+                                { value: 'edit', label: t('编辑') },
+                                { value: 'diff', label: t('改动对比') },
                             ]}
                             onChange={setViewMode}
                         />
@@ -1481,16 +1539,16 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             loading={saving}
                             onClick={() => void handleSave()}
                         >
-                            保存
+                            {t('保存')}
                         </Button>
                         <Button
                             variant="secondary"
                             size="sm"
                             icon={<IconCopy size={14} />}
-                            title="复制当前文件内容到剪贴板"
+                            title={t('复制当前文件内容到剪贴板')}
                             onClick={() => void handleCopy()}
                         >
-                            复制内容
+                            {t('复制内容')}
                         </Button>
                         {canManageSelected ? (
                             <>
@@ -1501,7 +1559,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     disabled={saving}
                                     onClick={() => handleOpenTransferModal('rename')}
                                 >
-                                    重命名
+                                    {t('重命名')}
                                 </Button>
                                 <Button
                                     variant="secondary"
@@ -1510,7 +1568,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     disabled={saving}
                                     onClick={() => handleOpenTransferModal('move')}
                                 >
-                                    移动
+                                    {t('移动')}
                                 </Button>
                                 <Button
                                     variant="secondary"
@@ -1519,7 +1577,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     disabled={saving}
                                     onClick={() => handleOpenTransferModal('copy')}
                                 >
-                                    复制文件
+                                    {t('复制文件')}
                                 </Button>
                             </>
                         ) : null}
@@ -1529,7 +1587,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             icon={<IconExport size={14} />}
                             onClick={() => handleDownloadSelected()}
                         >
-                            导出
+                            {t('导出')}
                         </Button>
                         <Button
                             variant="danger"
@@ -1539,14 +1597,14 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             onClick={() => handleRequestRestoreOrDelete()}
                         >
                             {selectedItem.category === 'worldinfo'
-                                ? '恢复原文'
+                                ? t('恢复原文')
                                 : selectedItem.category === 'variables'
-                                    ? '清除改动'
-                                    : '删除'}
+                                    ? t('清除改动')
+                                    : t('删除')}
                         </Button>
                     </div>
                     {!selectedItem.writable ? (
-                        <Badge tone="neutral">只读文件</Badge>
+                        <Badge tone="neutral">{t('只读文件')}</Badge>
                     ) : null}
                 </div>
                 {selectedItem.renderedOnlyOverride ? (
@@ -1554,7 +1612,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         class="ag-banner ag-banner-warning"
                         style={{ margin: '0 14px 12px 14px', fontSize: '12px' }}
                     >
-                        这条临时改动的内容只是世界书原文经过宏/模板展开后的静态文本，并没有实质修改；继续保留会冻结原书中的动态模板效果，建议点击“恢复原文”。
+                        {t('这条临时改动的内容只是世界书原文经过宏/模板展开后的静态文本，并没有实质修改；继续保留会冻结原书中的动态模板效果，建议点击“恢复原文”。')}
                     </div>
                 ) : null}
             </div>
@@ -1565,7 +1623,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         key={selectedItem.id}
                         value={draftContent}
                         onChange={setDraftContent}
-                        label={`正在编辑：${selectedItem.path}`}
+                        label={t('正在编辑：{path}', { path: selectedItem.path })}
                         languageHint={inferLanguageHint(selectedItem)}
                         readOnly={!selectedItem.writable}
                         rows={14}
@@ -1584,11 +1642,11 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 >
                     <div class="ag-card-header">
                         <div class="ag-card-headings">
-                            <span class="ag-card-title">原始内容 vs 当前改动</span>
+                            <span class="ag-card-title">{t('原始内容 vs 当前改动')}</span>
                             <span class="ag-card-subtitle">
                                 {selectedItem.baseContent
-                                    ? `原文对照 (${selectedItem.layerLabel})`
-                                    : '无原文对照（展示新增或修改内容）'}
+                                    ? t('原文对照 ({layer})', { layer: selectedItem.layerLabel })
+                                    : t('无原文对照（展示新增或修改内容）')}
                             </span>
                         </div>
                     </div>
@@ -1599,7 +1657,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             lines={diffSummary?.rows ?? []}
                             emptyText={
                                 <div class="ag-banner ag-banner-neutral">
-                                    当前内容与原文完全一致，暂无改动。
+                                    {t('当前内容与原文完全一致，暂无改动。')}
                                 </div>
                             }
                         />
@@ -1615,22 +1673,22 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 isMobile={isMobile}
                 detailOpen={detailOpen}
                 onDetailOpenChange={setDetailOpen}
-                detailTitle={selectedItem?.path ?? '文件详情'}
-                emptyDetailTitle="选择左侧文件或改动条目"
-                emptyDetailDescription="可在这里查看、编辑、对比与导入导出工作区文档、AGENTS.md 规范、状态变量 (/state/variables.json)、世界书临时改动及当前回复正文 (/output.md)。"
+                detailTitle={selectedItem?.path ?? t('文件详情')}
+                emptyDetailTitle={t('选择左侧文件或改动条目')}
+                emptyDetailDescription={t('可在这里查看、编辑、对比与导入导出工作区文档、AGENTS.md 规范、状态变量 (/state/variables.json)、世界书临时改动及当前回复正文 (/output.md)。')}
                 master={masterPane}
                 detail={detailPane}
             />
 
             <ShadowModal
                 open={createModalOpen}
-                title="新建或导入规范与工作区文件"
+                title={t('新建或导入规范与工作区文件')}
                 maxWidth="480px"
                 onClose={() => setCreateModalOpen(false)}
                 footer={
                     <>
                         <Button variant="secondary" onClick={() => setCreateModalOpen(false)}>
-                            取消
+                            {t('取消')}
                         </Button>
                         <Button
                             variant="secondary"
@@ -1645,7 +1703,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                 fileInputRef.current?.click();
                             }}
                         >
-                            导入本地文件到这里
+                            {t('导入本地文件到这里')}
                         </Button>
                         <Button
                             variant="primary"
@@ -1653,7 +1711,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             loading={saving}
                             onClick={() => void handleCreateFile()}
                         >
-                            创建文件
+                            {t('创建文件')}
                         </Button>
                     </>
                 }
@@ -1662,7 +1720,10 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     <div class="ag-banner ag-banner-neutral">
                         <div class="ag-row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ fontSize: '12px' }}>
-                                推荐结构：薄索引 <span class="ag-mono">/workspace/AGENTS.md</span> + 按需子文档 <span class="ag-mono">/workspace/docs/*.md</span>
+                                {t('推荐结构：薄索引')}{' '}
+                                <span class="ag-mono">/workspace/AGENTS.md</span>{' '}
+                                {t('+ 按需子文档')}{' '}
+                                <span class="ag-mono">/workspace/docs/*.md</span>
                             </span>
                             <Button
                                 size="sm"
@@ -1670,16 +1731,16 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                 loading={saving}
                                 onClick={() => void handleQuickCreateAgentsMd()}
                             >
-                                一键创建 AGENTS.md 模板
+                                {t('一键创建 AGENTS.md 模板')}
                             </Button>
                         </div>
                     </div>
 
-                    <FormField label="目标保存位置">
+                    <FormField label={t('目标保存位置')}>
                         <SelectInput<FileDestinationScope>
                             value={createScope}
-                            options={FILE_DESTINATION_SCOPE_OPTIONS}
-                            ariaLabel="目标保存位置"
+                            options={destinationScopeOptions}
+                            ariaLabel={t('目标保存位置')}
                             onChange={(val) => {
                                 setCreateScope(val);
                                 setNewBranchWide(val !== 'workspace_shared');
@@ -1689,17 +1750,19 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     </FormField>
 
                     <FormField
-                        label="相对路径"
+                        label={t('相对路径')}
                         required
                         error={createError ?? undefined}
                         hint={
                             previewResolvedCreate.ok
-                                ? `最终文件路径：${previewResolvedCreate.value.fullPath}`
+                                ? t('最终文件路径：{path}', {
+                                      path: previewResolvedCreate.value.fullPath,
+                                  })
                                 : newRelPath.trim()
                                     ? previewResolvedCreate.error
                                     : createScope === 'workspace_custom'
-                                        ? '例如：memory/outline.md、scratch/notes.md'
-                                        : '例如：AGENTS.md、writing-style.md、combat/rules.md'
+                                        ? t('例如：memory/outline.md、scratch/notes.md')
+                                        : t('例如：AGENTS.md、writing-style.md、combat/rules.md')
                         }
                     >
                         <TextInput
@@ -1710,7 +1773,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     ? 'handoff.md'
                                     : createScope === 'workspace_custom'
                                         ? 'memory/outline.md'
-                                        : 'AGENTS.md 或 writing-style.md'
+                                        : t('AGENTS.md 或 writing-style.md')
                             }
                             onInput={(val) => {
                                 setNewRelPath(val);
@@ -1724,8 +1787,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                         && !(previewResolvedCreate.ok && isChatBaseWorkspacePath(previewResolvedCreate.value.fullPath))) ? (
                         <ToggleSwitch
                             checked={newBranchWide}
-                            label="整局聊天保留（切换回复版本 / 重生成时保留）"
-                            description="关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。"
+                            label={t('整局聊天保留（切换回复版本 / 重生成时保留）')}
+                            description={t('关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。')}
                             onChange={setNewBranchWide}
                         />
                     ) : null}
@@ -1734,7 +1797,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
 
             <ShadowModal
                 open={uploadModalOpen}
-                title="上传 / 导入本地文件"
+                title={t('上传 / 导入本地文件')}
                 maxWidth="520px"
                 onClose={() => {
                     if (!saving) {
@@ -1748,7 +1811,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             disabled={saving}
                             onClick={() => setUploadModalOpen(false)}
                         >
-                            取消
+                            {t('取消')}
                         </Button>
                         <Button
                             variant="primary"
@@ -1757,17 +1820,17 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             loading={saving}
                             onClick={() => void handleConfirmUpload()}
                         >
-                            {`开始上传 (${pendingUploadFiles.length})`}
+                            {t('开始上传 ({count})', { count: pendingUploadFiles.length })}
                         </Button>
                     </>
                 }
             >
                 <div class="ag-stack-v">
-                    <FormField label="目标保存位置">
+                    <FormField label={t('目标保存位置')}>
                         <SelectInput<FileDestinationScope>
                             value={uploadScope}
-                            options={FILE_DESTINATION_SCOPE_OPTIONS}
-                            ariaLabel="上传目标保存位置"
+                            options={destinationScopeOptions}
+                            ariaLabel={t('上传目标保存位置')}
                             onChange={(val) => {
                                 setUploadScope(val);
                                 setUploadBranchWide(val !== 'workspace_shared');
@@ -1777,17 +1840,17 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     </FormField>
 
                     <FormField
-                        label="目标子目录（可选）"
-                        hint="留空则直接放入所选位置的根目录；支持多级子目录如 lore/faction"
+                        label={t('目标子目录（可选）')}
+                        hint={t('留空则直接放入所选位置的根目录；支持多级子目录如 lore/faction')}
                     >
                         <TextInput
                             className="ag-mono"
                             value={uploadSubdir}
-                            ariaLabel="目标子目录"
+                            ariaLabel={t('目标子目录')}
                             placeholder={
                                 uploadScope === 'workspace_custom'
-                                    ? '例如：memory 或 scratch/drafts'
-                                    : '例如：guides 或 characters'
+                                    ? t('例如：memory 或 scratch/drafts')
+                                    : t('例如：guides 或 characters')
                             }
                             onInput={(val) => {
                                 setUploadSubdir(val);
@@ -1799,7 +1862,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     {uploadExistingDirs.length > 0 ? (
                         <div class="ag-row-wrap" style={{ gap: '6px', alignItems: 'center' }}>
                             <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
-                                快捷目录：
+                                {t('快捷目录：')}
                             </span>
                             <Button
                                 size="sm"
@@ -1810,7 +1873,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     setUploadError(null);
                                 }}
                             >
-                                根目录
+                                {t('根目录')}
                             </Button>
                             {uploadExistingDirs.map((dir) => {
                                 const active = uploadSubdir.trim().replace(/^\/+|\/+$/g, '') === dir;
@@ -1835,8 +1898,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     {uploadScope === 'workspace_shared' || uploadScope === 'workspace_custom' ? (
                         <ToggleSwitch
                             checked={uploadBranchWide}
-                            label="整局聊天保留（切换回复版本 / 重生成时保留）"
-                            description="关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。"
+                            label={t('整局聊天保留（切换回复版本 / 重生成时保留）')}
+                            description={t('关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。')}
                             onChange={setUploadBranchWide}
                         />
                     ) : null}
@@ -1867,7 +1930,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     >
                         <div class="ag-row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                             <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
-                                支持拖拽文件到此区域，或点击选择本地文本文件（可多选）
+                                {t('支持拖拽文件到此区域，或点击选择本地文本文件（可多选）')}
                             </span>
                             <div class="ag-row-wrap" style={{ gap: '6px' }}>
                                 <Button
@@ -1877,7 +1940,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     disabled={saving}
                                     onClick={() => fileInputRef.current?.click()}
                                 >
-                                    选择本地文件
+                                    {t('选择本地文件')}
                                 </Button>
                                 {pendingUploadFiles.length > 0 ? (
                                     <Button
@@ -1890,7 +1953,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                             setUploadError(null);
                                         }}
                                     >
-                                        清空列表
+                                        {t('清空列表')}
                                     </Button>
                                 ) : null}
                             </div>
@@ -1899,13 +1962,13 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
 
                     {pendingUploadFiles.length === 1 ? (
                         <FormField
-                            label="保存文件名（可重命名）"
-                            hint="留空则使用原始文件名"
+                            label={t('保存文件名（可重命名）')}
+                            hint={t('留空则使用原始文件名')}
                         >
                             <TextInput
                                 className="ag-mono"
                                 value={uploadSingleName}
-                                ariaLabel="保存文件名"
+                                ariaLabel={t('保存文件名')}
                                 placeholder={pendingUploadFiles[0].name}
                                 onInput={(val) => {
                                     setUploadSingleName(val);
@@ -1952,9 +2015,9 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                                         {formatBytes(entry.file.size)}
                                                     </span>
                                                     {entryError ? (
-                                                        <Badge tone="error">路径无效</Badge>
+                                                        <Badge tone="error">{t('路径无效')}</Badge>
                                                     ) : entry.willOverwrite ? (
-                                                        <Badge tone="warning">将覆盖</Badge>
+                                                        <Badge tone="warning">{t('将覆盖')}</Badge>
                                                     ) : null}
                                                 </div>
                                                 <div
@@ -1977,8 +2040,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                                 size="sm"
                                                 variant="ghost"
                                                 icon={<IconClose size={14} />}
-                                                ariaLabel={`移除 ${entry.file.name}`}
-                                                title="从上传列表移除"
+                                                ariaLabel={t('移除 {name}', { name: entry.file.name })}
+                                                title={t('从上传列表移除')}
                                                 disabled={saving}
                                                 onClick={() => handleRemovePendingUploadFile(idx)}
                                             />
@@ -1999,10 +2062,10 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                 open={transferModalMode !== null && Boolean(activeTransferItem)}
                 title={
                     transferModalMode === 'rename'
-                        ? '重命名文件'
+                        ? t('重命名文件')
                         : transferModalMode === 'move'
-                            ? '移动文件'
-                            : '复制文件'
+                            ? t('移动文件')
+                            : t('复制文件')
                 }
                 maxWidth="500px"
                 onClose={() => {
@@ -2021,7 +2084,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                 setTransferTargetItem(null);
                             }}
                         >
-                            取消
+                            {t('取消')}
                         </Button>
                         <Button
                             variant="primary"
@@ -2034,10 +2097,10 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             onClick={() => void handleConfirmTransfer()}
                         >
                             {transferModalMode === 'rename'
-                                ? '确认重命名'
+                                ? t('确认重命名')
                                 : transferModalMode === 'move'
-                                    ? '确认移动'
-                                    : '确认复制'}
+                                    ? t('确认移动')
+                                    : t('确认复制')}
                         </Button>
                     </>
                 }
@@ -2046,7 +2109,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                     <div class="ag-stack-v">
                         <div class="ag-banner ag-banner-neutral">
                             <div class="ag-row-wrap" style={{ gap: '6px', alignItems: 'center' }}>
-                                <span style={{ fontSize: '12px' }}>当前文件：</span>
+                                <span style={{ fontSize: '12px' }}>{t('当前文件：')}</span>
                                 <span class="ag-mono" style={{ fontSize: '12px', wordBreak: 'break-all' }}>
                                     {activeTransferItem.path}
                                 </span>
@@ -2058,22 +2121,25 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
 
                         {hasUnsavedChanges && activeTransferItem.id === selectedItem?.id ? (
                             <div class="ag-banner ag-banner-warning" style={{ fontSize: '12px' }}>
-                                检测到编辑器中有未保存改动，本次操作将一并使用当前编辑内容写入目标文件。
+                                {t('检测到编辑器中有未保存改动，本次操作将一并使用当前编辑内容写入目标文件。')}
                             </div>
                         ) : null}
 
                         {transferModalMode === 'rename' ? (
                             <>
                                 <div style={{ fontSize: '12px', color: 'var(--muted-foreground)', wordBreak: 'break-all' }}>
-                                    所在目录：<span class="ag-mono">{resolveParentDir(activeTransferItem.path)}</span>
+                                    {t('所在目录：')}
+                                    <span class="ag-mono">{resolveParentDir(activeTransferItem.path)}</span>
                                 </div>
                                 <FormField
-                                    label="新文件名"
+                                    label={t('新文件名')}
                                     required
                                     error={transferError ?? undefined}
                                     hint={
                                         transferPreview?.ok
-                                            ? `重命名后路径：${transferPreview.value.fullPath}`
+                                            ? t('重命名后路径：{path}', {
+                                                  path: transferPreview.value.fullPath,
+                                              })
                                             : transferPreview && !transferPreview.ok
                                                 ? transferPreview.error
                                                 : undefined
@@ -2082,8 +2148,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     <TextInput
                                         className="ag-mono"
                                         value={transferRenameInput}
-                                        ariaLabel="新文件名"
-                                        placeholder="输入新的文件名（不含 /）"
+                                        ariaLabel={t('新文件名')}
+                                        placeholder={t('输入新的文件名（不含 /）')}
                                         onInput={(val) => {
                                             setTransferRenameInput(val);
                                             setTransferError(null);
@@ -2093,11 +2159,11 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             </>
                         ) : (
                             <>
-                                <FormField label="目标保存位置">
+                                <FormField label={t('目标保存位置')}>
                                     <SelectInput<FileDestinationScope>
                                         value={transferScope}
-                                        options={FILE_DESTINATION_SCOPE_OPTIONS}
-                                        ariaLabel="目标保存位置"
+                                        options={destinationScopeOptions}
+                                        ariaLabel={t('目标保存位置')}
                                         onChange={(val) => {
                                             setTransferScope(val);
                                             setTransferBranchWide(val !== 'workspace_shared');
@@ -2114,12 +2180,14 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                 </FormField>
 
                                 <FormField
-                                    label="目标相对路径"
+                                    label={t('目标相对路径')}
                                     required
                                     error={transferError ?? undefined}
                                     hint={
                                         transferPreview?.ok
-                                            ? `最终文件路径：${transferPreview.value.fullPath}`
+                                            ? t('最终文件路径：{path}', {
+                                                  path: transferPreview.value.fullPath,
+                                              })
                                             : transferPreview && !transferPreview.ok
                                                 ? transferPreview.error
                                                 : undefined
@@ -2128,8 +2196,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     <TextInput
                                         className="ag-mono"
                                         value={transferRelPath}
-                                        ariaLabel="目标相对路径"
-                                        placeholder="例如：notes/style.md"
+                                        ariaLabel={t('目标相对路径')}
+                                        placeholder={t('例如：notes/style.md')}
                                         onInput={(val) => {
                                             setTransferRelPath(val);
                                             setTransferPathTouched(true);
@@ -2141,7 +2209,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                 {transferExistingDirs.length > 0 ? (
                                     <div class="ag-row-wrap" style={{ gap: '6px', alignItems: 'center' }}>
                                         <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
-                                            快捷目录：
+                                            {t('快捷目录：')}
                                         </span>
                                         <Button
                                             size="sm"
@@ -2152,7 +2220,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                                 setTransferError(null);
                                             }}
                                         >
-                                            根目录
+                                            {t('根目录')}
                                         </Button>
                                         {transferExistingDirs.map((dir) => (
                                             <Button
@@ -2176,8 +2244,8 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                                     && !(transferPreview?.ok && isChatBaseWorkspacePath(transferPreview.value.fullPath))) ? (
                                     <ToggleSwitch
                                         checked={transferBranchWide}
-                                        label="整局聊天保留（切换回复版本 / 重生成时保留）"
-                                        description="关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。"
+                                        label={t('整局聊天保留（切换回复版本 / 重生成时保留）')}
+                                        description={t('关闭时会跟随当前消息分支回退；规范索引与 docs/** 始终整局保留。')}
                                         onChange={setTransferBranchWide}
                                     />
                                 ) : null}
@@ -2186,11 +2254,11 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
 
                         {transferIsSameTarget ? (
                             <div class="ag-banner ag-banner-warning" style={{ fontSize: '12px' }}>
-                                目标路径与当前文件位置完全相同，请修改目标位置或路径后再确认。
+                                {t('目标路径与当前文件位置完全相同，请修改目标位置或路径后再确认。')}
                             </div>
                         ) : transferWillOverwrite ? (
                             <div class="ag-banner ag-banner-warning" style={{ fontSize: '12px' }}>
-                                目标位置已存在同名文件，继续操作将覆盖该文件内容。
+                                {t('目标位置已存在同名文件，继续操作将覆盖该文件内容。')}
                             </div>
                         ) : null}
                     </div>
