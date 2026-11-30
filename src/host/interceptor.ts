@@ -29,7 +29,7 @@ const TAKEOVER_ACTIONS = new Set<GenerationAction>([
     'continue',
 ]);
 
-const EMPTY_SEND_TRIGGER_TTL_MS = 3000;
+const PENDING_MAIN_GEN_FLIGHT_FALLBACK_MS = 15_000;
 
 export type STGenerateInterceptor = (
     chatArg: unknown[],
@@ -63,6 +63,7 @@ interface ActiveTakeoverSession {
     controller: AbortController;
     renderer?: StreamRenderer;
     releaseGuard: () => void;
+    released?: boolean;
 }
 
 function normalizeTakeoverAction(rawType?: string): GenerationAction | null {
@@ -134,6 +135,14 @@ function isLastChatMessageAssistant(): boolean {
     }
     const last = chat[chat.length - 1] as { is_user?: unknown; is_system?: unknown } | undefined;
     return Boolean(last && !last.is_user && !last.is_system);
+}
+
+function isLastChatMessageUser(): boolean {
+    if (!Array.isArray(chat) || chat.length === 0) {
+        return false;
+    }
+    const last = chat[chat.length - 1] as { is_user?: unknown } | undefined;
+    return last?.is_user === true;
 }
 
 function resolveTurnUserInput(
@@ -210,24 +219,38 @@ export function createAgenticInterceptor(
 
     let activeSession: ActiveTakeoverSession | null = null;
     let pendingEmptySendTrigger = false;
-    let emptySendTriggerTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingMainGenFlight = false;
+    let pendingMainGenFlightTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const clearEmptySendTrigger = (): void => {
-        pendingEmptySendTrigger = false;
-        if (emptySendTriggerTimer !== null) {
-            clearTimeout(emptySendTriggerTimer);
-            emptySendTriggerTimer = null;
+    const isTakeoverSingleChat = (): boolean => {
+        const settings = getSettings();
+        return Boolean(settings && settings.runMode === 'takeover' && !selected_group);
+    };
+
+    const clearPendingMainGenFlight = (): void => {
+        pendingMainGenFlight = false;
+        if (pendingMainGenFlightTimer !== null) {
+            clearTimeout(pendingMainGenFlightTimer);
+            pendingMainGenFlightTimer = null;
         }
     };
 
+    const markPendingMainGenFlight = (): void => {
+        clearPendingMainGenFlight();
+        pendingMainGenFlight = true;
+        pendingMainGenFlightTimer = setTimeout(() => {
+            pendingMainGenFlight = false;
+            pendingMainGenFlightTimer = null;
+        }, PENDING_MAIN_GEN_FLIGHT_FALLBACK_MS);
+        (pendingMainGenFlightTimer as { unref?: () => void }).unref?.();
+    };
+
+    const clearEmptySendTrigger = (): void => {
+        pendingEmptySendTrigger = false;
+    };
+
     const markEmptySendTrigger = (): void => {
-        clearEmptySendTrigger();
         pendingEmptySendTrigger = true;
-        emptySendTriggerTimer = setTimeout(() => {
-            pendingEmptySendTrigger = false;
-            emptySendTriggerTimer = null;
-        }, EMPTY_SEND_TRIGGER_TTL_MS);
-        (emptySendTriggerTimer as { unref?: () => void }).unref?.();
     };
 
     const consumeEmptySendTrigger = (): boolean => {
@@ -236,16 +259,52 @@ export function createAgenticInterceptor(
         return triggered;
     };
 
+    const isSendReentryBlocked = (): boolean =>
+        activeSession !== null || (isTakeoverSingleChat() && pendingMainGenFlight);
+
+    const blockReentryEvent = (event: Event, notifyToast: boolean): void => {
+        event.preventDefault?.();
+        event.stopImmediatePropagation?.();
+        event.stopPropagation?.();
+        if (notifyToast) {
+            getAppStore?.()?.pushToast(
+                '当前正在生成回复，请等待完成或点击停止后再发送。',
+                'warning',
+            );
+        }
+    };
+
+    const lockHostGenerationUi = (session: ActiveTakeoverSession): void => {
+        if (typeof document !== 'undefined' && document.body?.dataset) {
+            document.body.dataset.agenticTakeover = 'true';
+            document.body.dataset.generating = 'true';
+        }
+        if (typeof setExternalAbortController === 'function') {
+            setExternalAbortController(session.controller);
+        }
+        if (typeof deactivateSendButtons === 'function') {
+            deactivateSendButtons();
+        }
+        if (typeof hideSwipeButtons === 'function') {
+            hideSwipeButtons();
+        }
+    };
+
     const onDocumentPointerOrClickCapture = (event: Event): void => {
         const target = event.target;
         if (
             eventTargetMatchesId(target, 'option_continue')
             || eventTargetMatchesId(target, 'mes_continue')
+            || eventTargetMatchesId(target, 'option_regenerate')
         ) {
             clearEmptySendTrigger();
             return;
         }
         if (eventTargetMatchesId(target, 'send_but')) {
+            if (isSendReentryBlocked()) {
+                blockReentryEvent(event, event.type === 'click');
+                return;
+            }
             if (readSendTextareaValue().trim().length === 0) {
                 markEmptySendTrigger();
             } else {
@@ -263,6 +322,10 @@ export function createAgenticInterceptor(
             || keyEvent.altKey
             || keyEvent.isComposing
         ) {
+            return;
+        }
+        if (isSendReentryBlocked()) {
+            blockReentryEvent(event, true);
             return;
         }
         const targetVal = (event.target as { value?: unknown } | null)?.value;
@@ -292,12 +355,89 @@ export function createAgenticInterceptor(
         return true;
     };
 
+    const onGenerationStarted = (type: unknown, _genOptions?: unknown, dryRun?: unknown) => {
+        if (dryRun === true || !isTakeoverSingleChat()) {
+            return;
+        }
+        const rawAction = normalizeTakeoverAction(typeof type === 'string' ? type : undefined);
+        if (!rawAction) {
+            return;
+        }
+        if (rawAction === 'regenerate' || rawAction === 'swipe') {
+            clearEmptySendTrigger();
+        }
+        // Slash commands entered in #send_textarea are intercepted by ST's processCommands() before
+        // GENERATION_AFTER_COMMANDS and never enter Agentic_interceptor; wait for GENERATION_AFTER_COMMANDS
+        // before latching pendingMainGenFlight for slash-prefixed inputs.
+        if (
+            (rawAction === 'normal' || rawAction === 'continue')
+            && readSendTextareaValue().trim().startsWith('/')
+        ) {
+            return;
+        }
+        markPendingMainGenFlight();
+    };
+
+    const onGenerationAfterCommands = (
+        type: unknown,
+        _genOptions?: unknown,
+        dryRun?: unknown,
+    ) => {
+        if (dryRun === true || !isTakeoverSingleChat()) {
+            return;
+        }
+        const rawAction = normalizeTakeoverAction(typeof type === 'string' ? type : undefined);
+        if (!rawAction) {
+            return;
+        }
+        markPendingMainGenFlight();
+    };
+
+    const onGenerationEnded = () => {
+        const current = activeSession;
+        if (!current || current.released || current.controller.signal.aborted) {
+            clearPendingMainGenFlight();
+            clearEmptySendTrigger();
+            return;
+        }
+        // Background Generate('quiet') calls unblockGeneration -> activateSendButtons -> hideStopButton
+        // -> GENERATION_ENDED while takeover is still running. Re-assert takeover UI lock immediately
+        // and again on microtask after activateSendButtons finishes removing data-generating.
+        lockHostGenerationUi(current);
+        queueMicrotask(() => {
+            if (
+                activeSession === current
+                && !current.released
+                && !current.controller.signal.aborted
+            ) {
+                lockHostGenerationUi(current);
+            }
+        });
+    };
+
     const onGenerationStopped = () => {
+        clearPendingMainGenFlight();
+        clearEmptySendTrigger();
         abortActiveTakeover('Stopped by user');
     };
 
-    if (event_types.GENERATION_STOPPED) {
-        eventSource.on(event_types.GENERATION_STOPPED, onGenerationStopped);
+    const onChatChanged = () => {
+        clearPendingMainGenFlight();
+        clearEmptySendTrigger();
+    };
+
+    const hostEventsMap = event_types as Record<string, string | undefined>;
+    const eventRegistrations: Array<[string | undefined, (...args: unknown[]) => unknown]> = [
+        [hostEventsMap.GENERATION_STARTED, onGenerationStarted],
+        [hostEventsMap.GENERATION_AFTER_COMMANDS, onGenerationAfterCommands],
+        [hostEventsMap.GENERATION_ENDED, onGenerationEnded],
+        [hostEventsMap.GENERATION_STOPPED, onGenerationStopped],
+        [hostEventsMap.CHAT_CHANGED, onChatChanged],
+    ];
+    for (const [eventName, listener] of eventRegistrations) {
+        if (eventName && typeof eventSource?.on === 'function') {
+            eventSource.on(eventName, listener);
+        }
     }
 
     const createRendererDeps = (): StreamRendererDependencies => ({
@@ -373,6 +513,7 @@ export function createAgenticInterceptor(
     };
 
     const releaseSession = (session: ActiveTakeoverSession): void => {
+        session.released = true;
         session.releaseGuard();
         if (activeSession === session) {
             activeSession = null;
@@ -408,21 +549,11 @@ export function createAgenticInterceptor(
             releaseGuard,
         };
         activeSession = session;
-
-        if (typeof setExternalAbortController === 'function') {
-            setExternalAbortController(controller);
-        }
+        lockHostGenerationUi(session);
 
         let renderer: StreamRenderer | undefined;
 
         try {
-            if (typeof deactivateSendButtons === 'function') {
-                deactivateSendButtons();
-            }
-            if (typeof hideSwipeButtons === 'function') {
-                hideSwipeButtons();
-            }
-
             const activeRenderer = StreamRenderer.bindExisting(target, createRendererDeps());
             renderer = activeRenderer;
             session.renderer = activeRenderer;
@@ -489,21 +620,11 @@ export function createAgenticInterceptor(
             releaseGuard,
         };
         activeSession = session;
-
-        if (typeof setExternalAbortController === 'function') {
-            setExternalAbortController(controller);
-        }
+        lockHostGenerationUi(session);
 
         let renderer: StreamRenderer | undefined;
 
         try {
-            if (typeof deactivateSendButtons === 'function') {
-                deactivateSendButtons();
-            }
-            if (typeof hideSwipeButtons === 'function') {
-                hideSwipeButtons();
-            }
-
             const floorWasPopped = target.messageId === chat.length;
             const existingMsg = !floorWasPopped
                 ? (chat[target.messageId] as Record<string, unknown> | undefined)
@@ -588,20 +709,11 @@ export function createAgenticInterceptor(
         session: ActiveTakeoverSession,
     ): Promise<void> => {
         const { controller } = session;
-        if (typeof setExternalAbortController === 'function') {
-            setExternalAbortController(controller);
-        }
+        lockHostGenerationUi(session);
 
         let renderer: StreamRenderer | undefined;
 
         try {
-            if (typeof deactivateSendButtons === 'function') {
-                deactivateSendButtons();
-            }
-            if (typeof hideSwipeButtons === 'function') {
-                hideSwipeButtons();
-            }
-
             const rendererDeps = createRendererDeps();
             const activeRenderer = StreamRenderer.beginPlaceholder(action, rendererDeps);
             renderer = activeRenderer;
@@ -679,15 +791,22 @@ export function createAgenticInterceptor(
             return;
         }
 
+        clearPendingMainGenFlight();
+
         const triggeredByEmptySend = consumeEmptySendTrigger();
-        // When ST's continue_on_send rewrites an empty send-button/Enter press on an assistant tail
-        // into type='continue', normalize back to 'normal' so we allocate a new assistant floor
-        // instead of overwriting the previous assistant floor in-place.
+        // Hard invariant: never run 'continue' when the tail message is a user message (always allocate
+        // a new assistant floor). Also normalize ST's continue_on_send rewrite on an empty send over an
+        // assistant tail back to 'normal' instead of overwriting the previous assistant floor in-place.
         const action: GenerationAction =
             rawAction === 'continue'
-            && triggeredByEmptySend
-            && isLastChatMessageAssistant()
-            && readSendTextareaValue().trim().length === 0
+            && (
+                isLastChatMessageUser()
+                || (
+                    triggeredByEmptySend
+                    && isLastChatMessageAssistant()
+                    && readSendTextareaValue().trim().length === 0
+                )
+            )
                 ? 'normal'
                 : rawAction;
 
@@ -727,6 +846,7 @@ export function createAgenticInterceptor(
         resumeTakeoverTurn,
         retryTakeoverTurn,
         dispose() {
+            clearPendingMainGenFlight();
             clearEmptySendTrigger();
             if (
                 hasDocumentEventListeners
@@ -738,11 +858,12 @@ export function createAgenticInterceptor(
                 document.removeEventListener('keydown', onDocumentKeyDownCapture, true);
             }
             abortActiveTakeover('Interceptor disposed');
-            if (
-                event_types.GENERATION_STOPPED &&
-                typeof eventSource.removeListener === 'function'
-            ) {
-                eventSource.removeListener(event_types.GENERATION_STOPPED, onGenerationStopped);
+            if (typeof eventSource?.removeListener === 'function') {
+                for (const [eventName, listener] of eventRegistrations) {
+                    if (eventName) {
+                        eventSource.removeListener(eventName, listener);
+                    }
+                }
             }
             if (registerGlobal) {
                 const holder = globalThis as Record<string, unknown>;

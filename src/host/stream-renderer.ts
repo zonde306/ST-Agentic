@@ -221,10 +221,125 @@ function resolveModelLabel(settings?: Settings): string {
 }
 
 function getMesElement(messageId: number): HTMLElement | null {
-    if (typeof document === 'undefined') {
+    if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
         return null;
     }
     return document.querySelector<HTMLElement>(`#chat .mes[mesid="${messageId}"]`);
+}
+
+function parseMesId(el: HTMLElement): number | null {
+    if (typeof el.getAttribute !== 'function') {
+        return null;
+    }
+    const raw = el.getAttribute('mesid');
+    if (raw === null || raw === '') {
+        return null;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function getDirectMesElements(chatContainer: HTMLElement): HTMLElement[] {
+    const children = chatContainer.children;
+    if (children && children.length > 0) {
+        return Array.from(children).filter((child): child is HTMLElement => {
+            const el = child as HTMLElement;
+            return Boolean(
+                el.classList?.contains?.('mes')
+                || (typeof el.getAttribute === 'function' && el.getAttribute('mesid') !== null),
+            );
+        });
+    }
+    if (typeof chatContainer.querySelectorAll === 'function') {
+        return Array.from(chatContainer.querySelectorAll<HTMLElement>('.mes')).filter(
+            (el) => !el.parentElement || el.parentElement === chatContainer,
+        );
+    }
+    return [];
+}
+
+/**
+ * Verify `#chat > .mes` DOM order against numeric `mesid` attributes and minimally realign any
+ * misplaced elements (e.g. if a user message jumped above a previous assistant message or the
+ * target placeholder mounted out of order).
+ */
+function ensureMesDomOrder(targetMessageId: number): void {
+    if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
+        return;
+    }
+    const chatContainer = document.querySelector<HTMLElement>('#chat');
+    if (!chatContainer || typeof chatContainer.insertBefore !== 'function') {
+        return;
+    }
+
+    const directMes = getDirectMesElements(chatContainer);
+    const targetEl = getMesElement(targetMessageId);
+    const seen = new Set<HTMLElement>();
+    const numbered: Array<{ id: number; el: HTMLElement }> = [];
+
+    let prevId = -1;
+    let needsRealign = false;
+    for (const el of directMes) {
+        const id = parseMesId(el);
+        if (id === null || seen.has(el)) {
+            continue;
+        }
+        seen.add(el);
+        if (id < prevId) {
+            needsRealign = true;
+        }
+        prevId = id;
+        numbered.push({ id, el });
+    }
+
+    if (targetEl && !seen.has(targetEl)) {
+        const id = parseMesId(targetEl) ?? targetMessageId;
+        numbered.push({ id, el: targetEl });
+        needsRealign = true;
+    }
+
+    if (!needsRealign || numbered.length <= 1) {
+        return;
+    }
+
+    const sorted = [...numbered].sort((a, b) => a.id - b.id);
+    const tailAnchor =
+        directMes.length > 0 ? (directMes[directMes.length - 1]?.nextSibling ?? null) : null;
+    const lastSortedEl = sorted[sorted.length - 1].el;
+
+    if (
+        lastSortedEl.parentElement !== chatContainer
+        || directMes[directMes.length - 1] !== lastSortedEl
+    ) {
+        chatContainer.insertBefore(lastSortedEl, tailAnchor);
+    }
+
+    for (let i = sorted.length - 2; i >= 0; i -= 1) {
+        const cur = sorted[i].el;
+        const next = sorted[i + 1].el;
+        const liveChildren = Array.from(chatContainer.children ?? []);
+        const curPos = liveChildren.indexOf(cur);
+        const nextPos = liveChildren.indexOf(next);
+        if (
+            cur.parentElement !== chatContainer
+            || curPos === -1
+            || (nextPos !== -1 && curPos > nextPos)
+        ) {
+            chatContainer.insertBefore(cur, next);
+        }
+    }
+
+    const lastIdx = sorted.length - 1;
+    for (let i = 0; i < sorted.length; i += 1) {
+        const cls = sorted[i].el.classList;
+        if (cls) {
+            if (i === lastIdx) {
+                cls.add?.('last_mes');
+            } else {
+                cls.remove?.('last_mes');
+            }
+        }
+    }
 }
 
 function removeMesElement(messageId: number): void {
@@ -304,7 +419,17 @@ export class StreamRenderer {
         const apiTag =
             (typeof getGeneratingApi === 'function' ? getGeneratingApi() : '') || 'agentic';
 
-        if (action === 'continue' && chatList.length > 0) {
+        // Hard invariant: never stream assistant 'continue' text into a trailing user message.
+        const lastChatMsg =
+            chatList.length > 0
+                ? (chatList[chatList.length - 1] as { is_user?: unknown } | undefined)
+                : undefined;
+        const effectiveAction: GenerationAction =
+            action === 'continue' && (chatList.length === 0 || lastChatMsg?.is_user === true)
+                ? 'normal'
+                : action;
+
+        if (effectiveAction === 'continue' && chatList.length > 0) {
             const messageId = chatList.length - 1;
             const msg = chatList[messageId] as Record<string, unknown>;
             const swipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
@@ -317,10 +442,11 @@ export class StreamRenderer {
                     : typeof msg.mes === 'string'
                       ? msg.mes
                       : '';
+            ensureMesDomOrder(messageId);
             const renderer = new StreamRenderer(
                 deps,
                 { messageId, swipeId },
-                action,
+                effectiveAction,
                 false,
                 existingContent,
             );
@@ -330,7 +456,7 @@ export class StreamRenderer {
             return renderer;
         }
 
-        if (action === 'swipe' && chatList.length > 0) {
+        if (effectiveAction === 'swipe' && chatList.length > 0) {
             const messageId = chatList.length - 1;
             const msg = chatList[messageId] as Record<string, unknown>;
             if (typeof ensureSwipes === 'function') {
@@ -421,10 +547,11 @@ export class StreamRenderer {
                 void updateSwipeCounter(messageId);
             }
 
+            ensureMesDomOrder(messageId);
             const renderer = new StreamRenderer(
                 deps,
                 { messageId, swipeId: targetSwipeId },
-                action,
+                effectiveAction,
                 false,
                 '',
                 prevSwipeId,
@@ -470,11 +597,12 @@ export class StreamRenderer {
                 scroll: true,
             });
         }
+        ensureMesDomOrder(messageId);
 
         const renderer = new StreamRenderer(
             deps,
             { messageId, swipeId: 0 },
-            action,
+            effectiveAction,
             true,
             '',
         );
@@ -540,6 +668,7 @@ export class StreamRenderer {
                     scroll: true,
                 });
             }
+            ensureMesDomOrder(target.messageId);
 
             const renderer = new StreamRenderer(
                 deps,
@@ -871,6 +1000,7 @@ export class StreamRenderer {
 
         const msg = this.getChatMessage();
         if (msg) {
+            this.ensureMesElementAttached(msg, { scroll: false });
             const explicitTrimmed = this.explicitReasoningText.trim();
             const finalReasoningTrimmed = (options.reasoningText ?? '').trim();
             const mergedReasoning = !explicitTrimmed
@@ -939,6 +1069,7 @@ export class StreamRenderer {
 
         const msg = this.getChatMessage();
         if (msg) {
+            this.ensureMesElementAttached(msg, { scroll: false });
             const { visibleText, reasoningText } = splitStreamingReasoning(
                 options.currentOutput,
                 this.explicitReasoningText,
@@ -1226,6 +1357,41 @@ export class StreamRenderer {
         }
     }
 
+    private ensureMesElementAttached(
+        msg: Record<string, unknown>,
+        options?: { scroll?: boolean },
+    ): { mesElement: HTMLElement | null; remounted: boolean } {
+        if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
+            return { mesElement: null, remounted: false };
+        }
+        let mesElement = getMesElement(this.target.messageId);
+        if (mesElement && mesElement.isConnected !== false) {
+            ensureMesDomOrder(this.target.messageId);
+            return { mesElement, remounted: false };
+        }
+        const chatContainer = document.querySelector<HTMLElement>('#chat');
+        if (
+            chatContainer
+            && Array.isArray(chat)
+            && chat[this.target.messageId]
+            && typeof addOneMessage === 'function'
+        ) {
+            addOneMessage(msg, {
+                type: 'normal',
+                forceId: this.target.messageId,
+                showSwipes: false,
+                scroll: options?.scroll ?? false,
+            });
+            ensureMesDomOrder(this.target.messageId);
+            mesElement = getMesElement(this.target.messageId);
+            if (mesElement && (!this.capsuleEl || this.capsuleEl.isConnected === false)) {
+                this.mountCapsule();
+            }
+            return { mesElement, remounted: true };
+        }
+        return { mesElement, remounted: false };
+    }
+
     private ensureCapsuleMounted(): void {
         if (!this.capsuleEl || this.capsuleEl.isConnected === false) {
             this.mountCapsule();
@@ -1286,6 +1452,10 @@ export class StreamRenderer {
         const activeSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
         if (activeSwipeId !== this.target.swipeId) {
             return;
+        }
+        const { remounted } = this.ensureMesElementAttached(msg, { scroll: false });
+        if (remounted) {
+            this.domSyncedHostText = null;
         }
         const rawCombined = this.getAccumulatedText();
         const { visibleText, reasoningText } = splitStreamingReasoning(
