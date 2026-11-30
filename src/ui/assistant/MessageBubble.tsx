@@ -36,6 +36,7 @@ import {
     IconRefresh,
     IconTrash,
 } from '@/ui/components/Icons';
+import { t, useI18n } from '@/ui/i18n';
 import { useAppStoreInstance } from '@/ui/store';
 import { copyTextToClipboard } from '@/ui/studio/studio-helpers';
 import { ActivityTimeline } from './ActivityTimeline';
@@ -94,19 +95,19 @@ export interface MessageBubbleProps {
 function getContinueHint(message: AssistantMessage): string {
     switch (message.errorCode) {
         case 'network':
-            return '网络波动或连接中断，已保留已完成进度，可接着继续生成。';
+            return t('网络波动或连接中断，已保留已完成进度，可接着继续生成。');
         case 'empty_response':
-            return '模型返回了空响应，可继续生成或重新生成。';
+            return t('模型返回了空响应，可继续生成或重新生成。');
         case 'max_tool_rounds':
-            return '已达到单轮最大工具调用次数，已完成的工具结果已保留。';
+            return t('已达到单轮最大工具调用次数，已完成的工具结果已保留。');
         case 'length':
-            return '输出达到长度上限已截断，可从断点位置接着输出。';
+            return t('输出达到长度上限已截断，可从断点位置接着输出。');
         case 'user_stop':
-            return '生成已手动中止，可从当前进度继续或重新生成。';
+            return t('生成已手动中止，可从当前进度继续或重新生成。');
         case 'generic':
-            return '生成在完成前发生异常中断，可尝试接着继续或重新生成。';
+            return t('生成在完成前发生异常中断，可尝试接着继续或重新生成。');
         default:
-            return '上一轮工具执行后未输出最终回复，可继续生成。';
+            return t('上一轮工具执行后未输出最终回复，可继续生成。');
     }
 }
 
@@ -128,21 +129,21 @@ function getContinueTone(message: AssistantMessage): 'warning' | 'neutral' {
 function getInterruptedStatusLabel(errorCode?: AssistantMessage['errorCode']): string {
     switch (errorCode) {
         case 'context_overflow':
-            return '上下文超限已中止';
+            return t('上下文超限已中止');
         case 'network':
-            return '网络中断';
+            return t('网络中断');
         case 'empty_response':
-            return '空响应中断';
+            return t('空响应中断');
         case 'max_tool_rounds':
-            return '达到轮次上限';
+            return t('达到轮次上限');
         case 'length':
-            return '输出截断';
+            return t('输出截断');
         case 'user_stop':
-            return '已手动中止';
+            return t('已手动中止');
         case 'generic':
-            return '异常中断';
+            return t('异常中断');
         default:
-            return '已手动中止';
+            return t('已手动中止');
     }
 }
 
@@ -166,29 +167,30 @@ function FileRefChip({
     showDir: boolean;
     onPreviewFile: (path: string) => void;
 }) {
+    useI18n();
     const store = useAppStoreInstance();
     const { dir, name } = splitFilePath(filePath);
     const isSideClue = filePath.startsWith('/side/');
     const ctxProps = useContextMenuTrigger((): ContextMenuDescriptor => ({
-        ariaLabel: `文件 ${filePath} 操作菜单`,
+        ariaLabel: t('文件 {path} 操作菜单', { path: filePath }),
         headerLabel: filePath,
         items: [
             {
                 id: 'preview',
-                label: '快速预览',
+                label: t('快速预览'),
                 icon: <IconFileText size={15} />,
                 onSelect: () => onPreviewFile(filePath),
             },
             isSideClue
                 ? {
                       id: 'open-sidegen',
-                      label: '在「暗线与支线」中打开',
+                      label: t('在「暗线与支线」中打开'),
                       icon: <IconFolder size={15} />,
                       onSelect: () => store.openSideClue(filePath),
                   }
                 : {
                       id: 'open-files',
-                      label: '在「文件与变量」中打开',
+                      label: t('在「文件与变量」中打开'),
                       icon: <IconFiles size={15} />,
                       onSelect: () =>
                           store.openConsole('files', {
@@ -200,7 +202,7 @@ function FileRefChip({
                 ? [
                       {
                           id: 'open-diff',
-                          label: '查看修改对比 (Diff)',
+                          label: t('查看修改对比 (Diff)'),
                           icon: <IconGitBranch size={15} />,
                           onSelect: () =>
                               store.openConsole('files', {
@@ -212,13 +214,13 @@ function FileRefChip({
                 : []),
             {
                 id: 'copy-path',
-                label: '复制文件路径',
+                label: t('复制文件路径'),
                 separatorBefore: true,
                 icon: <IconCopy size={15} />,
                 onSelect: () => {
                     void copyTextToClipboard(filePath).then((ok) => {
                         store.pushToast(
-                            ok ? `已复制路径：${filePath}` : '复制失败',
+                            ok ? t('已复制路径：{path}', { path: filePath }) : t('复制失败'),
                             ok ? 'success' : 'warning',
                         );
                     });
@@ -232,7 +234,7 @@ function FileRefChip({
             type="button"
             class="ag-ast-file-chip"
             data-file-path={filePath}
-            title={`预览只读文件：${filePath}`}
+            title={t('预览只读文件：{path}', { path: filePath })}
             onClick={() => onPreviewFile(filePath)}
             {...ctxProps}
         >
@@ -259,6 +261,7 @@ function FileRefsStrip({
     fileRefs: readonly string[];
     onPreviewFile: (path: string) => void;
 }) {
+    useI18n();
     const [expanded, setExpanded] = useState(false);
 
     if (fileRefs.length <= FILE_REFS_INLINE_LIMIT) {
@@ -289,7 +292,7 @@ function FileRefsStrip({
     const previewNames = fileRefs
         .slice(0, 2)
         .map((p) => splitFilePath(p).name)
-        .join('、');
+        .join(t('、'));
 
     return (
         <div
@@ -307,11 +310,14 @@ function FileRefsStrip({
                 <span class="ag-ast-file-refs-toggle-icon" aria-hidden="true">
                     <IconFiles size={14} />
                 </span>
-                <span class="ag-ast-file-refs-count">引用 {fileRefs.length} 个文件</span>
+                <span class="ag-ast-file-refs-count">
+                    {t('引用 {count} 个文件', { count: fileRefs.length })}
+                </span>
                 {!expanded ? (
                     <span class="ag-ast-file-refs-preview">
-                        {previewNames}
-                        {fileRefs.length > 2 ? ` 等` : ''}
+                        {fileRefs.length > 2
+                            ? t('{names} 等', { names: previewNames })
+                            : previewNames}
                     </span>
                 ) : (
                     <span class="ag-ast-file-refs-preview" />
@@ -369,6 +375,7 @@ function CompactionNoticePill({
     messageId: string;
     notice: AssistantCompactionNotice;
 }) {
+    useI18n();
     const [expanded, setExpanded] = useState<boolean>(false);
     const hasDetails = Boolean(
         notice.summaryText?.trim()
@@ -377,7 +384,15 @@ function CompactionNoticePill({
     );
     const beforeLabel = formatTokenCountShort(notice.tokensBefore);
     const afterLabel = formatTokenCountShort(notice.tokensAfter);
-    const coreLabel = `已压缩上下文：${beforeLabel} → ${afterLabel} tok（归档 ${notice.archivedTurns} 轮 · 折叠 ${notice.foldedToolResults} 条工具输出）`;
+    const coreLabel = t(
+        '已压缩上下文：{before} → {after} tok（归档 {turns} 轮 · 折叠 {folded} 条工具输出）',
+        {
+            before: beforeLabel,
+            after: afterLabel,
+            turns: notice.archivedTurns,
+            folded: notice.foldedToolResults,
+        },
+    );
 
     return (
         <div
@@ -395,7 +410,7 @@ function CompactionNoticePill({
                         onClick={() => setExpanded((prev) => !prev)}
                     >
                         <span class="ag-ast-compaction-pill-text">
-                            {coreLabel} · {expanded ? '收起交接摘要 ▴' : '查看交接摘要 ▾'}
+                            {coreLabel} · {expanded ? t('收起交接摘要 ▴') : t('查看交接摘要 ▾')}
                         </span>
                     </button>
                 ) : (
@@ -413,13 +428,13 @@ function CompactionNoticePill({
                 >
                     {notice.focusInstruction?.trim() ? (
                         <div class="ag-ast-compaction-meta">
-                            <strong>保留重点：</strong>
+                            <strong>{t('保留重点：')}</strong>
                             <span>{notice.focusInstruction.trim()}</span>
                         </div>
                     ) : null}
                     {notice.archivedChunkPath?.trim() ? (
                         <div class="ag-ast-compaction-meta ag-mono">
-                            归档路径：{notice.archivedChunkPath.trim()}
+                            {t('归档路径：{path}', { path: notice.archivedChunkPath.trim() })}
                         </div>
                     ) : null}
                     {notice.summaryText?.trim() ? (
@@ -475,6 +490,7 @@ export function MessageBubble({
     onCopy,
     onSaveToWorkspaceFile,
 }: MessageBubbleProps) {
+    useI18n();
     const [editDraft, setEditDraft] = useState<string>(message.content);
     const [copied, setCopied] = useState<boolean>(false);
     const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -515,12 +531,12 @@ export function MessageBubble({
     const bubbleCtxProps = useContextMenuTrigger((): ContextMenuDescriptor => {
         if (message.role === 'user') {
             return {
-                ariaLabel: '用户消息操作菜单',
-                headerLabel: '用户消息',
+                ariaLabel: t('用户消息操作菜单'),
+                headerLabel: t('用户消息'),
                 items: [
                     {
                         id: 'copy',
-                        label: '复制消息文本',
+                        label: t('复制消息文本'),
                         icon: <IconCopy size={15} />,
                         onSelect: () => {
                             onCloseActions?.();
@@ -531,7 +547,7 @@ export function MessageBubble({
                         ? [
                               {
                                   id: 'edit',
-                                  label: '编辑消息',
+                                  label: t('编辑消息'),
                                   icon: <IconEdit size={15} />,
                                   disabled: isSessionStreaming,
                                   onSelect: () => {
@@ -545,7 +561,7 @@ export function MessageBubble({
                         ? [
                               {
                                   id: 'retract',
-                                  label: '撤回此条及后续消息',
+                                  label: t('撤回此条及后续消息'),
                                   separatorBefore: true,
                                   danger: true,
                                   icon: <IconTrash size={15} />,
@@ -562,12 +578,12 @@ export function MessageBubble({
         }
 
         return {
-            ariaLabel: '助手回复操作菜单',
-            headerLabel: 'Agentic 助手',
+            ariaLabel: t('助手回复操作菜单'),
+            headerLabel: t('Agentic 助手'),
             items: [
                 {
                     id: 'copy',
-                    label: '复制回复 Markdown',
+                    label: t('复制回复 Markdown'),
                     icon: <IconCopy size={15} />,
                     onSelect: () => {
                         onCloseActions?.();
@@ -578,7 +594,7 @@ export function MessageBubble({
                     ? [
                           {
                               id: 'continue',
-                              label: message.errorCode === 'max_tool_rounds' ? '继续执行' : '继续生成',
+                              label: message.errorCode === 'max_tool_rounds' ? t('继续执行') : t('继续生成'),
                               icon: <IconPlay size={15} />,
                               disabled: isSessionStreaming || isCompacting,
                               onSelect: () => {
@@ -592,7 +608,7 @@ export function MessageBubble({
                     ? [
                           {
                               id: 'regenerate',
-                              label: '重新生成末尾回复',
+                              label: t('重新生成末尾回复'),
                               icon: <IconRefresh size={15} />,
                               disabled: isSessionStreaming || isCompacting,
                               onSelect: () => {
@@ -606,7 +622,7 @@ export function MessageBubble({
                     ? [
                           {
                               id: 'edit',
-                              label: '改写消息',
+                              label: t('改写消息'),
                               icon: <IconEdit size={15} />,
                               disabled: isSessionStreaming,
                               onSelect: () => {
@@ -620,7 +636,7 @@ export function MessageBubble({
                     ? [
                           {
                               id: 'save-workspace',
-                              label: '保存回复到工作区文件',
+                              label: t('保存回复到工作区文件'),
                               separatorBefore: true,
                               icon: <IconExport size={15} />,
                               onSelect: () => {
@@ -634,7 +650,7 @@ export function MessageBubble({
                     ? [
                           {
                               id: 'retract',
-                              label: '撤回消息',
+                              label: t('撤回消息'),
                               separatorBefore: true,
                               danger: true,
                               icon: <IconTrash size={15} />,
@@ -713,8 +729,16 @@ export function MessageBubble({
                 : message.content;
         const copyPayload =
             textPayload
-            || (hasAttachments ? attachments.map((att) => `[附件: ${att.name}]`).join('\n') : '')
-            || (hasMedia ? media.map((m, idx) => `[媒体: ${m.name ?? `${m.type}-${idx + 1}`}]`).join('\n') : '');
+            || (hasAttachments
+                ? attachments.map((att) => t('[附件: {name}]', { name: att.name })).join('\n')
+                : '')
+            || (hasMedia
+                ? media
+                    .map((m, idx) =>
+                        t('[媒体: {name}]', { name: m.name ?? `${m.type}-${idx + 1}` }),
+                    )
+                    .join('\n')
+                : '');
         await onCopy?.(copyPayload);
         setCopied(true);
         if (copyTimerRef.current) {
@@ -779,7 +803,7 @@ export function MessageBubble({
                                 ref={editTextareaRef}
                                 class="ag-ast-edit-textarea ag-thin-scroll"
                                 data-assistant-edit-input={message.id}
-                                aria-label="改写消息内容"
+                                aria-label={t('改写消息内容')}
                                 value={editDraft}
                                 onInput={(e) => setEditDraft(e.currentTarget.value)}
                                 onKeyDown={handleEditKeyDown}
@@ -787,7 +811,7 @@ export function MessageBubble({
                             />
                             {hasAttachments ? (
                                 <div class="ag-ast-edit-att-hint">
-                                    📎 保留原消息中的 {attachments.length} 个附件
+                                    {t('📎 保留原消息中的 {count} 个附件', { count: attachments.length })}
                                 </div>
                             ) : null}
                             <div class="ag-ast-edit-actions">
@@ -797,7 +821,7 @@ export function MessageBubble({
                                     data-assistant-edit-cancel={message.id}
                                     onClick={() => onCancelEdit?.()}
                                 >
-                                    取消
+                                    {t('取消')}
                                 </button>
                                 <button
                                     type="button"
@@ -806,7 +830,7 @@ export function MessageBubble({
                                     disabled={(!editDraft.trim() && !hasAttachments) || isSessionStreaming}
                                     onClick={() => void onSaveEdit?.(message.id, editDraft)}
                                 >
-                                    仅保存
+                                    {t('仅保存')}
                                 </button>
                                 <button
                                     type="button"
@@ -815,7 +839,7 @@ export function MessageBubble({
                                     disabled={(!editDraft.trim() && !hasAttachments) || isSessionStreaming}
                                     onClick={() => void onSaveAndResendEdit?.(message.id, editDraft)}
                                 >
-                                    保存并发送
+                                    {t('保存并发送')}
                                 </button>
                             </div>
                         </div>
@@ -841,8 +865,8 @@ export function MessageBubble({
                                                     key={att.id}
                                                     type="button"
                                                     class="ag-ast-att-image-btn"
-                                                    title={`预览图片：${att.name}`}
-                                                    aria-label={`预览图片 ${att.name}`}
+                                                    title={t('预览图片：{name}', { name: att.name })}
+                                                    aria-label={t('预览图片 {name}', { name: att.name })}
                                                     data-assistant-attachment-id={att.id}
                                                     data-attachment-kind="image"
                                                     onClick={() => onPreviewImage?.(att)}
@@ -947,8 +971,8 @@ export function MessageBubble({
                                     type="button"
                                     class="ag-ast-action-btn"
                                     data-msg-action="copy"
-                                    title={copied ? '已复制' : '复制'}
-                                    aria-label="复制消息"
+                                    title={copied ? t('已复制') : t('复制')}
+                                    aria-label={t('复制消息')}
                                     onClick={() => void handleCopyClick()}
                                 >
                                     {copied ? '✅' : '📋'}
@@ -957,8 +981,8 @@ export function MessageBubble({
                                     type="button"
                                     class="ag-ast-action-btn"
                                     data-msg-action="edit"
-                                    title="改写消息"
-                                    aria-label="改写消息"
+                                    title={t('改写消息')}
+                                    aria-label={t('改写消息')}
                                     disabled={isSessionStreaming}
                                     onClick={() => {
                                         onCloseActions?.();
@@ -972,8 +996,8 @@ export function MessageBubble({
                                         type="button"
                                         class="ag-ast-action-btn"
                                         data-msg-action="regenerate"
-                                        title="重新生成"
-                                        aria-label="重新生成末尾消息"
+                                        title={t('重新生成')}
+                                        aria-label={t('重新生成末尾消息')}
                                         disabled={isSessionStreaming}
                                         onClick={() => {
                                             onCloseActions?.();
@@ -987,8 +1011,8 @@ export function MessageBubble({
                                     type="button"
                                     class="ag-ast-action-btn ag-ast-action-btn-danger"
                                     data-msg-action="retract"
-                                    title="撤回消息"
-                                    aria-label="撤回消息"
+                                    title={t('撤回消息')}
+                                    aria-label={t('撤回消息')}
                                     disabled={isSessionStreaming}
                                     onClick={() => {
                                         onCloseActions?.();
@@ -1080,8 +1104,14 @@ export function MessageBubble({
                                 </span>
                                 <span>
                                     {/空响应|EMPTY_RESPONSE/i.test(message.retryStatus.reason)
-                                        ? `模型返回空响应，正在自动重试 (${message.retryStatus.attempt}/${message.retryStatus.maxAttempts})…`
-                                        : `网络波动，正在自动重试 (${message.retryStatus.attempt}/${message.retryStatus.maxAttempts})…`}
+                                        ? t('模型返回空响应，正在自动重试 ({attempt}/{max})…', {
+                                              attempt: message.retryStatus.attempt,
+                                              max: message.retryStatus.maxAttempts,
+                                          })
+                                        : t('网络波动，正在自动重试 ({attempt}/{max})…', {
+                                              attempt: message.retryStatus.attempt,
+                                              max: message.retryStatus.maxAttempts,
+                                          })}
                                 </span>
                             </span>
                             {message.retryStatus.reason ? (
@@ -1096,7 +1126,7 @@ export function MessageBubble({
                                 ref={editTextareaRef}
                                 class="ag-ast-edit-textarea ag-thin-scroll"
                                 data-assistant-edit-input={message.id}
-                                aria-label="改写消息内容"
+                                aria-label={t('改写消息内容')}
                                 value={editDraft}
                                 onInput={(e) => setEditDraft(e.currentTarget.value)}
                                 onKeyDown={handleEditKeyDown}
@@ -1109,7 +1139,7 @@ export function MessageBubble({
                                     data-assistant-edit-cancel={message.id}
                                     onClick={() => onCancelEdit?.()}
                                 >
-                                    取消
+                                    {t('取消')}
                                 </button>
                                 <button
                                     type="button"
@@ -1118,7 +1148,7 @@ export function MessageBubble({
                                     disabled={!editDraft.trim() || isSessionStreaming}
                                     onClick={() => void onSaveEdit?.(message.id, editDraft)}
                                 >
-                                    保存改写
+                                    {t('保存改写')}
                                 </button>
                             </div>
                         </div>
@@ -1133,7 +1163,7 @@ export function MessageBubble({
                                         <MarkdownContent content={renderedAssistantContent} />
                                     ) : null}
                                     {isStreaming ? (
-                                        <span class="ag-ast-streaming-cursor" aria-label="生成中" />
+                                        <span class="ag-ast-streaming-cursor" aria-label={t('生成中')} />
                                     ) : null}
                                 </div>
                             ) : null}
@@ -1184,7 +1214,7 @@ export function MessageBubble({
                             data-assistant-overflow-escape={message.id}
                         >
                             <div class="ag-ast-overflow-hint">
-                                ⚠️ 上下文超出模型最大 Token 上限，可压缩历史后重试或撤回本轮消息：
+                                {t('⚠️ 上下文超出模型最大 Token 上限，可压缩历史后重试或撤回本轮消息：')}
                             </div>
                             <div class="ag-ast-overflow-actions">
                                 <button
@@ -1194,7 +1224,7 @@ export function MessageBubble({
                                     disabled={isSessionStreaming || isCompacting}
                                     onClick={() => void onCompactAndRetryOverflow?.()}
                                 >
-                                    {isCompacting ? '压缩中...' : '压缩历史后重试'}
+                                    {isCompacting ? t('压缩中...') : t('压缩历史后重试')}
                                 </button>
                                 <button
                                     type="button"
@@ -1203,7 +1233,7 @@ export function MessageBubble({
                                     disabled={isSessionStreaming || isCompacting}
                                     onClick={() => void onRetract?.(message.id)}
                                 >
-                                    撤回本轮消息
+                                    {t('撤回本轮消息')}
                                 </button>
                             </div>
                         </div>
@@ -1237,7 +1267,9 @@ export function MessageBubble({
                                         <IconPlay size={14} />
                                     </span>
                                     <span class="ag-btn-label">
-                                        {message.errorCode === 'max_tool_rounds' ? '继续执行' : '继续生成'}
+                                        {message.errorCode === 'max_tool_rounds'
+                                            ? t('继续执行')
+                                            : t('继续生成')}
                                     </span>
                                 </button>
                                 {canRegenerate ? (
@@ -1251,7 +1283,7 @@ export function MessageBubble({
                                         <span class="ag-btn-icon" aria-hidden="true">
                                             <IconRefresh size={14} />
                                         </span>
-                                        <span class="ag-btn-label">重新生成</span>
+                                        <span class="ag-btn-label">{t('重新生成')}</span>
                                     </button>
                                 ) : null}
                             </div>
@@ -1261,16 +1293,22 @@ export function MessageBubble({
                     <div class="ag-ast-bubble-footer">
                         <span>
                             {message.usage
-                                ? `缓存 ${message.usage.cacheRate} · ${message.usage.outputTokens} tok`
+                                ? t('缓存 {rate} · {tokens} tok', {
+                                      rate: message.usage.cacheRate,
+                                      tokens: message.usage.outputTokens,
+                                  })
                                 : message.interrupted
                                     ? getInterruptedStatusLabel(message.errorCode)
-                                    : 'Agentic 助手'}
+                                    : t('Agentic 助手')}
                         </span>
                         <span>
                             {isStreaming
                                 ? message.retryStatus
-                                    ? `自动重试 ${message.retryStatus.attempt}/${message.retryStatus.maxAttempts}...`
-                                    : '生成中...'
+                                    ? t('自动重试 {attempt}/{max}...', {
+                                          attempt: message.retryStatus.attempt,
+                                          max: message.retryStatus.maxAttempts,
+                                      })
+                                    : t('生成中...')
                                 : message.interrupted && message.usage
                                     ? getInterruptedStatusLabel(message.errorCode)
                                     : formatAssistantTime(message.timestamp)}
@@ -1289,9 +1327,15 @@ export function MessageBubble({
                                     type="button"
                                     class="ag-ast-action-btn"
                                     data-msg-action="continue"
-                                    title={message.errorCode === 'max_tool_rounds' ? '继续执行' : '继续生成'}
+                                    title={
+                                        message.errorCode === 'max_tool_rounds'
+                                            ? t('继续执行')
+                                            : t('继续生成')
+                                    }
                                     aria-label={
-                                        message.errorCode === 'max_tool_rounds' ? '继续执行' : '继续生成'
+                                        message.errorCode === 'max_tool_rounds'
+                                            ? t('继续执行')
+                                            : t('继续生成')
                                     }
                                     disabled={isSessionStreaming || isCompacting}
                                     onClick={() => {
@@ -1306,8 +1350,8 @@ export function MessageBubble({
                                 type="button"
                                 class="ag-ast-action-btn"
                                 data-msg-action="copy"
-                                title={copied ? '已复制' : '复制'}
-                                aria-label="复制消息"
+                                title={copied ? t('已复制') : t('复制')}
+                                aria-label={t('复制消息')}
                                 onClick={() => void handleCopyClick()}
                             >
                                 {copied ? '✅' : '📋'}
@@ -1317,8 +1361,8 @@ export function MessageBubble({
                                     type="button"
                                     class="ag-ast-action-btn"
                                     data-msg-action="regenerate"
-                                    title="重新生成"
-                                    aria-label="重新生成末尾消息"
+                                    title={t('重新生成')}
+                                    aria-label={t('重新生成末尾消息')}
                                     disabled={isSessionStreaming}
                                     onClick={() => {
                                         onCloseActions?.();
@@ -1332,8 +1376,8 @@ export function MessageBubble({
                                 type="button"
                                 class="ag-ast-action-btn"
                                 data-msg-action="edit"
-                                title="改写消息"
-                                aria-label="改写消息"
+                                title={t('改写消息')}
+                                aria-label={t('改写消息')}
                                 disabled={isSessionStreaming}
                                 onClick={() => {
                                     onCloseActions?.();
@@ -1346,8 +1390,8 @@ export function MessageBubble({
                                 type="button"
                                 class="ag-ast-action-btn ag-ast-action-btn-danger"
                                 data-msg-action="retract"
-                                title="撤回消息"
-                                aria-label="撤回消息"
+                                title={t('撤回消息')}
+                                aria-label={t('撤回消息')}
                                 disabled={isSessionStreaming}
                                 onClick={() => {
                                     onCloseActions?.();

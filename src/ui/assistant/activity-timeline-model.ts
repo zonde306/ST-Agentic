@@ -3,6 +3,7 @@ import type {
     AssistantMessage,
     AssistantToolCallRecord,
 } from '@/core/types';
+import { t } from '@/ui/i18n';
 
 /** Icon family for a tool row; mapped to concrete SVG icons by the view. */
 export type ToolIconKind =
@@ -29,76 +30,82 @@ export interface ToolDisplay {
     icon: ToolIconKind;
 }
 
-const TOOL_DISPLAY: Readonly<Record<string, ToolDisplay>> = {
-    read_file: { verb: '读取文件', icon: 'file' },
-    write_file: { verb: '写入文件', icon: 'edit' },
-    append_file: { verb: '追加文件', icon: 'edit' },
-    edit_file: { verb: '编辑文件', icon: 'edit' },
-    list_dir: { verb: '列出目录', icon: 'folder' },
-    glob_files: { verb: '匹配文件', icon: 'folder' },
-    grep_search: { verb: '搜索内容', icon: 'search' },
-    search_files: { verb: '搜索文件', icon: 'search' },
-    read_history: { verb: '读取聊天历史', icon: 'chat' },
-    search_history: { verb: '搜索聊天历史', icon: 'search' },
-    read_variables: { verb: '读取变量', icon: 'data' },
-    patch_variables: { verb: '修改变量', icon: 'data' },
-    message_override_display: { verb: '覆盖消息显示', icon: 'chat' },
-    chat_create_message: { verb: '新建消息', icon: 'chat' },
-    chat_delete_message: { verb: '删除消息', icon: 'chat' },
-    chat_edit_message: { verb: '编辑消息', icon: 'chat' },
-    chat_reload_messages: { verb: '重载聊天', icon: 'chat' },
-    chat_toggle_hide_message: { verb: '切换消息隐藏', icon: 'chat' },
-    card_read_active: { verb: '读取当前角色卡', icon: 'card' },
-    card_read_full: { verb: '读取完整角色卡', icon: 'card' },
-    card_patch_active: { verb: '修改当前角色卡', icon: 'card' },
-    card_embed_agentic: { verb: '嵌入扩展配置', icon: 'card' },
-    card_admin_list_all: { verb: '列出全部角色卡', icon: 'card' },
-    card_admin_read: { verb: '读取角色卡', icon: 'card' },
-    card_admin_create: { verb: '创建角色卡', icon: 'card' },
-    card_admin_patch: { verb: '修改角色卡', icon: 'card' },
-    card_admin_delete: { verb: '删除角色卡', icon: 'card' },
-    card_admin_select: { verb: '切换角色卡', icon: 'card' },
-    persona_admin_list: { verb: '列出人设', icon: 'card' },
-    persona_admin_select: { verb: '切换人设', icon: 'card' },
-    persona_admin_upsert: { verb: '写入人设', icon: 'card' },
-    regex_list_scoped: { verb: '列出局部正则', icon: 'regex' },
-    regex_upsert_scoped: { verb: '写入局部正则', icon: 'regex' },
-    regex_delete_scoped: { verb: '删除局部正则', icon: 'regex' },
-    regex_admin_global_upsert: { verb: '写入全局正则', icon: 'regex' },
-    regex_admin_global_delete: { verb: '删除全局正则', icon: 'regex' },
-    tavern_helper_scripts_read: { verb: '读取角色脚本', icon: 'script' },
-    tavern_helper_scripts_upsert: { verb: '写入角色脚本', icon: 'script' },
-    wi_read_enabled: { verb: '读取已启用世界书', icon: 'book' },
-    wi_list_enabled_books: { verb: '列出已启用世界书', icon: 'book' },
-    wi_read_raw_book: { verb: '读取世界书原文', icon: 'book' },
-    wi_upsert_enabled_entry: { verb: '写入世界书条目', icon: 'book' },
-    wi_delete_enabled_entry: { verb: '删除世界书条目', icon: 'book' },
-    wi_upsert_primary_entry: { verb: '写入主世界书条目', icon: 'book' },
-    wi_delete_primary_entry: { verb: '删除主世界书条目', icon: 'book' },
-    wi_admin_list_all: { verb: '列出全部世界书', icon: 'book' },
-    wi_admin_create_book: { verb: '创建世界书', icon: 'book' },
-    wi_admin_bind_book: { verb: '绑定世界书', icon: 'book' },
-    wi_admin_upsert_entry: { verb: '写入世界书条目', icon: 'book' },
-    wi_admin_delete_entry: { verb: '删除世界书条目', icon: 'book' },
-    st_settings_read: { verb: '读取 ST 设置', icon: 'settings' },
-    st_settings_patch: { verb: '修改 ST 设置', icon: 'settings' },
-    st_preset_list: { verb: '列出预设', icon: 'preset' },
-    st_preset_select: { verb: '切换预设', icon: 'preset' },
-    st_preset_patch: { verb: '修改预设', icon: 'preset' },
-    st_slash_exec: { verb: '执行斜杠命令', icon: 'terminal' },
-    st_sync_runtime: { verb: '同步运行时', icon: 'settings' },
-    st_import_url: { verb: '从 URL 导入', icon: 'import' },
-    agentic_config_read: { verb: '读取扩展配置', icon: 'agentic' },
-    agentic_settings_patch: { verb: '修改扩展设置', icon: 'agentic' },
-    agentic_connection_upsert: { verb: '写入 API 连接', icon: 'plug' },
-    agentic_preset_component_upsert: { verb: '写入预设组件', icon: 'preset' },
-    agentic_preset_component_delete: { verb: '删除预设组件', icon: 'preset' },
-    agentic_read_status: { verb: '读取运行状态', icon: 'agentic' },
-    agentic_read_traces: { verb: '读取生成日志', icon: 'agentic' },
+interface ToolDisplayDef {
+    verb: () => string;
+    icon: ToolIconKind;
+}
+
+const TOOL_DISPLAY: Readonly<Record<string, ToolDisplayDef>> = {
+    read_file: { verb: () => t('读取文件'), icon: 'file' },
+    write_file: { verb: () => t('写入文件'), icon: 'edit' },
+    append_file: { verb: () => t('追加文件'), icon: 'edit' },
+    edit_file: { verb: () => t('编辑文件'), icon: 'edit' },
+    list_dir: { verb: () => t('列出目录'), icon: 'folder' },
+    glob_files: { verb: () => t('匹配文件'), icon: 'folder' },
+    grep_search: { verb: () => t('搜索内容'), icon: 'search' },
+    search_files: { verb: () => t('搜索文件'), icon: 'search' },
+    read_history: { verb: () => t('读取聊天历史'), icon: 'chat' },
+    search_history: { verb: () => t('搜索聊天历史'), icon: 'search' },
+    read_variables: { verb: () => t('读取变量'), icon: 'data' },
+    patch_variables: { verb: () => t('修改变量'), icon: 'data' },
+    message_override_display: { verb: () => t('覆盖消息显示'), icon: 'chat' },
+    chat_create_message: { verb: () => t('新建消息'), icon: 'chat' },
+    chat_delete_message: { verb: () => t('删除消息'), icon: 'chat' },
+    chat_edit_message: { verb: () => t('编辑消息'), icon: 'chat' },
+    chat_reload_messages: { verb: () => t('重载聊天'), icon: 'chat' },
+    chat_toggle_hide_message: { verb: () => t('切换消息隐藏'), icon: 'chat' },
+    card_read_active: { verb: () => t('读取当前角色卡'), icon: 'card' },
+    card_read_full: { verb: () => t('读取完整角色卡'), icon: 'card' },
+    card_patch_active: { verb: () => t('修改当前角色卡'), icon: 'card' },
+    card_embed_agentic: { verb: () => t('嵌入扩展配置'), icon: 'card' },
+    card_admin_list_all: { verb: () => t('列出全部角色卡'), icon: 'card' },
+    card_admin_read: { verb: () => t('读取角色卡'), icon: 'card' },
+    card_admin_create: { verb: () => t('创建角色卡'), icon: 'card' },
+    card_admin_patch: { verb: () => t('修改角色卡'), icon: 'card' },
+    card_admin_delete: { verb: () => t('删除角色卡'), icon: 'card' },
+    card_admin_select: { verb: () => t('切换角色卡'), icon: 'card' },
+    persona_admin_list: { verb: () => t('列出人设'), icon: 'card' },
+    persona_admin_select: { verb: () => t('切换人设'), icon: 'card' },
+    persona_admin_upsert: { verb: () => t('写入人设'), icon: 'card' },
+    regex_list_scoped: { verb: () => t('列出局部正则'), icon: 'regex' },
+    regex_upsert_scoped: { verb: () => t('写入局部正则'), icon: 'regex' },
+    regex_delete_scoped: { verb: () => t('删除局部正则'), icon: 'regex' },
+    regex_admin_global_upsert: { verb: () => t('写入全局正则'), icon: 'regex' },
+    regex_admin_global_delete: { verb: () => t('删除全局正则'), icon: 'regex' },
+    tavern_helper_scripts_read: { verb: () => t('读取角色脚本'), icon: 'script' },
+    tavern_helper_scripts_upsert: { verb: () => t('写入角色脚本'), icon: 'script' },
+    wi_read_enabled: { verb: () => t('读取已启用世界书'), icon: 'book' },
+    wi_list_enabled_books: { verb: () => t('列出已启用世界书'), icon: 'book' },
+    wi_read_raw_book: { verb: () => t('读取世界书原文'), icon: 'book' },
+    wi_upsert_enabled_entry: { verb: () => t('写入世界书条目'), icon: 'book' },
+    wi_delete_enabled_entry: { verb: () => t('删除世界书条目'), icon: 'book' },
+    wi_upsert_primary_entry: { verb: () => t('写入主世界书条目'), icon: 'book' },
+    wi_delete_primary_entry: { verb: () => t('删除主世界书条目'), icon: 'book' },
+    wi_admin_list_all: { verb: () => t('列出全部世界书'), icon: 'book' },
+    wi_admin_create_book: { verb: () => t('创建世界书'), icon: 'book' },
+    wi_admin_bind_book: { verb: () => t('绑定世界书'), icon: 'book' },
+    wi_admin_upsert_entry: { verb: () => t('写入世界书条目'), icon: 'book' },
+    wi_admin_delete_entry: { verb: () => t('删除世界书条目'), icon: 'book' },
+    st_settings_read: { verb: () => t('读取 ST 设置'), icon: 'settings' },
+    st_settings_patch: { verb: () => t('修改 ST 设置'), icon: 'settings' },
+    st_preset_list: { verb: () => t('列出预设'), icon: 'preset' },
+    st_preset_select: { verb: () => t('切换预设'), icon: 'preset' },
+    st_preset_patch: { verb: () => t('修改预设'), icon: 'preset' },
+    st_slash_exec: { verb: () => t('执行斜杠命令'), icon: 'terminal' },
+    st_sync_runtime: { verb: () => t('同步运行时'), icon: 'settings' },
+    st_import_url: { verb: () => t('从 URL 导入'), icon: 'import' },
+    agentic_config_read: { verb: () => t('读取扩展配置'), icon: 'agentic' },
+    agentic_settings_patch: { verb: () => t('修改扩展设置'), icon: 'agentic' },
+    agentic_connection_upsert: { verb: () => t('写入 API 连接'), icon: 'plug' },
+    agentic_preset_component_upsert: { verb: () => t('写入预设组件'), icon: 'preset' },
+    agentic_preset_component_delete: { verb: () => t('删除预设组件'), icon: 'preset' },
+    agentic_read_status: { verb: () => t('读取运行状态'), icon: 'agentic' },
+    agentic_read_traces: { verb: () => t('读取生成日志'), icon: 'agentic' },
 };
 
 export function getToolDisplay(name: string): ToolDisplay {
-    return TOOL_DISPLAY[name] ?? { verb: name, icon: 'tool' };
+    const entry = TOOL_DISPLAY[name];
+    return entry ? { verb: entry.verb(), icon: entry.icon } : { verb: name, icon: 'tool' };
 }
 
 const PRIMARY_ARG_KEYS = [
@@ -339,7 +346,7 @@ export function buildActivityTimeline(
             title = splitFirstSentence(preface).title;
         }
         if (!title) {
-            title = calls.length > 0 ? `调用 ${calls.length} 个工具` : '思考';
+            title = calls.length > 0 ? t('调用 {count} 个工具', { count: calls.length }) : t('思考');
         }
         return {
             id: step.id,

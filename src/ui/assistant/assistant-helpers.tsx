@@ -11,6 +11,7 @@ import type {
     UndoKind,
 } from '@/core/types';
 import type { AppStore, AppStoreState } from '@/ui/store';
+import { t } from '@/ui/i18n';
 
 export { getLastDialogueTimestamp };
 
@@ -35,48 +36,78 @@ export const ASSISTANT_MODE_META: Readonly<Record<AssistantMode, AssistantModeMe
     chat: {
         id: 'chat',
         icon: '💬',
-        label: '交流',
-        fullLabel: '交流模式',
+        get label() {
+            return t('交流');
+        },
+        get fullLabel() {
+            return t('交流模式');
+        },
         pillClass: 'ag-pill-primary',
-        desc: '纯聊天只读 · VFS / Chat / 角色卡 / WI，零写入副作用',
-        pills: [
-            { text: '读: VFS / Chat / 角色卡 / WI / 日志', cls: 'ag-pill-primary' },
-            { text: '写: 禁止写入', cls: 'ag-pill-muted' },
-        ],
+        get desc() {
+            return t('纯聊天只读 · VFS / Chat / 角色卡 / WI，零写入副作用');
+        },
+        get pills() {
+            return [
+                { text: t('读: VFS / Chat / 角色卡 / WI / 日志'), cls: 'ag-pill-primary' },
+                { text: t('写: 禁止写入'), cls: 'ag-pill-muted' },
+            ];
+        },
     },
     adjust: {
         id: 'adjust',
         icon: '🔧',
-        label: '调整',
-        fullLabel: '调整模式',
+        get label() {
+            return t('调整');
+        },
+        get fullLabel() {
+            return t('调整模式');
+        },
         pillClass: 'ag-pill-success',
-        desc: '允许增删改当前 Chat 消息、变量、工作区、分支 WI 覆写与 /side/*',
-        pills: [
-            { text: '写: 当前 Chat 增删改 (删消息默认确认)', cls: 'ag-pill-success' },
-            { text: '写: 变量 / 工作区 / /side/*', cls: 'ag-pill-success' },
-            { text: '永久资产: 只读', cls: 'ag-pill-muted' },
-        ],
+        get desc() {
+            return t('允许增删改当前 Chat 消息、变量、工作区、分支 WI 覆写与 /side/*');
+        },
+        get pills() {
+            return [
+                { text: t('写: 当前 Chat 增删改 (删消息默认确认)'), cls: 'ag-pill-success' },
+                { text: t('写: 变量 / 工作区 / /side/*'), cls: 'ag-pill-success' },
+                { text: t('永久资产: 只读'), cls: 'ag-pill-muted' },
+            ];
+        },
     },
     author: {
         id: 'author',
         icon: '✍️',
-        label: '写卡',
-        fullLabel: '写卡模式',
+        get label() {
+            return t('写卡');
+        },
+        get fullLabel() {
+            return t('写卡模式');
+        },
         pillClass: 'ag-pill-warning',
-        desc: '含调整能力 + 当前角色卡、主世界书、绑定正则（支持 @@ 与 EJS）',
-        pills: [
-            { text: '写: 当前角色卡 & 主世界书 (@@ / EJS)', cls: 'ag-pill-warning' },
-            { text: '写: 角色绑定正则 & 当前 Chat', cls: 'ag-pill-warning' },
-            { text: '安全: 气泡审批 + 快照撤销', cls: 'ag-pill-primary' },
-        ],
+        get desc() {
+            return t('含调整能力 + 当前角色卡、主世界书、绑定正则（支持 @@ 与 EJS）');
+        },
+        get pills() {
+            return [
+                { text: t('写: 当前角色卡 & 主世界书 (@@ / EJS)'), cls: 'ag-pill-warning' },
+                { text: t('写: 角色绑定正则 & 当前 Chat'), cls: 'ag-pill-warning' },
+                { text: t('安全: 气泡审批 + 快照撤销'), cls: 'ag-pill-primary' },
+            ];
+        },
     },
     full: {
         id: 'full',
         icon: '⚡',
-        label: '完全控制',
-        fullLabel: '完全控制',
+        get label() {
+            return t('完全控制');
+        },
+        get fullLabel() {
+            return t('完全控制');
+        },
         pillClass: 'ag-pill-error',
-        desc: '读写全部已开启世界书 + 管理 ST-Agentic 自身设置/工具/正则；开「ST 全权管家」解锁全库与扩展热同步',
+        get desc() {
+            return t('读写全部已开启世界书 + 管理 ST-Agentic 自身设置/工具/正则；开「ST 全权管家」解锁全库与扩展热同步');
+        },
         pills: [],
     },
 };
@@ -86,9 +117,9 @@ export function getEffectiveModePills(
 ): readonly { text: string; cls: string }[] {
     if (session.mode === 'adjust' && session.autoApproveChatDelete) {
         return [
-            { text: '写: 当前 Chat 增删改 (自动批准删除)', cls: 'ag-pill-warning' },
-            { text: '写: 变量 / 工作区 / /side/*', cls: 'ag-pill-success' },
-            { text: '永久资产: 只读', cls: 'ag-pill-muted' },
+            { text: t('写: 当前 Chat 增删改 (自动批准删除)'), cls: 'ag-pill-warning' },
+            { text: t('写: 变量 / 工作区 / /side/*'), cls: 'ag-pill-success' },
+            { text: t('永久资产: 只读'), cls: 'ag-pill-muted' },
         ];
     }
     if (session.mode !== 'full') {
@@ -96,34 +127,34 @@ export function getEffectiveModePills(
     }
     if (session.stAdminEnabled) {
         return [
-            { text: '写: 全库世界书 / 角色卡 / 人设 / 正则 / ST-Agentic', cls: 'ag-pill-error' },
-            { text: '系统: ST 设置 / 预设 / 已安装扩展热同步 / 运行时重载', cls: 'ag-pill-error' },
-            { text: '红线: 高危强制确认 + Key 脱敏 + 撤销', cls: 'ag-pill-warning' },
+            { text: t('写: 全库世界书 / 角色卡 / 人设 / 正则 / ST-Agentic'), cls: 'ag-pill-error' },
+            { text: t('系统: ST 设置 / 预设 / 已安装扩展热同步 / 运行时重载'), cls: 'ag-pill-error' },
+            { text: t('红线: 高危强制确认 + Key 脱敏 + 撤销'), cls: 'ag-pill-warning' },
         ];
     }
     return [
-        { text: '写: 已开启世界书 + ST-Agentic 设置/工具/脚本/正则', cls: 'ag-pill-warning' },
-        { text: '写: 含写卡 & 调整模式全部能力 + 刷新消息展示', cls: 'ag-pill-primary' },
-        { text: 'ST 全局管家: 未启用', cls: 'ag-pill-muted' },
+        { text: t('写: 已开启世界书 + ST-Agentic 设置/工具/脚本/正则'), cls: 'ag-pill-warning' },
+        { text: t('写: 含写卡 & 调整模式全部能力 + 刷新消息展示'), cls: 'ag-pill-primary' },
+        { text: t('ST 全局管家: 未启用'), cls: 'ag-pill-muted' },
     ];
 }
 
 export function getUndoKindMeta(kind: UndoKind): { label: string; pillClass: string } {
     switch (kind) {
         case 'chat_message':
-            return { label: 'Chat 消息', pillClass: 'ag-pill-primary' };
+            return { label: t('Chat 消息'), pillClass: 'ag-pill-primary' };
         case 'variables':
-            return { label: '分支变量', pillClass: 'ag-pill-success' };
+            return { label: t('分支变量'), pillClass: 'ag-pill-success' };
         case 'vfs_file':
-            return { label: 'VFS 文件', pillClass: 'ag-pill-primary' };
+            return { label: t('VFS 文件'), pillClass: 'ag-pill-primary' };
         case 'character':
-            return { label: '角色卡', pillClass: 'ag-pill-warning' };
+            return { label: t('角色卡'), pillClass: 'ag-pill-warning' };
         case 'worldinfo':
-            return { label: '世界书', pillClass: 'ag-pill-warning' };
+            return { label: t('世界书'), pillClass: 'ag-pill-warning' };
         case 'regex':
-            return { label: '正则脚本', pillClass: 'ag-pill-warning' };
+            return { label: t('正则脚本'), pillClass: 'ag-pill-warning' };
         case 'st_setting':
-            return { label: 'ST 设置', pillClass: 'ag-pill-error' };
+            return { label: t('ST 设置'), pillClass: 'ag-pill-error' };
     }
 }
 
@@ -135,8 +166,8 @@ export function resolveConnectionDisplay(
     if (!connectionId || connectionId === 'inherit') {
         const primary = connections[currentConnectionId];
         return {
-            shortLabel: '跟随主连接',
-            fullLabel: primary ? `跟随主连接 (${primary.name})` : '跟随主连接',
+            shortLabel: t('跟随主连接'),
+            fullLabel: primary ? t('跟随主连接 ({name})', { name: primary.name }) : t('跟随主连接'),
         };
     }
     const found = connections[connectionId];
@@ -177,33 +208,34 @@ export function countSessionPendingApprovals(
 }
 
 /**
- * Format timestamp as a concise Chinese relative delta relative to `nowMs`:
- * `< 60s` -> `刚刚`, `1-59m` -> `${m}分前`, `1-23h` -> `${h}时前`,
- * `1-29d` -> `${d}天前`, `30-364d` -> `${mo}月前`, `>= 365d` -> `${y}年前`.
+ * Format timestamp as a concise localized relative delta relative to `nowMs`:
+ * - `zh-CN`: `刚刚`, `{n}分前`, `{n}时前`, `{n}天前`, `{n}月前`, `{n}年前`
+ * - `zh-TW`: `剛剛`, `{n}分前`, `{n}時前`, `{n}天前`, `{n}月前`, `{n}年前`
+ * - `en`: `just now`, `{n}m ago`, `{n}h ago`, `{n}d ago`, `{n}mo ago`, `{n}y ago`
  */
 export function formatAssistantTime(ts: number, nowMs: number = Date.now()): string {
     if (!Number.isFinite(ts) || ts <= 0) {
-        return '刚刚';
+        return t('刚刚');
     }
     const baseNow = Number.isFinite(nowMs) ? nowMs : Date.now();
     const diffSec = Math.floor((baseNow - ts) / 1000);
     if (diffSec < 60) {
-        return '刚刚';
+        return t('刚刚');
     }
     if (diffSec < 3600) {
-        return `${Math.floor(diffSec / 60)}分前`;
+        return t('{n}分前', { n: Math.floor(diffSec / 60) });
     }
     if (diffSec < 86_400) {
-        return `${Math.floor(diffSec / 3600)}时前`;
+        return t('{n}时前', { n: Math.floor(diffSec / 3600) });
     }
     const days = Math.floor(diffSec / 86_400);
     if (days < 30) {
-        return `${days}天前`;
+        return t('{n}天前', { n: days });
     }
     if (days < 365) {
-        return `${Math.floor(days / 30)}月前`;
+        return t('{n}月前', { n: Math.floor(days / 30) });
     }
-    return `${Math.floor(days / 365)}年前`;
+    return t('{n}年前', { n: Math.floor(days / 365) });
 }
 
 /**
@@ -211,11 +243,11 @@ export function formatAssistantTime(ts: number, nowMs: number = Date.now()): str
  */
 export function formatFullTimestamp(ts: number): string {
     if (!Number.isFinite(ts) || ts <= 0) {
-        return '未知时间';
+        return t('未知时间');
     }
     const date = new Date(ts);
     if (Number.isNaN(date.getTime())) {
-        return '未知时间';
+        return t('未知时间');
     }
     const pad = (n: number): string => String(n).padStart(2, '0');
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
@@ -223,7 +255,7 @@ export function formatFullTimestamp(ts: number): string {
 
 export function formatDetailedTime(ts: number): string {
     if (!Number.isFinite(ts) || ts <= 0) {
-        return '刚刚';
+        return t('刚刚');
     }
     try {
         return new Date(ts).toLocaleTimeString([], {
@@ -241,7 +273,7 @@ export function formatErrorMessage(err: unknown): string {
     if (err instanceof Error && err.message) {
         return err.message;
     }
-    return String(err ?? '未知错误');
+    return String(err ?? t('未知错误'));
 }
 
 /**
@@ -490,7 +522,7 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-        reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
+        reader.onerror = () => reject(reader.error ?? new Error(t('读取文件失败')));
         reader.readAsDataURL(blob);
     });
 }
@@ -502,7 +534,7 @@ function readBlobAsText(blob: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-        reader.onerror = () => reject(reader.error ?? new Error('读取文本文件失败'));
+        reader.onerror = () => reject(reader.error ?? new Error(t('读取文本文件失败')));
         reader.readAsText(blob);
     });
 }
@@ -522,21 +554,32 @@ export async function prepareAssistantAttachments(
 
     for (const file of fileArray) {
         if (currentCount >= MAX_ASSISTANT_ATTACHMENT_COUNT) {
-            errors.push(`最多只能附加 ${MAX_ASSISTANT_ATTACHMENT_COUNT} 个文件`);
+            errors.push(
+                t('最多只能附加 {count} 个文件', { count: MAX_ASSISTANT_ATTACHMENT_COUNT }),
+            );
             break;
         }
         if (file.size > MAX_ASSISTANT_SINGLE_FILE_BYTES) {
-            errors.push(`「${file.name}」超过单文件大小上限 (${formatFileSize(MAX_ASSISTANT_SINGLE_FILE_BYTES)})`);
+            errors.push(
+                t('「{name}」超过单文件大小上限 ({size})', {
+                    name: file.name,
+                    size: formatFileSize(MAX_ASSISTANT_SINGLE_FILE_BYTES),
+                }),
+            );
             continue;
         }
         if (currentTotalBytes + file.size > MAX_ASSISTANT_TOTAL_BYTES) {
-            errors.push(`附件总大小不能超过 ${formatFileSize(MAX_ASSISTANT_TOTAL_BYTES)}`);
+            errors.push(
+                t('附件总大小不能超过 {size}', {
+                    size: formatFileSize(MAX_ASSISTANT_TOTAL_BYTES),
+                }),
+            );
             continue;
         }
 
         const classified = classifyAssistantFile(file);
         if (!classified) {
-            errors.push(`不支持的文件格式：「${file.name}」`);
+            errors.push(t('不支持的文件格式：「{name}」', { name: file.name }));
             continue;
         }
 
@@ -565,7 +608,12 @@ export async function prepareAssistantAttachments(
             currentCount += 1;
             currentTotalBytes += file.size;
         } catch (err) {
-            errors.push(`读取「${file.name}」失败：${formatErrorMessage(err)}`);
+            errors.push(
+                t('读取「{name}」失败：{error}', {
+                    name: file.name,
+                    error: formatErrorMessage(err),
+                }),
+            );
         }
     }
 

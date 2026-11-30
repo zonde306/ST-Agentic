@@ -30,6 +30,7 @@ import {
     IconUndo,
     IconWrench,
 } from '@/ui/components/Icons';
+import { useI18n } from '@/ui/i18n';
 import { useAppStoreInstance } from '@/ui/store';
 import { copyTextToClipboard } from '@/ui/studio/studio-helpers';
 import {
@@ -94,8 +95,9 @@ function toggleInSet(prev: ReadonlySet<string>, key: string): Set<string> {
 }
 
 function StateDot({ state }: { state: TimelineToolCall['state'] }) {
+    const { t } = useI18n();
     if (state === 'running') {
-        return <span class="ag-ast-tl-spinner" aria-label="执行中" />;
+        return <span class="ag-ast-tl-spinner" aria-label={t('执行中')} />;
     }
     return <span class="ag-ast-tl-dot" data-state={state} aria-hidden="true" />;
 }
@@ -111,34 +113,35 @@ interface ToolRowProps {
 }
 
 function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApplyUndo }: ToolRowProps) {
+    const { t } = useI18n();
     const store = useAppStoreInstance();
     const record = call.record;
     const display = record ? getToolDisplay(record.name) : null;
     const arg = record ? extractPrimaryArg(record.argsSummary) || record.scopeLabel : '';
     let meta: string;
     if (call.state === 'running') {
-        meta = '执行中';
+        meta = t('执行中');
     } else if (call.state === 'pending') {
-        meta = '未完成';
+        meta = t('未完成');
     } else {
         meta = formatDurationShort(record?.durationMs ?? 0);
     }
-    const verb = display ? display.verb : call.state === 'running' ? '正在执行工具' : '工具调用';
+    const verb = display ? display.verb : call.state === 'running' ? t('正在执行工具') : t('工具调用');
     const pathArg = arg.startsWith('/') ? arg : null;
     const ctxProps = useContextMenuTrigger((): ContextMenuDescriptor => ({
-        ariaLabel: `工具调用 ${record?.name ?? call.id} 操作菜单`,
+        ariaLabel: t('工具调用 {target} 操作菜单', { target: record?.name ?? call.id }),
         headerLabel: record?.name ?? verb,
         items: [
             {
                 id: 'toggle-detail',
-                label: open ? '收起详情' : '展开详情',
+                label: open ? t('收起详情') : t('展开详情'),
                 icon: <IconChevronRight size={15} />,
                 disabled: !record,
                 onSelect: onToggle,
             },
             {
                 id: 'copy-args',
-                label: '复制调用参数',
+                label: t('复制调用参数'),
                 icon: <IconCopy size={15} />,
                 disabled: !record?.argsSummary,
                 onSelect: () => {
@@ -147,7 +150,7 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                     }
                     void copyTextToClipboard(record.argsSummary).then((ok) => {
                         store.pushToast(
-                            ok ? '已复制工具调用参数' : '复制失败',
+                            ok ? t('已复制工具调用参数') : t('复制失败'),
                             ok ? 'success' : 'warning',
                         );
                     });
@@ -157,12 +160,12 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                 ? [
                       {
                           id: 'copy-result',
-                          label: '复制执行结果',
+                          label: t('复制执行结果'),
                           icon: <IconCopy size={15} />,
                           onSelect: () => {
                               void copyTextToClipboard(record.resultSummary).then((ok) => {
                                   store.pushToast(
-                                      ok ? '已复制工具执行结果' : '复制失败',
+                                      ok ? t('已复制工具执行结果') : t('复制失败'),
                                       ok ? 'success' : 'warning',
                                   );
                               });
@@ -174,12 +177,12 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                 ? [
                       {
                           id: 'copy-name',
-                          label: '复制工具名称',
+                          label: t('复制工具名称'),
                           icon: <IconWrench size={15} />,
                           onSelect: () => {
                               void copyTextToClipboard(record.name).then((ok) => {
                                   store.pushToast(
-                                      ok ? `已复制 ${record.name}` : '复制失败',
+                                      ok ? t('已复制 {name}', { name: record.name }) : t('复制失败'),
                                       ok ? 'success' : 'warning',
                                   );
                               });
@@ -192,8 +195,8 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                       {
                           id: 'open-path',
                           label: pathArg.startsWith('/side/')
-                              ? '在「暗线与支线」中打开'
-                              : '在「文件与变量」中打开',
+                              ? t('在「暗线与支线」中打开')
+                              : t('在「文件与变量」中打开'),
                           separatorBefore: true,
                           icon: <IconFiles size={15} />,
                           onSelect: () => {
@@ -210,7 +213,7 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                 ? [
                       {
                           id: 'undo-step',
-                          label: '撤销此步修改',
+                          label: t('撤销此步修改'),
                           separatorBefore: true,
                           danger: true,
                           icon: <IconUndo size={15} />,
@@ -259,7 +262,7 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                     ) : null}
                     {record?.hasSecretRedaction ? (
                         <span class="ag-redacted-badge" data-redacted-badge="true">
-                            🔒 已脱敏
+                            {t('🔒 已脱敏')}
                         </span>
                     ) : null}
                     <span class="ag-ast-tl-tool-meta">
@@ -274,12 +277,12 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                         data-tool-undo-btn={undoRecord.id}
                         data-reverted={undoRecord.reverted ? 'true' : 'false'}
                         disabled={undoRecord.reverted || busyUndoId === undoRecord.id}
-                        title={undoRecord.reverted ? '已撤销' : '撤销此操作'}
-                        aria-label={undoRecord.reverted ? '已撤销' : '撤销此操作'}
+                        title={undoRecord.reverted ? t('已撤销') : t('撤销此操作')}
+                        aria-label={undoRecord.reverted ? t('已撤销') : t('撤销此操作')}
                         onClick={() => void onApplyUndo(undoRecord.id)}
                     >
                         {undoRecord.reverted ? <IconCheck size={13} /> : <IconUndo size={13} />}
-                        <span>{undoRecord.reverted ? '已撤销' : '撤销'}</span>
+                        <span>{undoRecord.reverted ? t('已撤销') : t('撤销')}</span>
                     </button>
                 ) : null}
             </div>
@@ -313,12 +316,13 @@ interface StepNodeProps {
 }
 
 function StepNode({ step, index, thinkOpen, onToggleThink, renderGroup }: StepNodeProps) {
+    const { t } = useI18n();
     const stillThinking = step.isLive && step.toolCount === 0 && !step.preface;
     let timeLabel = '';
     if (typeof step.thinkMs === 'number') {
-        timeLabel = `思考 ${formatDurationShort(step.thinkMs)}`;
+        timeLabel = t('思考 {duration}', { duration: formatDurationShort(step.thinkMs) });
     } else if (stillThinking) {
-        timeLabel = '思考中…';
+        timeLabel = t('思考中…');
     }
     const canExpandBody = Boolean(step.body) && !stillThinking;
 
@@ -401,6 +405,7 @@ export function ActivityTimeline({
     busyUndoId,
     onApplyUndo,
 }: ActivityTimelineProps) {
+    const { t } = useI18n();
     const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
     const [openThink, setOpenThink] = useState<ReadonlySet<string>>(() => new Set());
     const [openTools, setOpenTools] = useState<ReadonlySet<string>>(() => new Set());
@@ -431,17 +436,17 @@ export function ActivityTimeline({
     let tone: 'live' | 'ok' | 'warning';
     if (livePhase) {
         tone = 'live';
-        const roundLabel = `第 ${Math.max(1, steps.length)} 轮`;
+        const roundLabel = t('第 {round} 轮', { round: Math.max(1, steps.length) });
         if (livePhase === 'tools') {
-            headline = '正在调用工具';
+            headline = t('正在调用工具');
             metaParts.push(roundLabel, `${timeline.liveDoneTools}/${timeline.liveTotalTools}`);
         } else if (livePhase === 'replying') {
-            headline = '正在回复';
+            headline = t('正在回复');
             if (timeline.toolCount > 0) {
-                metaParts.push(`${timeline.toolCount} 次工具`);
+                metaParts.push(t('{count} 次工具', { count: timeline.toolCount }));
             }
         } else {
-            headline = '正在思考';
+            headline = t('正在思考');
             const liveStep = steps[steps.length - 1];
             if (liveStep && liveStep.toolCount === 0 && liveStep.title && liveStep.think) {
                 headlineDetail = liveStep.title;
@@ -453,15 +458,15 @@ export function ActivityTimeline({
         tone = timeline.errorCount > 0 ? 'warning' : 'ok';
         const hasThink = steps.some((s) => s.think);
         if (timeline.hasThinkTiming && timeline.totalThinkMs > 0) {
-            headline = `已思考 ${formatDurationShort(timeline.totalThinkMs)}`;
+            headline = t('已思考 {duration}', { duration: formatDurationShort(timeline.totalThinkMs) });
         } else {
-            headline = hasThink ? '已思考' : '已处理';
+            headline = hasThink ? t('已思考') : t('已处理');
         }
         if (steps.length > 1) {
-            metaParts.push(`${steps.length} 轮`);
+            metaParts.push(t('{count} 轮', { count: steps.length }));
         }
         if (timeline.toolCount > 0) {
-            metaParts.push(`${timeline.toolCount} 次工具`);
+            metaParts.push(t('{count} 次工具', { count: timeline.toolCount }));
         }
     }
 
@@ -533,7 +538,7 @@ export function ActivityTimeline({
                     </span>
                     <span class="ag-ast-tl-tool-meta">
                         <span class="ag-ast-tl-tool-ms">
-                            {groupState === 'running' ? '执行中' : formatDurationShort(totalMs)}
+                            {groupState === 'running' ? t('执行中') : formatDurationShort(totalMs)}
                         </span>
                         <StateDot state={groupState} />
                         <span class="ag-ast-tl-chevron" data-open={open ? 'true' : 'false'}>
@@ -591,12 +596,12 @@ export function ActivityTimeline({
                     ) : null}
                     {timeline.errorCount > 0 ? (
                         <span class="ag-ast-tl-badge" data-tone="error">
-                            {timeline.errorCount} 次失败
+                            {t('{count} 次失败', { count: timeline.errorCount })}
                         </span>
                     ) : null}
                     {timeline.hasRedaction ? (
                         <span class="ag-redacted-badge" data-redacted-badge="true">
-                            🔒 已脱敏
+                            {t('🔒 已脱敏')}
                         </span>
                     ) : null}
                     <span class="ag-ast-tl-chevron" data-open={expanded ? 'true' : 'false'}>
@@ -613,7 +618,7 @@ export function ActivityTimeline({
                         onClick={() => void onApplyUndo(quickUndoRecord.id)}
                     >
                         {quickUndoRecord.reverted ? <IconCheck size={13} /> : <IconUndo size={13} />}
-                        <span>{quickUndoRecord.reverted ? '已还原' : '撤销'}</span>
+                        <span>{quickUndoRecord.reverted ? t('已还原') : t('撤销')}</span>
                     </button>
                 ) : null}
             </div>

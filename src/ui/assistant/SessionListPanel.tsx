@@ -12,6 +12,7 @@ import {
     IconSearch,
     IconTrash,
 } from '@/ui/components/Icons';
+import { useI18n } from '@/ui/i18n';
 import {
     ASSISTANT_MODE_META,
     ASSISTANT_MODE_ORDER,
@@ -103,6 +104,7 @@ export function SessionListPanel({
     onOpenUndoModal,
     onCloseDrawer,
 }: SessionListPanelProps) {
+    const { locale, t } = useI18n();
     const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
     const [titleDraft, setTitleDraft] = useState<string>('');
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -156,7 +158,7 @@ export function SessionListPanel({
                 modeMeta.label,
                 modeMeta.fullLabel,
                 session.mode,
-                session.mode === 'full' && session.stAdminEnabled ? '管家' : '',
+                session.mode === 'full' && session.stAdminEnabled ? t('管家') : '',
             ]
                 .join(' ')
                 .toLowerCase();
@@ -167,7 +169,7 @@ export function SessionListPanel({
                 msg.content.toLowerCase().includes(normalized),
             );
         });
-    }, [searchQuery, sortedSessions]);
+    }, [locale, searchQuery, sortedSessions, t]);
 
     const handleToggleSearch = () => {
         if (isSearchVisible) {
@@ -266,14 +268,14 @@ export function SessionListPanel({
                     style={{ flex: '1 1 auto', minWidth: 0, borderRadius: '12px', fontWeight: 600 }}
                     onClick={onCreateSession}
                 >
-                    <span>＋ 新建会话</span>
+                    <span>{t('＋ 新建会话')}</span>
                 </button>
                 <button
                     type="button"
                     data-assistant-session-search-toggle="true"
-                    aria-label={isSearchVisible ? '收起会话搜索' : '搜索会话'}
+                    aria-label={isSearchVisible ? t('收起会话搜索') : t('搜索会话')}
                     aria-expanded={isSearchVisible}
-                    title={isSearchVisible ? '收起会话搜索' : '搜索会话'}
+                    title={isSearchVisible ? t('收起会话搜索') : t('搜索会话')}
                     class="ag-ast-topbar-btn"
                     style={{
                         width: '40px',
@@ -289,8 +291,8 @@ export function SessionListPanel({
                     <button
                         type="button"
                         data-assistant-close-drawer="true"
-                        aria-label="关闭会话抽屉"
-                        title="关闭会话抽屉"
+                        aria-label={t('关闭会话抽屉')}
+                        title={t('关闭会话抽屉')}
                         class="ag-ast-topbar-btn"
                         onClick={onCloseDrawer}
                     >
@@ -317,8 +319,8 @@ export function SessionListPanel({
                         type="text"
                         class="ag-input"
                         data-assistant-session-search-input="true"
-                        aria-label="搜索助手会话"
-                        placeholder="搜索标题、模式或消息内容..."
+                        aria-label={t('搜索助手会话')}
+                        placeholder={t('搜索标题、模式或消息内容...')}
                         value={searchQuery}
                         style={{
                             flex: '1 1 auto',
@@ -332,8 +334,8 @@ export function SessionListPanel({
                     <button
                         type="button"
                         data-assistant-session-search-clear="true"
-                        aria-label="清除并关闭搜索"
-                        title="关闭搜索 (Esc)"
+                        aria-label={t('清除并关闭搜索')}
+                        title={t('关闭搜索 (Esc)')}
                         class="ag-ast-topbar-btn"
                         style={{ width: '40px', height: '40px', padding: 0 }}
                         onClick={handleCloseSearch}
@@ -343,15 +345,15 @@ export function SessionListPanel({
                 </div>
             ) : null}
 
-            <div class="ag-ast-session-list ag-thin-scroll" role="list" aria-label="助手会话列表">
+            <div class="ag-ast-session-list ag-thin-scroll" role="list" aria-label={t('助手会话列表')}>
                 {sessions.length === 0 ? (
                     <div
                         class="ag-empty"
                         style={{ minHeight: '160px', padding: '24px 12px' }}
                     >
-                        <div class="ag-empty-title">暂无助手会话</div>
+                        <div class="ag-empty-title">{t('暂无助手会话')}</div>
                         <div class="ag-empty-desc">
-                            点击上方「＋ 新建会话」，在独立上下文中开始对话与写卡协助。
+                            {t('点击上方「＋ 新建会话」，在独立上下文中开始对话与写卡协助。')}
                         </div>
                     </div>
                 ) : filteredSessions.length === 0 ? (
@@ -360,9 +362,11 @@ export function SessionListPanel({
                         data-assistant-session-search-empty="true"
                         style={{ minHeight: '140px', padding: '24px 12px' }}
                     >
-                        <div class="ag-empty-title">未找到匹配的会话</div>
+                        <div class="ag-empty-title">{t('未找到匹配的会话')}</div>
                         <div class="ag-empty-desc">
-                            尝试更换关键词，或清除搜索以查看全部 {sessions.length} 个会话。
+                            {t('尝试更换关键词，或清除搜索以查看全部 {count} 个会话。', {
+                                count: sessions.length,
+                            })}
                         </div>
                     </div>
                 ) : (
@@ -374,7 +378,7 @@ export function SessionListPanel({
                         const lastDialogueTs = getLastDialogueTimestamp(session);
                         const modeLabel =
                             session.mode === 'full' && session.stAdminEnabled
-                                ? `${modeMeta.icon} ${modeMeta.label} · 管家`
+                                ? `${modeMeta.icon} ${modeMeta.label} · ${t('管家')}`
                                 : `${modeMeta.icon} ${modeMeta.label}`;
 
                         return (
@@ -384,12 +388,12 @@ export function SessionListPanel({
                                 isSelected={isSelected}
                                 isEditing={isEditing}
                                 getContextMenu={() => ({
-                                    ariaLabel: `会话 ${session.title} 操作菜单`,
+                                    ariaLabel: t('会话 {title} 操作菜单', { title: session.title }),
                                     headerLabel: session.title,
                                     items: [
                                         {
                                             id: 'open',
-                                            label: '打开会话',
+                                            label: t('打开会话'),
                                             icon: <IconMessage size={15} />,
                                             onSelect: () => {
                                                 if (editingSessionId !== null) {
@@ -401,7 +405,7 @@ export function SessionListPanel({
                                         },
                                         {
                                             id: 'rename',
-                                            label: '重命名会话',
+                                            label: t('重命名会话'),
                                             icon: <IconEdit size={15} />,
                                             onSelect: () => {
                                                 setEditingSessionId(session.id);
@@ -413,7 +417,7 @@ export function SessionListPanel({
                                                   id: `mode-${m}`,
                                                   label: ASSISTANT_MODE_META[m].fullLabel,
                                                   sectionLabel:
-                                                      mIdx === 0 ? '切换工作模式' : undefined,
+                                                      mIdx === 0 ? t('切换工作模式') : undefined,
                                                   separatorBefore: mIdx === 0,
                                                   checked: session.mode === m,
                                                   onSelect: () =>
@@ -424,7 +428,7 @@ export function SessionListPanel({
                                             ? [
                                                   {
                                                       id: 'compact',
-                                                      label: '压缩会话上下文',
+                                                      label: t('压缩会话上下文'),
                                                       separatorBefore: true,
                                                       icon: <IconLayers size={15} />,
                                                       disabled:
@@ -438,7 +442,7 @@ export function SessionListPanel({
                                             ? [
                                                   {
                                                       id: 'export-md',
-                                                      label: '导出对话 Markdown',
+                                                      label: t('导出对话 Markdown'),
                                                       separatorBefore: !onCompactSession,
                                                       icon: <IconExport size={15} />,
                                                       onSelect: () =>
@@ -448,7 +452,7 @@ export function SessionListPanel({
                                             : []),
                                         {
                                             id: 'delete',
-                                            label: '删除会话',
+                                            label: t('删除会话'),
                                             separatorBefore: true,
                                             danger: true,
                                             icon: <IconTrash size={15} />,
@@ -468,8 +472,10 @@ export function SessionListPanel({
                                             type="text"
                                             class="ag-ast-session-rename-input"
                                             data-assistant-session-rename-input={session.id}
-                                            aria-label={`编辑会话标题：${session.title}`}
-                                            placeholder="输入会话标题..."
+                                            aria-label={t('编辑会话标题：{title}', {
+                                                title: session.title,
+                                            })}
+                                            placeholder={t('输入会话标题...')}
                                             maxLength={80}
                                             value={titleDraft}
                                             onInput={(e) => setTitleDraft(e.currentTarget.value)}
@@ -479,8 +485,8 @@ export function SessionListPanel({
                                         <button
                                             type="button"
                                             data-assistant-session-rename-save={session.id}
-                                            aria-label="保存会话标题"
-                                            title="保存 (Enter)"
+                                            aria-label={t('保存会话标题')}
+                                            title={t('保存 (Enter)')}
                                             class="ag-ast-title-edit-btn ag-ast-title-edit-save"
                                             disabled={!titleDraft.trim()}
                                             onClick={(e) => {
@@ -493,8 +499,8 @@ export function SessionListPanel({
                                         <button
                                             type="button"
                                             data-assistant-session-rename-cancel={session.id}
-                                            aria-label="取消重命名"
-                                            title="取消 (Esc)"
+                                            aria-label={t('取消重命名')}
+                                            title={t('取消 (Esc)')}
                                             class="ag-ast-title-edit-btn"
                                             onClick={handleCancelRename}
                                         >
@@ -540,7 +546,7 @@ export function SessionListPanel({
                                                         class="ag-pill ag-pill-warning"
                                                         style={{ borderRadius: '9999px', flexShrink: 0 }}
                                                     >
-                                                        待审 {pendingCount}
+                                                        {t('待审 {count}', { count: pendingCount })}
                                                     </span>
                                                 ) : null}
                                             </div>
@@ -551,9 +557,11 @@ export function SessionListPanel({
                                                 <span
                                                     style={{ whiteSpace: 'nowrap' }}
                                                     data-assistant-session-time={session.id}
-                                                    title={`最后对话：${formatFullTimestamp(lastDialogueTs)}`}
+                                                    title={t('最后对话：{time}', {
+                                                        time: formatFullTimestamp(lastDialogueTs),
+                                                    })}
                                                 >
-                                                    {session.messages.length} 条 ·{' '}
+                                                    {t('{count} 条', { count: session.messages.length })} ·{' '}
                                                     {formatAssistantTime(lastDialogueTs, nowMs)}
                                                 </span>
                                             </div>
@@ -577,7 +585,7 @@ export function SessionListPanel({
                     }}
                     onClick={onOpenUndoModal}
                 >
-                    <span>↩ 写前快照撤销历史</span>
+                    <span>{t('↩ 写前快照撤销历史')}</span>
                     <span
                         class={
                             activeUndoCount > 0

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { PendingApproval, UndoRecord } from '@/core/types';
 import { DiffViewer } from '@/ui/components';
+import { useI18n } from '@/ui/i18n';
 import { renderRedactedText } from './assistant-helpers';
 
 export interface AttachedApprovalCardProps {
@@ -29,6 +30,7 @@ export function AttachedApprovalCard({
     onRetry,
     onApplyUndo,
 }: AttachedApprovalCardProps) {
+    const { t } = useI18n();
     const [detailExpanded, setDetailExpanded] = useState<boolean>(false);
     const [viewMode, setViewMode] = useState<'diff' | 'raw'>('diff');
     const [feedbackText, setFeedbackText] = useState<string>('');
@@ -115,10 +117,10 @@ export function AttachedApprovalCard({
                 ? 'var(--warning)'
                 : 'var(--success)';
         const statusPrefix = isRejected
-            ? `已拒绝：${approval.title}`
+            ? t('已拒绝：{title}', { title: approval.title })
             : isReverted
-                ? `已还原：${approval.title}`
-                : `已接受：${approval.title}`;
+                ? t('已还原：{title}', { title: approval.title })
+                : t('已接受：{title}', { title: approval.title });
 
         return (
             <div
@@ -143,7 +145,7 @@ export function AttachedApprovalCard({
                         class="ag-btn ag-btn-secondary ag-btn-sm"
                         onClick={() => setDetailExpanded(true)}
                     >
-                        详情
+                        {t('详情')}
                     </button>
 
                     {isRejected ? (
@@ -154,7 +156,7 @@ export function AttachedApprovalCard({
                             class="ag-btn ag-btn-sm ag-pill-primary"
                             onClick={handleRetry}
                         >
-                            ↻ 重试
+                            {t('↻ 重试')}
                         </button>
                     ) : effectiveUndoId ? (
                         <button
@@ -168,7 +170,7 @@ export function AttachedApprovalCard({
                             }
                             onClick={handleUndo}
                         >
-                            {isReverted ? '已还原' : '↩ 撤销'}
+                            {isReverted ? t('已还原') : t('↩ 撤销')}
                         </button>
                     ) : null}
                 </div>
@@ -198,7 +200,7 @@ export function AttachedApprovalCard({
                             data-approval-mandatory="true"
                             style={{ flexShrink: 0 }}
                         >
-                            🔒 强制确认
+                            {t('🔒 强制确认')}
                         </span>
                     ) : null}
                     <span class="ag-ast-approval-title" title={approval.title}>
@@ -210,7 +212,7 @@ export function AttachedApprovalCard({
                     <div
                         class="ag-ast-approval-view-tabs"
                         role="tablist"
-                        aria-label="变更预览模式"
+                        aria-label={t('变更预览模式')}
                     >
                         <button
                             type="button"
@@ -238,7 +240,7 @@ export function AttachedApprovalCard({
                             }
                             onClick={() => setViewMode('raw')}
                         >
-                            原文
+                            {t('原文')}
                         </button>
                     </div>
 
@@ -249,7 +251,7 @@ export function AttachedApprovalCard({
                             class="ag-btn ag-btn-secondary ag-btn-sm"
                             onClick={() => setDetailExpanded(false)}
                         >
-                            收起
+                            {t('收起')}
                         </button>
                     ) : null}
                 </div>
@@ -282,7 +284,7 @@ export function AttachedApprovalCard({
                         />
                     ) : (
                         <div class="ag-diff-line ag-diff-line-ctx">
-                            {renderRedactedText(approval.rawContent || '（无差异预览）')}
+                            {renderRedactedText(approval.rawContent || t('（无差异预览）'))}
                         </div>
                     )}
                 </div>
@@ -298,8 +300,8 @@ export function AttachedApprovalCard({
                         type="text"
                         class="ag-input"
                         data-approval-feedback-input={approval.id}
-                        aria-label="重试修改意见（可选）"
-                        placeholder="可选：补充修改意见，点击「↻ 重试」重新生成..."
+                        aria-label={t('重试修改意见（可选）')}
+                        placeholder={t('可选：补充修改意见，点击「↻ 重试」重新生成...')}
                         value={feedbackText}
                         disabled={busy}
                         onInput={(e) => setFeedbackText(e.currentTarget.value)}
@@ -314,7 +316,9 @@ export function AttachedApprovalCard({
                     <div class="ag-ast-approval-actions">
                         <span class="ag-ast-approval-tool">
                             {approval.toolName}
-                            {approval.revision > 1 ? ` · 第 ${approval.revision} 版` : ''}
+                            {approval.revision > 1
+                                ? ` · ${t('第 {revision} 版', { revision: approval.revision })}`
+                                : ''}
                         </span>
 
                         <div class="ag-ast-approval-btn-group">
@@ -325,7 +329,7 @@ export function AttachedApprovalCard({
                                 class="ag-btn ag-btn-secondary ag-btn-sm"
                                 onClick={handleRetry}
                             >
-                                ↻ 重试
+                                {t('↻ 重试')}
                             </button>
                             <button
                                 type="button"
@@ -334,7 +338,7 @@ export function AttachedApprovalCard({
                                 class="ag-btn ag-btn-danger ag-btn-sm"
                                 onClick={handleReject}
                             >
-                                ✕ 拒绝
+                                {t('✕ 拒绝')}
                             </button>
                             <button
                                 type="button"
@@ -357,7 +361,7 @@ export function AttachedApprovalCard({
                                 }
                                 onClick={handleApprove}
                             >
-                                ✓ 接受
+                                {t('✓ 接受')}
                             </button>
                         </div>
                     </div>
@@ -368,8 +372,8 @@ export function AttachedApprovalCard({
                         type="text"
                         class="ag-input"
                         data-approval-feedback-input={approval.id}
-                        aria-label="重试修改意见（可选）"
-                        placeholder="可选：补充修改意见，点击「↻ 重试生成方案」..."
+                        aria-label={t('重试修改意见（可选）')}
+                        placeholder={t('可选：补充修改意见，点击「↻ 重试生成方案」...')}
                         value={feedbackText}
                         disabled={busy}
                         onInput={(e) => setFeedbackText(e.currentTarget.value)}
@@ -388,14 +392,14 @@ export function AttachedApprovalCard({
                             class="ag-btn ag-btn-sm ag-pill-primary"
                             onClick={handleRetry}
                         >
-                            ↻ 重试生成方案
+                            {t('↻ 重试生成方案')}
                         </button>
                     </div>
                 </div>
             ) : effectiveUndoId ? (
                 <div class="ag-row" style={{ justifyContent: 'space-between' }}>
                     <span class="ag-ast-approval-tool">
-                        {isReverted ? '已还原写前快照' : '已接受并生成写前快照'}
+                        {isReverted ? t('已还原写前快照') : t('已接受并生成写前快照')}
                     </span>
                     <button
                         type="button"
@@ -408,7 +412,7 @@ export function AttachedApprovalCard({
                         }
                         onClick={handleUndo}
                     >
-                        {isReverted ? '已还原' : '↩ 撤销'}
+                        {isReverted ? t('已还原') : t('↩ 撤销')}
                     </button>
                 </div>
             ) : null}

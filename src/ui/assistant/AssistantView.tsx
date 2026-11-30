@@ -25,6 +25,7 @@ import {
     IconStop,
     ShadowModal,
 } from '@/ui/components';
+import { t, useI18n } from '@/ui/i18n';
 import type { AssistantStreamingHooks, ConsoleViewProps } from '@/ui/store';
 import { MessageBubble } from './MessageBubble';
 import {
@@ -114,6 +115,7 @@ function resolveEffectiveTokenLevel(status: AssistantSessionTokenStatus): Assist
  *   and a compact `40×40px` `▶` / `■` action button on bottom-right.
  */
 export function AssistantView({ store, isMobile }: ConsoleViewProps) {
+    useI18n();
     const assistantSessions = useAssistantStoreSlice(store, (s) => s.assistantSessions);
     const assistantDraftActive = useAssistantStoreSlice(store, (s) => s.assistantDraftActive);
     const selectedSessionId = useAssistantStoreSlice(store, (s) => s.selectedAssistantSessionId);
@@ -179,7 +181,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             return;
         }
         void store.refreshAssistantState().catch((err) => {
-            store.pushToast(`加载助手状态失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(t('加载助手状态失败：{error}', { error: formatErrorMessage(err) }), 'error');
         });
     }, [store]);
 
@@ -504,7 +506,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             const now = Date.now();
             const created: AssistantSession = {
                 id: `ast_${now.toString(36)}`,
-                title: `新助手对话 (${modeMeta.label})`,
+                title: t('新助手对话 ({mode})', { mode: modeMeta.label }),
                 mode: defaultMode,
                 stAdminEnabled: defaultStAdmin,
                 autoApproveAuthor: defaultAutoApproveAuthor,
@@ -521,7 +523,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             store.openAssistantSession(created.id);
             return created;
         } catch (err) {
-            store.pushToast(`新建助手会话失败：${formatErrorMessage(err)}`, 'error');
+            store.pushToast(
+                t('新建助手会话失败：{error}', { error: formatErrorMessage(err) }),
+                'error',
+            );
             return null;
         }
     }, [
@@ -563,9 +568,12 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         .assistantSessions.filter((s) => s.id !== sessionId);
                     store.setAssistantSessions(remaining);
                 }
-                store.pushToast('已删除助手会话', 'warning');
+                store.pushToast(t('已删除助手会话'), 'warning');
             } catch (err) {
-                store.pushToast(`删除会话失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('删除会话失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
             }
         },
         [store],
@@ -575,7 +583,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         async (sessionId: string, nextTitle: string): Promise<boolean> => {
             const trimmed = nextTitle.trim();
             if (!trimmed) {
-                store.pushToast('会话标题不能为空', 'warning');
+                store.pushToast(t('会话标题不能为空'), 'warning');
                 return false;
             }
             const target = store
@@ -607,13 +615,16 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         await store.refreshAssistantState();
                     }
                 } catch (err) {
-                    store.pushToast(`重命名会话失败：${formatErrorMessage(err)}`, 'error');
+                    store.pushToast(
+                        t('重命名会话失败：{error}', { error: formatErrorMessage(err) }),
+                        'error',
+                    );
                     await store.refreshAssistantState();
                     return false;
                 }
             }
 
-            store.pushToast('已更新会话标题', 'success');
+            store.pushToast(t('已更新会话标题'), 'success');
             return true;
         },
         [store, upsertSessionInStore],
@@ -660,7 +671,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         }
         const trimmed = topbarTitleDraft.trim();
         if (!trimmed) {
-            store.pushToast('会话标题不能为空', 'warning');
+            store.pushToast(t('会话标题不能为空'), 'warning');
             return;
         }
         setIsRenamingTopbarTitle(false);
@@ -743,7 +754,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         await store.refreshAssistantState();
                     }
                 } catch (err) {
-                    store.pushToast(`更新会话设置失败：${formatErrorMessage(err)}`, 'error');
+                    store.pushToast(
+                        t('更新会话设置失败：{error}', { error: formatErrorMessage(err) }),
+                        'error',
+                    );
                     await store.refreshAssistantState();
                 }
             }
@@ -757,7 +771,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 mode !== 'full' ? { mode, stAdminEnabled: false } : { mode };
             void patchActiveSessionConfig(patch);
             store.pushToast(
-                `已切换为：${ASSISTANT_MODE_META[mode].fullLabel}`,
+                t('已切换为：{mode}', { mode: ASSISTANT_MODE_META[mode].fullLabel }),
                 mode === 'full' ? 'warning' : 'primary',
             );
             if (mode === 'chat') {
@@ -772,8 +786,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             void patchActiveSessionConfig({ autoApproveAuthor: checked });
             store.pushToast(
                 checked
-                    ? '已开启「本会话自动批准写卡」（高危仍强制确认）'
-                    : '已恢复「写卡前气泡审批」',
+                    ? t('已开启「本会话自动批准写卡」（高危仍强制确认）')
+                    : t('已恢复「写卡前气泡审批」'),
                 checked ? 'warning' : 'primary',
             );
         },
@@ -785,8 +799,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             void patchActiveSessionConfig({ autoApproveChatDelete: checked });
             store.pushToast(
                 checked
-                    ? '已开启「本会话自动批准删除消息」（仍保留写前快照可撤销）'
-                    : '已恢复「删除消息前气泡确认」',
+                    ? t('已开启「本会话自动批准删除消息」（仍保留写前快照可撤销）')
+                    : t('已恢复「删除消息前气泡确认」'),
                 checked ? 'warning' : 'primary',
             );
         },
@@ -796,7 +810,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
     const handleRequestToggleStAdmin = useCallback(() => {
         if (effectiveSessionConfig.stAdminEnabled) {
             void patchActiveSessionConfig({ stAdminEnabled: false });
-            store.pushToast('已关闭「ST 全权管家」，权限收口为仅已开启世界书', 'primary');
+            store.pushToast(t('已关闭「ST 全权管家」，权限收口为仅已开启世界书'), 'primary');
             return;
         }
         setOpenPopover(null);
@@ -806,7 +820,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
     const handleConfirmStAdmin = useCallback(() => {
         setStAdminConfirmOpen(false);
         void patchActiveSessionConfig({ stAdminEnabled: true });
-        store.pushToast('已启用 ST 全权管家（高危强制审批 + Secret 脱敏已激活）', 'warning');
+        store.pushToast(
+            t('已启用 ST 全权管家（高危强制审批 + Secret 脱敏已激活）'),
+            'warning',
+        );
     }, [patchActiveSessionConfig, store]);
 
     const handleSelectConnection = useCallback(
@@ -818,7 +835,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 settings.connections,
                 settings.currentConnectionId,
             );
-            store.pushToast(`模型已切换为：${display.shortLabel}`, 'primary');
+            store.pushToast(t('模型已切换为：{label}', { label: display.shortLabel }), 'primary');
         },
         [patchActiveSessionConfig, settings.connections, settings.currentConnectionId, store],
     );
@@ -877,13 +894,13 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         const text = draft.trim();
         const attachmentsToSend = [...pendingAttachmentsRef.current];
         if (!text && attachmentsToSend.length === 0) {
-            store.pushToast('请输入指令或上传附件后再发送', 'warning');
+            store.pushToast(t('请输入指令或上传附件后再发送'), 'warning');
             return;
         }
 
         const runtime = store.assistantRuntime;
         if (!runtime) {
-            store.pushToast('助手运行时未连接，暂时无法发送指令', 'warning');
+            store.pushToast(t('助手运行时未连接，暂时无法发送指令'), 'warning');
             return;
         }
 
@@ -909,7 +926,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     ...hooks,
                     ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
                 }),
-            '助手执行失败',
+            t('助手执行失败'),
         );
     }, [
         activeSession,
@@ -925,7 +942,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         async (content: string) => {
             const ok = await copyTextSafe(content);
             store.pushToast(
-                ok ? '已复制消息内容' : '复制失败，请手动选中文本复制',
+                ok ? t('已复制消息内容') : t('复制失败，请手动选中文本复制'),
                 ok ? 'success' : 'warning',
             );
         },
@@ -940,7 +957,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             const targetMsg = activeSession.messages.find((m) => m.id === messageId);
             const hasAttachments = Boolean(targetMsg?.attachments?.length || targetMsg?.media?.length);
             if (!newContent.trim() && !hasAttachments) {
-                store.pushToast('消息内容不能为空', 'warning');
+                store.pushToast(t('消息内容不能为空'), 'warning');
                 return;
             }
 
@@ -974,9 +991,12 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 setEditingMessageId(null);
                 setActiveActionsMessageId(null);
                 await refreshTokenStatus(activeSession.id);
-                store.pushToast('已保存消息改写', 'success');
+                store.pushToast(t('已保存消息改写'), 'success');
             } catch (err) {
-                store.pushToast(`保存改写失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('保存改写失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
             }
         },
         [activeSession, isStreamingCurrent, refreshTokenStatus, store, upsertSessionInStore],
@@ -990,16 +1010,16 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             const targetMsg = activeSession.messages.find((m) => m.id === messageId);
             const hasAttachments = Boolean(targetMsg?.attachments?.length || targetMsg?.media?.length);
             if (!newContent.trim() && !hasAttachments) {
-                store.pushToast('消息内容不能为空', 'warning');
+                store.pushToast(t('消息内容不能为空'), 'warning');
                 return;
             }
             const runtime = store.assistantRuntime;
             if (!runtime) {
-                store.pushToast('助手运行时未连接，暂时无法发送指令', 'warning');
+                store.pushToast(t('助手运行时未连接，暂时无法发送指令'), 'warning');
                 return;
             }
             if (!runtime.editAndResendMessage) {
-                store.pushToast('当前运行时不支持改写并发送', 'warning');
+                store.pushToast(t('当前运行时不支持改写并发送'), 'warning');
                 return;
             }
 
@@ -1011,7 +1031,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             await runStreamingOperation(
                 sessionId,
                 (hooks) => runtime.editAndResendMessage!(sessionId, messageId, newContent, hooks),
-                '改写并发送失败',
+                t('改写并发送失败'),
             );
         },
         [activeSession, isStreamingCurrent, runStreamingOperation, store],
@@ -1080,13 +1100,16 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     }
                     store.pushToast(
                         tailCount > 1
-                            ? `已撤回该轮及后续共 ${tailCount} 条消息`
-                            : '已撤回消息',
+                            ? t('已撤回该轮及后续共 {count} 条消息', { count: tailCount })
+                            : t('已撤回消息'),
                         'warning',
                     );
                     await refreshTokenStatus(sessionId);
                 } catch (err) {
-                    store.pushToast(`撤回消息失败：${formatErrorMessage(err)}`, 'error');
+                    store.pushToast(
+                        t('撤回消息失败：{error}', { error: formatErrorMessage(err) }),
+                        'error',
+                    );
                 }
             };
 
@@ -1097,10 +1120,13 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
 
             store.openModal({
                 kind: 'confirm',
-                title: '确认撤回消息',
-                message: `撤回此消息将同时移除其后方的 ${tailAfter} 条对话记录（共 ${tailCount} 条），此操作不可恢复。是否继续？`,
-                confirmLabel: '确认撤回',
-                cancelLabel: '取消',
+                title: t('确认撤回消息'),
+                message: t(
+                    '撤回此消息将同时移除其后方的 {after} 条对话记录（共 {total} 条），此操作不可恢复。是否继续？',
+                    { after: tailAfter, total: tailCount },
+                ),
+                confirmLabel: t('确认撤回'),
+                cancelLabel: t('取消'),
                 tone: 'danger',
                 onConfirm: executeRetract,
             });
@@ -1114,11 +1140,11 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         }
         const runtime = store.assistantRuntime;
         if (!runtime) {
-            store.pushToast('助手运行时未连接，暂时无法重新生成', 'warning');
+            store.pushToast(t('助手运行时未连接，暂时无法重新生成'), 'warning');
             return;
         }
         if (!runtime.regenerateLastMessage) {
-            store.pushToast('当前运行时不支持重新生成末尾消息', 'warning');
+            store.pushToast(t('当前运行时不支持重新生成末尾消息'), 'warning');
             return;
         }
 
@@ -1129,7 +1155,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         await runStreamingOperation(
             sessionId,
             (hooks) => runtime.regenerateLastMessage!(sessionId, hooks),
-            '重新生成失败',
+            t('重新生成失败'),
         );
     }, [activeSession, isStreamingCurrent, runStreamingOperation, store]);
 
@@ -1139,11 +1165,11 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         }
         const runtime = store.assistantRuntime;
         if (!runtime) {
-            store.pushToast('助手运行时未连接，暂时无法继续生成', 'warning');
+            store.pushToast(t('助手运行时未连接，暂时无法继续生成'), 'warning');
             return;
         }
         if (!runtime.continueLastMessage) {
-            store.pushToast('当前运行时不支持继续生成', 'warning');
+            store.pushToast(t('当前运行时不支持继续生成'), 'warning');
             return;
         }
 
@@ -1155,7 +1181,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         await runStreamingOperation(
             sessionId,
             (hooks) => runtime.continueLastMessage!(sessionId, hooks),
-            '继续生成失败',
+            t('继续生成失败'),
         );
     }, [activeSession, isStreamingCurrent, runStreamingOperation, store]);
 
@@ -1197,11 +1223,14 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     }
                 }
                 store.pushToast(
-                    `已将对话模式切换为：${ASSISTANT_MODE_META[mode].fullLabel}`,
+                    t('已将对话模式切换为：{mode}', { mode: ASSISTANT_MODE_META[mode].fullLabel }),
                     mode === 'full' ? 'warning' : 'primary',
                 );
             } catch (err) {
-                store.pushToast(`切换模式失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('切换模式失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
             }
         },
         [activeSession?.id, handleSelectMode, store, upsertSessionInStore],
@@ -1229,19 +1258,19 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         (session: AssistantSession) => {
             const safeTitle = (session.title || session.id).replace(/[^\w\u4e00-\u9fa5.-]+/g, '_');
             const lines: string[] = [
-                `# ${session.title || 'Assistant 会话'}`,
+                `# ${session.title || t('Assistant 会话')}`,
                 '',
-                `- 会话 ID: \`${session.id}\``,
-                `- 模式: ${ASSISTANT_MODE_META[session.mode].fullLabel}`,
-                `- 消息数: ${session.messages.length}`,
+                t('- 会话 ID: `{id}`', { id: session.id }),
+                t('- 模式: {mode}', { mode: ASSISTANT_MODE_META[session.mode].fullLabel }),
+                t('- 消息数: {count}', { count: session.messages.length }),
                 '',
             ];
             for (const msg of session.messages) {
-                const heading = msg.role === 'user' ? '## 用户' : '## 助手';
+                const heading = msg.role === 'user' ? t('## 用户') : t('## 助手');
                 lines.push(heading, '', msg.content || '', '');
             }
             downloadTextFile(`${safeTitle}.md`, lines.join('\n'), 'text/markdown;charset=utf-8');
-            store.pushToast(`已导出对话 Markdown：${safeTitle}.md`, 'success');
+            store.pushToast(t('已导出对话 Markdown：{file}', { file: `${safeTitle}.md` }), 'success');
         },
         [store],
     );
@@ -1264,8 +1293,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     target: store.getSnapshot().activeTarget,
                     storageScope: 'chat_base',
                 });
-                store.pushToast(`已保存到 ${path}`, 'success', 4500, {
-                    label: '打开文件',
+                store.pushToast(t('已保存到 {path}', { path }), 'success', 4500, {
+                    label: t('打开文件'),
                     onClick: () =>
                         store.openConsole('files', {
                             filePath: path,
@@ -1273,7 +1302,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         }),
                 });
             } catch (err) {
-                store.pushToast(`保存到工作区失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('保存到工作区失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
             }
         },
         [store],
@@ -1286,7 +1318,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             }
             const runtime = store.assistantRuntime;
             if (!runtime?.compactSession) {
-                setCompactError('当前运行时不支持上下文压缩');
+                setCompactError(t('当前运行时不支持上下文压缩'));
                 return;
             }
             setIsCompacting(true);
@@ -1304,14 +1336,17 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 setCompactFocusDraft('');
                 if (report.compacted) {
                     store.pushToast(
-                        `已压缩上下文：${formatCompactTokens(report.tokensBefore)} → ${formatCompactTokens(report.tokensAfter)}`,
+                        t('已压缩上下文：{before} → {after}', {
+                            before: formatCompactTokens(report.tokensBefore),
+                            after: formatCompactTokens(report.tokensAfter),
+                        }),
                         'success',
                     );
                 } else {
-                    store.pushToast('当前上下文无需进一步压缩', 'primary');
+                    store.pushToast(t('当前上下文无需进一步压缩'), 'primary');
                 }
             } catch (err) {
-                setCompactError(`压缩失败：${formatErrorMessage(err)}`);
+                setCompactError(t('压缩失败：{error}', { error: formatErrorMessage(err) }));
             } finally {
                 setIsCompacting(false);
             }
@@ -1332,7 +1367,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         }
         const runtime = store.assistantRuntime;
         if (!runtime) {
-            store.pushToast('助手运行时未连接，暂时无法重试', 'warning');
+            store.pushToast(t('助手运行时未连接，暂时无法重试'), 'warning');
             return;
         }
         const sessionId = activeSession.id;
@@ -1344,12 +1379,18 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 await refreshTokenStatus(sessionId);
                 if (report.compacted) {
                     store.pushToast(
-                        `已压缩历史上下文（${formatCompactTokens(report.tokensBefore)} → ${formatCompactTokens(report.tokensAfter)}），正在重试...`,
+                        t('已压缩历史上下文（{before} → {after}），正在重试...', {
+                            before: formatCompactTokens(report.tokensBefore),
+                            after: formatCompactTokens(report.tokensAfter),
+                        }),
                         'primary',
                     );
                 }
             } catch (err) {
-                store.pushToast(`压缩历史失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('压缩历史失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
                 return;
             } finally {
                 setIsCompacting(false);
@@ -1423,8 +1464,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
 
                 store.pushToast(
                     decision === 'approve'
-                        ? `✓ 已接受并落盘：${target.title}`
-                        : `✕ 已拒绝：${target.title}`,
+                        ? t('✓ 已接受并落盘：{title}', { title: target.title })
+                        : t('✕ 已拒绝：{title}', { title: target.title }),
                     decision === 'approve' ? 'success' : 'warning',
                 );
 
@@ -1455,7 +1496,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     await refreshTokenStatus(target.sessionId);
                 }
             } catch (err) {
-                store.pushToast(`审批操作失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('审批操作失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
             } finally {
                 setBusyApprovalId(null);
             }
@@ -1464,7 +1508,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 await runStreamingOperation(
                     target.sessionId,
                     (hooks) => runtime.continueLastMessage!(target.sessionId, hooks),
-                    '接受改动后继续执行失败',
+                    t('接受改动后继续执行失败'),
                 );
             }
         },
@@ -1529,10 +1573,16 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     store.setAssistantPendingApprovals(nextApprovals);
                 }
 
-                store.pushToast(`↻ 已重新生成修改方案（第 ${nextRevision} 版），请确认`, 'primary');
+                store.pushToast(
+                    t('↻ 已重新生成修改方案（第 {revision} 版），请确认', { revision: nextRevision }),
+                    'primary',
+                );
                 await refreshTokenStatus(target.sessionId);
             } catch (err) {
-                store.pushToast(`重试方案失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('重试方案失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
             } finally {
                 setBusyApprovalId(null);
             }
@@ -1583,11 +1633,14 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 }
 
                 store.pushToast(
-                    `↩ 已还原写前快照：${target?.label ?? undoId}`,
+                    t('↩ 已还原写前快照：{label}', { label: target?.label ?? undoId }),
                     'success',
                 );
             } catch (err) {
-                store.pushToast(`撤销操作失败：${formatErrorMessage(err)}`, 'error');
+                store.pushToast(
+                    t('撤销操作失败：{error}', { error: formatErrorMessage(err) }),
+                    'error',
+                );
             } finally {
                 setBusyUndoId(null);
             }
@@ -1602,7 +1655,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             if (!runtime?.readPreviewFile) {
                 setPreviewFile({
                     path: filePath,
-                    content: '（当前运行时未提供只读文件预览器）',
+                    content: t('（当前运行时未提供只读文件预览器）'),
                     loading: false,
                 });
                 return;
@@ -1611,13 +1664,13 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 const content = await runtime.readPreviewFile(filePath);
                 setPreviewFile({
                     path: filePath,
-                    content: content ?? '（文件不存在或内容为空）',
+                    content: content ?? t('（文件不存在或内容为空）'),
                     loading: false,
                 });
             } catch (err) {
                 setPreviewFile({
                     path: filePath,
-                    content: `读取失败：${formatErrorMessage(err)}`,
+                    content: t('读取失败：{error}', { error: formatErrorMessage(err) }),
                     loading: false,
                 });
             }
@@ -1812,7 +1865,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
     const isAdminMode = Boolean(
         effectiveSessionConfig.mode === 'full' && effectiveSessionConfig.stAdminEnabled,
     );
-    const modeButtonLabel = isAdminMode ? '⚡ 管家' : `${modeMeta.icon} ${modeMeta.label}`;
+    const modeButtonLabel = isAdminMode ? t('⚡ 管家') : `${modeMeta.icon} ${modeMeta.label}`;
     const modeButtonPillClass = isAdminMode ? 'ag-pill-error' : modeMeta.pillClass;
 
     const connDisplay = resolveConnectionDisplay(
@@ -1828,8 +1881,12 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
         : 'normal';
     const tokenPillTitle = tokenStatus
         ? effectiveCompacting
-            ? '正在压缩当前会话上下文...'
-            : `当前上下文约 ${tokenStatus.currentTokens.toLocaleString()} / ${tokenStatus.contextLimit.toLocaleString()} tok (${tokenStatus.usagePercent}%) · 点击管理/压缩上下文`
+            ? t('正在压缩当前会话上下文...')
+            : t('当前上下文约 {current} / {limit} tok ({percent}%) · 点击管理/压缩上下文', {
+                  current: tokenStatus.currentTokens.toLocaleString(),
+                  limit: tokenStatus.contextLimit.toLocaleString(),
+                  percent: tokenStatus.usagePercent,
+              })
         : '';
     const canCompactRuntime = Boolean(store.assistantRuntime?.compactSession);
     const lastMsg = renderedMessages[renderedMessages.length - 1];
@@ -1868,8 +1925,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         <button
                             type="button"
                             data-assistant-back-btn="true"
-                            aria-label="返回会话列表"
-                            title="返回会话列表"
+                            aria-label={t('返回会话列表')}
+                            title={t('返回会话列表')}
                             class="ag-ast-topbar-btn"
                             onClick={handleBackToList}
                         >
@@ -1880,7 +1937,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             type="button"
                             data-assistant-drawer-btn="true"
                             aria-expanded={openPopover === 'sessions'}
-                            title="打开助手会话列表"
+                            title={t('打开助手会话列表')}
                             class="ag-ast-topbar-btn"
                             onClick={() => {
                                 setTopbarRenameRevealed(false);
@@ -1890,7 +1947,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             }}
                         >
                             <span>☰</span>
-                            <span>会话 ({assistantSessions.length})</span>
+                            <span>{t('会话 ({count})', { count: assistantSessions.length })}</span>
                         </button>
                     )}
 
@@ -1905,8 +1962,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                     type="text"
                                     class="ag-ast-title-input"
                                     data-assistant-topbar-rename-input="true"
-                                    aria-label="编辑会话标题"
-                                    placeholder="输入会话标题..."
+                                    aria-label={t('编辑会话标题')}
+                                    placeholder={t('输入会话标题...')}
                                     maxLength={80}
                                     value={topbarTitleDraft}
                                     onInput={(e) => setTopbarTitleDraft(e.currentTarget.value)}
@@ -1917,8 +1974,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                     type="button"
                                     class="ag-ast-title-edit-btn ag-ast-title-edit-save"
                                     data-assistant-topbar-rename-save="true"
-                                    aria-label="保存会话标题"
-                                    title="保存 (Enter)"
+                                    aria-label={t('保存会话标题')}
+                                    title={t('保存 (Enter)')}
                                     disabled={!topbarTitleDraft.trim()}
                                     onClick={() => void handleCommitTopbarRename()}
                                 >
@@ -1928,8 +1985,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                     type="button"
                                     class="ag-ast-title-edit-btn"
                                     data-assistant-topbar-rename-cancel="true"
-                                    aria-label="取消重命名"
-                                    title="取消 (Esc)"
+                                    aria-label={t('取消重命名')}
+                                    title={t('取消 (Esc)')}
                                     onClick={handleCancelTopbarRename}
                                 >
                                     <IconClose size={14} />
@@ -1955,8 +2012,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                     type="button"
                                     class="ag-ast-title-rename-btn"
                                     data-assistant-topbar-rename-btn="true"
-                                    aria-label={`重命名会话：${activeSession.title}`}
-                                    title="重命名会话"
+                                    aria-label={t('重命名会话：{title}', {
+                                        title: activeSession.title,
+                                    })}
+                                    title={t('重命名会话')}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         handleStartTopbarRename();
@@ -1970,9 +2029,9 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         <span
                             class="ag-ast-title"
                             data-assistant-session-title="true"
-                            title="助手工作台"
+                            title={t('助手工作台')}
                         >
-                            助手工作台
+                            {t('助手工作台')}
                         </span>
                     )}
                 </div>
@@ -1987,8 +2046,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 data-token-compacting={effectiveCompacting ? 'true' : 'false'}
                                 aria-label={
                                     effectiveCompacting
-                                        ? '正在压缩上下文'
-                                        : `上下文占用 ${formatCompactTokens(tokenStatus.currentTokens)}，点击管理或压缩上下文`
+                                        ? t('正在压缩上下文')
+                                        : t('上下文占用 {tokens}，点击管理或压缩上下文', {
+                                              tokens: formatCompactTokens(tokenStatus.currentTokens),
+                                          })
                                 }
                                 title={tokenPillTitle}
                                 disabled={effectiveCompacting}
@@ -2005,7 +2066,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 <span class="ag-ast-token-dot" aria-hidden="true" />
                                 <span class="ag-ast-token-text">
                                     {effectiveCompacting
-                                        ? '压缩中...'
+                                        ? t('压缩中...')
                                         : formatCompactTokens(tokenStatus.currentTokens)}
                                 </span>
                             </button>
@@ -2014,8 +2075,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         <button
                             type="button"
                             data-assistant-new-session-btn="true"
-                            aria-label="新建助手会话"
-                            title="新建助手会话"
+                            aria-label={t('新建助手会话')}
+                            title={t('新建助手会话')}
                             class="ag-ast-topbar-btn"
                             onClick={handleStartNewSessionDraft}
                         >
@@ -2025,8 +2086,10 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         <button
                             type="button"
                             data-assistant-undo-btn="true"
-                            aria-label={`写前快照撤销历史 (${activeUndoCount})`}
-                            title="写前快照撤销历史"
+                            aria-label={t('写前快照撤销历史 ({count})', {
+                                count: activeUndoCount,
+                            })}
+                            title={t('写前快照撤销历史')}
                             class="ag-ast-topbar-btn"
                             onClick={() => {
                                 setTopbarRenameRevealed(false);
@@ -2062,22 +2125,27 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         <div class="ag-ast-landing-mark" aria-hidden="true">
                             <IconBolt size={20} />
                         </div>
-                        <div class="ag-empty-title">独立线外助手工作台</div>
+                        <div class="ag-empty-title">{t('独立线外助手工作台')}</div>
                         <div class="ag-empty-desc">
-                            不占用主线上下文与 KV Cache。直接输入自然语言即可开始新会话，助手将按当前权限自主调用只读或写卡工具。
+                            {t(
+                                '不占用主线上下文与 KV Cache。直接输入自然语言即可开始新会话，助手将按当前权限自主调用只读或写卡工具。',
+                            )}
                         </div>
                     </div>
                 ) : renderedMessages.length === 0 && !showSyntheticStreamingBubble ? (
                     <div class="ag-ast-msg-row ag-ast-msg-row-assistant">
                         <div class="ag-ast-bubble-assistant">
                             <div class="ag-ast-bubble-content">
-                                已就绪：<strong>{modeMeta.fullLabel}</strong>
-                                {isAdminMode ? ' · 🛡️ ST 全权管家' : ''}
-                                （独立上下文，0 占用主线 Token）。直接输入你的指令，助手会按需自主读取所需档案与状态。
+                                {t('已就绪：')}
+                                <strong>{modeMeta.fullLabel}</strong>
+                                {isAdminMode ? t(' · 🛡️ ST 全权管家') : ''}
+                                {t(
+                                    '（独立上下文，0 占用主线 Token）。直接输入你的指令，助手会按需自主读取所需档案与状态。',
+                                )}
                             </div>
                             <div class="ag-ast-bubble-footer">
-                                <span>Agentic 助手</span>
-                                <span>就绪</span>
+                                <span>{t('Agentic 助手')}</span>
+                                <span>{t('就绪')}</span>
                             </div>
                         </div>
                     </div>
@@ -2239,7 +2307,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                 >
                     {isDragOver ? (
                         <div class="ag-ast-drop-hint" data-assistant-drop-hint="true">
-                            📥 松开鼠标即可上传图片、音频、视频或文件
+                            {t('📥 松开鼠标即可上传图片、音频、视频或文件')}
                         </div>
                     ) : null}
 
@@ -2282,8 +2350,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                         type="button"
                                         class="ag-ast-pending-remove"
                                         data-remove-attachment={att.id}
-                                        aria-label={`移除附件 ${att.name}`}
-                                        title={`移除附件 ${att.name}`}
+                                        aria-label={t('移除附件 {name}', { name: att.name })}
+                                        title={t('移除附件 {name}', { name: att.name })}
                                         onClick={() => handleRemovePendingAttachment(att.id)}
                                     >
                                         ✕
@@ -2297,8 +2365,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         ref={textareaRef}
                         rows={1}
                         data-assistant-draft-input="true"
-                        aria-label="输入助手指令"
-                        placeholder="输入指令或拖拽图片/音频/视频/文件到此处..."
+                        aria-label={t('输入助手指令')}
+                        placeholder={t('输入指令或拖拽图片/音频/视频/文件到此处...')}
                         class="ag-ast-composer-input"
                         value={draft}
                         onInput={(e) => setDraft(e.currentTarget.value)}
@@ -2312,8 +2380,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             <button
                                 type="button"
                                 data-assistant-upload-btn="true"
-                                aria-label="上传图片、音频、视频或文件"
-                                title="上传附件（图片 / 音频 / 视频 / 文件，或直接拖拽到此处）"
+                                aria-label={t('上传图片、音频、视频或文件')}
+                                title={t('上传附件（图片 / 音频 / 视频 / 文件，或直接拖拽到此处）')}
                                 disabled={isStreamingCurrent}
                                 class="ag-ast-upload-btn"
                                 onClick={() => fileInputRef.current?.click()}
@@ -2325,7 +2393,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 type="button"
                                 data-assistant-mode-btn="true"
                                 aria-expanded={openPopover === 'mode'}
-                                title="切换助手权限模式"
+                                title={t('切换助手权限模式')}
                                 class={`ag-ast-mode-btn ${modeButtonPillClass}`}
                                 onClick={() =>
                                     setOpenPopover((prev) => (prev === 'mode' ? null : 'mode'))
@@ -2339,7 +2407,9 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 type="button"
                                 data-assistant-model-btn="true"
                                 aria-expanded={openPopover === 'model'}
-                                title={`切换助手模型连接：${connDisplay.fullLabel}`}
+                                title={t('切换助手模型连接：{label}', {
+                                    label: connDisplay.fullLabel,
+                                })}
                                 class={
                                     openPopover === 'model'
                                         ? 'ag-ast-model-btn ag-pill-primary'
@@ -2360,8 +2430,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 <button
                                     type="button"
                                     data-assistant-stop-btn="true"
-                                    title="停止生成"
-                                    aria-label="停止生成"
+                                    title={t('停止生成')}
+                                    aria-label={t('停止生成')}
                                     class="ag-ast-stop-btn"
                                     onClick={handleAbortStream}
                                 >
@@ -2376,8 +2446,8 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                             ? 'true'
                                             : 'false'
                                     }
-                                    title="发送 (Enter)"
-                                    aria-label="发送"
+                                    title={t('发送 (Enter)')}
+                                    aria-label={t('发送')}
                                     class="ag-ast-send-btn"
                                     onClick={() => void handleSendPrompt()}
                                 >
@@ -2434,7 +2504,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             {/* In-Shadow-DOM Context Compaction Confirmation Modal */}
             <ShadowModal
                 open={compactModalOpen && activeSession !== null}
-                title="压缩当前会话上下文"
+                title={t('压缩当前会话上下文')}
                 maxWidth="540px"
                 onClose={() => {
                     if (!effectiveCompacting) {
@@ -2454,7 +2524,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 setCompactError(null);
                             }}
                         >
-                            取消
+                            {t('取消')}
                         </button>
                         <button
                             type="button"
@@ -2468,7 +2538,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             }
                             onClick={() => void handleRunCompaction('fold_only')}
                         >
-                            仅折叠旧工具
+                            {t('仅折叠旧工具')}
                         </button>
                         <button
                             type="button"
@@ -2478,7 +2548,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             aria-busy={effectiveCompacting || undefined}
                             onClick={() => void handleRunCompaction('full')}
                         >
-                            {effectiveCompacting ? '压缩中...' : '确认压缩'}
+                            {effectiveCompacting ? t('压缩中...') : t('确认压缩')}
                         </button>
                     </div>
                 }
@@ -2487,7 +2557,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                     {tokenStatus ? (
                         <div class="ag-compact-meter-card">
                             <div class="ag-compact-meter-row">
-                                <span class="ag-compact-meter-label">当前上下文占用</span>
+                                <span class="ag-compact-meter-label">{t('当前上下文占用')}</span>
                                 <span
                                     class="ag-mono ag-compact-meter-value"
                                     data-assistant-compact-usage="true"
@@ -2510,7 +2580,9 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 && tokenStatus.highWatermark < tokenStatus.contextLimit ? (
                                     <span
                                         class="ag-compact-progress-marker"
-                                        title={`自动高水位线：${tokenStatus.highWatermark.toLocaleString()} tok`}
+                                        title={t('自动高水位线：{tokens} tok', {
+                                            tokens: tokenStatus.highWatermark.toLocaleString(),
+                                        })}
                                         style={{
                                             left: `${Math.min(
                                                 98,
@@ -2529,15 +2601,22 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                             </div>
 
                             <div class="ag-compact-stats" data-assistant-compact-stats="true">
-                                当前活跃 {tokenStatus.activeTurnCount} 轮 · 包含{' '}
-                                {tokenStatus.foldableToolResultCount} 条可折叠旧工具输出 · 已归档{' '}
-                                {tokenStatus.compactedCount} 块
+                                {t(
+                                    '当前活跃 {turns} 轮 · 包含 {foldable} 条可折叠旧工具输出 · 已归档 {compacted} 块',
+                                    {
+                                        turns: tokenStatus.activeTurnCount,
+                                        foldable: tokenStatus.foldableToolResultCount,
+                                        compacted: tokenStatus.compactedCount,
+                                    },
+                                )}
                             </div>
                         </div>
                     ) : null}
 
                     <div class="ag-banner ag-banner-primary">
-                        仅精简发给模型的轨迹上下文，界面聊天记录、审批卡与写前撤销记录将完整保留。
+                        {t(
+                            '仅精简发给模型的轨迹上下文，界面聊天记录、审批卡与写前撤销记录将完整保留。',
+                        )}
                     </div>
 
                     {tokenStatus?.summaryPreview ? (
@@ -2549,7 +2628,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                                 aria-expanded={compactSummaryPreviewOpen}
                                 onClick={() => setCompactSummaryPreviewOpen((prev) => !prev)}
                             >
-                                <span>已有交接摘要预览</span>
+                                <span>{t('已有交接摘要预览')}</span>
                                 <span>{compactSummaryPreviewOpen ? '▾' : '▸'}</span>
                             </button>
                             {compactSummaryPreviewOpen ? (
@@ -2565,15 +2644,17 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
 
                     <div class="ag-field">
                         <label class="ag-field-label" for="ag-ast-compact-focus">
-                            保留重点（可选）
+                            {t('保留重点（可选）')}
                         </label>
                         <textarea
                             id="ag-ast-compact-focus"
                             rows={3}
                             class="ag-compact-focus-textarea ag-thin-scroll"
                             data-assistant-compact-focus="true"
-                            aria-label="保留重点"
-                            placeholder="可选：输入需要重点保留的规则、文件或上下文目标（例如：保留世界书路由改造细节）"
+                            aria-label={t('保留重点')}
+                            placeholder={t(
+                                '可选：输入需要重点保留的规则、文件或上下文目标（例如：保留世界书路由改造细节）',
+                            )}
                             value={compactFocusDraft}
                             disabled={effectiveCompacting}
                             onInput={(e) => setCompactFocusDraft(e.currentTarget.value)}
@@ -2614,18 +2695,22 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             {/* In-Shadow-DOM Read-Only File Preview Modal */}
             <ShadowModal
                 open={previewFile !== null}
-                title={previewFile ? `📄 只读文件预览 · ${previewFile.path}` : '只读文件预览'}
+                title={
+                    previewFile
+                        ? t('📄 只读文件预览 · {path}', { path: previewFile.path })
+                        : t('只读文件预览')
+                }
                 maxWidth="640px"
                 onClose={() => setPreviewFile(null)}
                 footer={
                     <Button variant="secondary" size="sm" onClick={() => setPreviewFile(null)}>
-                        关闭
+                        {t('关闭窗口')}
                     </Button>
                 }
             >
                 {previewFile?.loading ? (
                     <div style={{ color: 'var(--muted-foreground)', fontSize: '12px' }}>
-                        正在读取文件快照...
+                        {t('正在读取文件快照...')}
                     </div>
                 ) : (
                     <pre class="ag-pre ag-thin-scroll">
@@ -2637,12 +2722,16 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
             {/* In-Shadow-DOM Image Attachment Lightbox Modal */}
             <ShadowModal
                 open={previewImage !== null}
-                title={previewImage ? `🖼️ 图片预览 · ${previewImage.name}` : '图片预览'}
+                title={
+                    previewImage
+                        ? t('🖼️ 图片预览 · {name}', { name: previewImage.name })
+                        : t('图片预览')
+                }
                 maxWidth="720px"
                 onClose={() => setPreviewImage(null)}
                 footer={
                     <Button variant="secondary" size="sm" onClick={() => setPreviewImage(null)}>
-                        关闭
+                        {t('关闭窗口')}
                     </Button>
                 }
             >
