@@ -1325,6 +1325,59 @@ textarea:focus-visible {
     cursor: not-allowed;
 }
 
+/* Collapsible Search Bar (#13) */
+.ag-search-toggle-btn {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+    flex-shrink: 0;
+}
+
+.ag-search-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ag-search-bar-field {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ag-search-bar-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 40px;
+    font-size: 16px;
+}
+
+.ag-search-bar-input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.ag-search-bar-clear {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+    flex-shrink: 0;
+    color: var(--muted-foreground);
+}
+
+.ag-search-bar-clear:hover:not(:disabled) {
+    color: var(--foreground);
+}
+
 /* Code Editor */
 .ag-code-editor {
     display: flex;

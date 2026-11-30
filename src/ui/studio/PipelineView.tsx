@@ -15,10 +15,12 @@ import {
     Button,
     Card,
     CodeEditor,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
+    SearchToggleButton,
     SegmentedControl,
     SelectInput,
     TextInput,
@@ -412,6 +414,8 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
     const [detailOpen, setDetailOpen] = useState(false);
     const [runningRuleId, setRunningRuleId] = useState<string | null>(null);
     const [listViewMode, setListViewMode] = useState<PipelineListViewMode>('all');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchOpen, setSearchOpen] = useState(false);
     const lastDeepLinkRef = useRef<DeepLinkState | null>(null);
 
     useEffect(() => {
@@ -817,10 +821,37 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         return [...presetItems, ...wiItems];
     }, [activePreset.triggers, scannedVirtualEntries]);
 
+    const filteredMasterEntries = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) {
+            return allMasterEntries;
+        }
+        return allMasterEntries.filter(({ rule }) =>
+            rule.label.toLowerCase().includes(q)
+            || rule.id.toLowerCase().includes(q)
+            || (rule.tag?.toLowerCase().includes(q) ?? false)
+            || (rule.groupName?.toLowerCase().includes(q) ?? false)
+            || (rule.decorator?.toLowerCase().includes(q) ?? false)
+            || (rule.targetPath?.toLowerCase().includes(q) ?? false)
+            || (rule.scriptCode?.toLowerCase().includes(q) ?? false)
+            || rule.instructionTemplate.toLowerCase().includes(q)
+            || (rule.sourceWorld?.toLowerCase().includes(q) ?? false),
+        );
+    }, [allMasterEntries, searchQuery]);
+
     const eventSubscribedEntries = useMemo(
-        () => allMasterEntries.filter((entry) => (entry.rule.events?.length ?? 0) > 0),
-        [allMasterEntries],
+        () => filteredMasterEntries.filter((entry) => (entry.rule.events?.length ?? 0) > 0),
+        [filteredMasterEntries],
     );
+
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
 
     const renderMasterRuleButton = (
         entry: PipelineMasterEntry,
@@ -1025,6 +1056,12 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                     按执行时机分类
                 </span>
                 <div class="ag-row-wrap">
+                    <SearchToggleButton
+                        expanded={searchOpen || searchQuery.length > 0}
+                        hasQuery={searchQuery.length > 0}
+                        ariaLabel="搜索自动任务"
+                        onToggle={handleToggleSearch}
+                    />
                     <Button
                         size="sm"
                         variant="secondary"
@@ -1045,6 +1082,16 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 </div>
             </div>
 
+            <CollapsibleSearchBar
+                value={searchQuery}
+                onChange={setSearchQuery}
+                expanded={searchOpen}
+                onExpandedChange={setSearchOpen}
+                hideToggle
+                ariaLabel="搜索自动任务"
+                placeholder="按名称、ID、标签、合并组、装饰器、路径或脚本搜索..."
+            />
+
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between', gap: '6px' }}>
                 <SegmentedControl<PipelineListViewMode>
                     ariaLabel="自动任务筛选视图"
@@ -1058,7 +1105,13 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 />
             </div>
 
-            {listViewMode === 'by_event' ? (
+            {searchQuery.trim() && filteredMasterEntries.length === 0 ? (
+                <EmptyState
+                    icon={<IconGitBranch size={18} />}
+                    title="没有匹配的自动任务"
+                    description="请尝试更换或清空搜索关键词。"
+                />
+            ) : listViewMode === 'by_event' ? (
                 eventSubscribedEntries.length === 0 ? (
                     <EmptyState
                         icon={<IconGitBranch size={18} />}
@@ -1123,7 +1176,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             ) : (
                 PIPELINE_PHASES.map((phaseMeta) => {
                     const sourceList =
-                        listViewMode === 'events_only' ? eventSubscribedEntries : allMasterEntries;
+                        listViewMode === 'events_only' ? eventSubscribedEntries : filteredMasterEntries;
                     const combined = sourceList
                         .filter((entry) => entry.rule.phase === phaseMeta.id)
                         .sort(

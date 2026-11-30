@@ -17,10 +17,12 @@ import {
     Button,
     Card,
     CodeEditor,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
+    SearchToggleButton,
     SelectInput,
     ShadowModal,
     TextInput,
@@ -230,6 +232,8 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         settings.currentConnectionId || connectionList[0]?.id || '',
     );
     const [detailOpen, setDetailOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchOpen, setSearchOpen] = useState(false);
     const [showApiKey, setShowApiKey] = useState(false);
     const [testing, setTesting] = useState(false);
     const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
@@ -692,21 +696,65 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
         event.currentTarget.value = '';
     };
 
+    const filteredConnections = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) {
+            return connectionList;
+        }
+        return connectionList.filter(
+            (conn) =>
+                conn.name.toLowerCase().includes(q)
+                || conn.id.toLowerCase().includes(q)
+                || conn.model.toLowerCase().includes(q)
+                || conn.baseUrl.toLowerCase().includes(q)
+                || conn.providerFormat.toLowerCase().includes(q),
+        );
+    }, [connectionList, searchQuery]);
+
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
+
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px' }}>
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                    API 连接列表 ({connectionList.length})
+                    API 连接列表 ({searchQuery.trim()
+                        ? `${filteredConnections.length}/${connectionList.length}`
+                        : connectionList.length})
                 </span>
-                <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<IconPlus size={14} />}
-                    onClick={handleCreateConnection}
-                >
-                    新建连接
-                </Button>
+                <div class="ag-row" style={{ gap: '6px' }}>
+                    <SearchToggleButton
+                        expanded={searchOpen || searchQuery.length > 0}
+                        hasQuery={searchQuery.length > 0}
+                        ariaLabel="搜索 API 连接"
+                        onToggle={handleToggleSearch}
+                    />
+                    <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<IconPlus size={14} />}
+                        onClick={handleCreateConnection}
+                    >
+                        新建连接
+                    </Button>
+                </div>
             </div>
+
+            <CollapsibleSearchBar
+                value={searchQuery}
+                onChange={setSearchQuery}
+                expanded={searchOpen}
+                onExpandedChange={setSearchOpen}
+                hideToggle
+                ariaLabel="搜索 API 连接"
+                placeholder="按名称、模型、Endpoint 或协议格式搜索..."
+            />
 
             <div class="ag-row-wrap">
                 <Button
@@ -738,8 +786,15 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                 </Button>
             </div>
 
+            {filteredConnections.length === 0 ? (
+                <EmptyState
+                    icon={<IconPlug size={20} />}
+                    title="没有匹配的 API 连接"
+                    description="请尝试更换或清空搜索关键词。"
+                />
+            ) : (
             <div class="ag-list" style={{ padding: 0 }}>
-                {connectionList.map((conn) => {
+                {filteredConnections.map((conn) => {
                     const isPrimary = conn.id === settings.currentConnectionId;
                     const isSelected = activeConn?.id === conn.id;
                     const selectConn = () => {
@@ -883,6 +938,7 @@ export function ConnectionsView(props: Partial<ConsoleViewProps> = {}) {
                     );
                 })}
             </div>
+            )}
         </div>
     );
 

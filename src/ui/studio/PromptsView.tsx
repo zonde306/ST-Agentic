@@ -26,9 +26,11 @@ import {
     Button,
     Card,
     CodeEditor,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
+    SearchToggleButton,
     SelectInput,
     ShadowModal,
     TextInput,
@@ -435,6 +437,33 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
     // Drag & drop state
     const [dragIndex, setDragIndex] = useState<number | null>(null);
     const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+
+    // Collapsible search state (#13)
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchOpen, setSearchOpen] = useState(false);
+    const isSearchFiltered = searchQuery.trim().length > 0;
+    const filteredPromptItems = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const indexed = promptBlocks.map((block, originalIndex) => ({ block, originalIndex }));
+        if (!q) {
+            return indexed;
+        }
+        return indexed.filter(({ block }) =>
+            block.name.toLowerCase().includes(q)
+            || block.content.toLowerCase().includes(q)
+            || block.role.toLowerCase().includes(q)
+            || block.id.toLowerCase().includes(q),
+        );
+    }, [promptBlocks, searchQuery]);
+
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
 
     // Edit / Create modal state
     const [editorMode, setEditorMode] = useState<'create' | 'edit' | null>(null);
@@ -1099,10 +1128,20 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
 
                     {/* Prompt List Card */}
                     <Card
-                        title={`提示词 (${promptBlocks.length})`}
+                        title={
+                            isSearchFiltered
+                                ? `提示词 (${filteredPromptItems.length}/${promptBlocks.length})`
+                                : `提示词 (${promptBlocks.length})`
+                        }
                         subtitle="支持拖拽排序、独立开关与编辑；固定开头（Prefix）享受缓存加速，末尾提醒（Tail）仅本轮生效不写入历史"
                         actions={
                             <div class="ag-row-wrap">
+                                <SearchToggleButton
+                                    expanded={searchOpen || searchQuery.length > 0}
+                                    hasQuery={searchQuery.length > 0}
+                                    ariaLabel="搜索提示词"
+                                    onToggle={handleToggleSearch}
+                                />
                                 <Button
                                     size="sm"
                                     variant="primary"
@@ -1139,6 +1178,17 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                             </div>
                         }
                     >
+                        <div style={{ marginBottom: searchOpen || searchQuery.length > 0 ? '10px' : 0 }}>
+                            <CollapsibleSearchBar
+                                value={searchQuery}
+                                onChange={setSearchQuery}
+                                expanded={searchOpen}
+                                onExpandedChange={setSearchOpen}
+                                hideToggle
+                                ariaLabel="搜索提示词"
+                                placeholder="按名称、角色或正文搜索提示词..."
+                            />
+                        </div>
                         {prefixHasTrailingSystem ? (
                             <div
                                 class="ag-banner ag-banner-warning"
@@ -1164,26 +1214,44 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                     </Button>
                                 }
                             />
+                        ) : filteredPromptItems.length === 0 ? (
+                            <EmptyState
+                                title="没有匹配的提示词"
+                                description="请尝试更换或清空搜索关键词。"
+                                action={
+                                    <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        onClick={() => {
+                                            setSearchQuery('');
+                                            setSearchOpen(false);
+                                        }}
+                                    >
+                                        清空搜索
+                                    </Button>
+                                }
+                            />
                         ) : (
                             <div class="ag-stack-v" style={{ gap: '8px' }} role="list">
-                                {promptBlocks.map((block, index) => {
+                                {filteredPromptItems.map(({ block, originalIndex }) => {
                                     const isDragOver =
-                                        dragOverIndex === index
+                                        !isSearchFiltered
+                                        && dragOverIndex === originalIndex
                                         && dragIndex !== null
-                                        && dragIndex !== index;
+                                        && dragIndex !== originalIndex;
 
                                     return (
                                         <PromptBlockListRow
                                             key={block.id}
                                             block={block}
-                                            draggable={!isMobile}
+                                            draggable={!isMobile && !isSearchFiltered}
                                             isDragOver={isDragOver}
                                             onDragStart={(e) => {
-                                                setDragIndex(index);
-                                                setDragOverIndex(index);
+                                                setDragIndex(originalIndex);
+                                                setDragOverIndex(originalIndex);
                                                 if (e.dataTransfer) {
                                                     e.dataTransfer.effectAllowed = 'move';
-                                                    e.dataTransfer.setData('text/plain', String(index));
+                                                    e.dataTransfer.setData('text/plain', String(originalIndex));
                                                 }
                                             }}
                                             onDragOver={(e) => {
@@ -1191,18 +1259,18 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                                 if (e.dataTransfer) {
                                                     e.dataTransfer.dropEffect = 'move';
                                                 }
-                                                if (dragOverIndex !== index) {
-                                                    setDragOverIndex(index);
+                                                if (dragOverIndex !== originalIndex) {
+                                                    setDragOverIndex(originalIndex);
                                                 }
                                             }}
                                             onDragLeave={() => {
-                                                if (dragOverIndex === index) {
+                                                if (dragOverIndex === originalIndex) {
                                                     setDragOverIndex(null);
                                                 }
                                             }}
                                             onDrop={(e) => {
                                                 e.preventDefault();
-                                                handleDropOnRow(index);
+                                                handleDropOnRow(originalIndex);
                                             }}
                                             onDragEnd={() => {
                                                 setDragIndex(null);
@@ -1211,7 +1279,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                             getContextMenuDescriptor={() =>
                                                 buildPromptBlockContextMenu(
                                                     block,
-                                                    index,
+                                                    originalIndex,
                                                     promptBlocks.length,
                                                 )
                                             }
@@ -1229,10 +1297,14 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                                                     class="ag-drag-handle"
                                                     title="拖拽调整顺序"
                                                     aria-hidden="true"
-                                                    hidden={isMobile}
+                                                    hidden={isMobile || isSearchFiltered}
                                                 >
                                                     <IconGrip size={15} />
                                                 </span>
+
+                                                <Badge tone="neutral" className="ag-mono">
+                                                    #{originalIndex + 1}
+                                                </Badge>
 
                                                 <button
                                                     type="button"

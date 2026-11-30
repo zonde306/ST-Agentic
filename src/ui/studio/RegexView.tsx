@@ -21,10 +21,12 @@ import {
     Button,
     Card,
     CodeEditor,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
+    SearchToggleButton,
     SegmentedControl,
     SelectInput,
     ShadowModal,
@@ -387,6 +389,8 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         activePreset.regexRules[0]?.id ?? '',
     );
     const [detailOpen, setDetailOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchOpen, setSearchOpen] = useState(false);
 
     // Live test state kept local so typing in pattern/replace/sample never remounts inputs.
     const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_TEXT);
@@ -610,21 +614,67 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         event.currentTarget.value = '';
     };
 
+    const filteredRegexItems = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const indexed = activePreset.regexRules.map((rule, originalIndex) => ({
+            rule,
+            originalIndex,
+        }));
+        if (!q) {
+            return indexed;
+        }
+        return indexed.filter(
+            ({ rule }) =>
+                rule.name.toLowerCase().includes(q)
+                || rule.pattern.toLowerCase().includes(q)
+                || rule.replace.toLowerCase().includes(q),
+        );
+    }, [activePreset.regexRules, searchQuery]);
+
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
+
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px' }}>
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                    正则规则 ({activePreset.regexRules.length})
+                    正则规则 ({searchQuery.trim()
+                        ? `${filteredRegexItems.length}/${activePreset.regexRules.length}`
+                        : activePreset.regexRules.length})
                 </span>
-                <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<IconPlus size={14} />}
-                    onClick={handleAddRule}
-                >
-                    新增规则
-                </Button>
+                <div class="ag-row" style={{ gap: '6px' }}>
+                    <SearchToggleButton
+                        expanded={searchOpen || searchQuery.length > 0}
+                        hasQuery={searchQuery.length > 0}
+                        ariaLabel="搜索正则规则"
+                        onToggle={handleToggleSearch}
+                    />
+                    <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<IconPlus size={14} />}
+                        onClick={handleAddRule}
+                    >
+                        新增规则
+                    </Button>
+                </div>
             </div>
+
+            <CollapsibleSearchBar
+                value={searchQuery}
+                onChange={setSearchQuery}
+                expanded={searchOpen}
+                onExpandedChange={setSearchOpen}
+                hideToggle
+                ariaLabel="搜索正则规则"
+                placeholder="按名称、查找正则或替换内容搜索..."
+            />
 
             <div class="ag-row-wrap">
                 <Button
@@ -664,8 +714,13 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         title="暂无正则规则"
                         description="点击上方「新增规则」创建展示清洗、入库清洗、世界书读取清洗或历史归档过滤规则。"
                     />
+                ) : filteredRegexItems.length === 0 ? (
+                    <EmptyState
+                        title="没有匹配的正则规则"
+                        description="请尝试更换或清空搜索关键词。"
+                    />
                 ) : (
-                    activePreset.regexRules.map((rule, index) => {
+                    filteredRegexItems.map(({ rule, originalIndex: index }) => {
                         const selected = activeRule?.id === rule.id;
                         const stages = getRuleStages(rule);
                         const shownStages = stages.slice(0, 2);

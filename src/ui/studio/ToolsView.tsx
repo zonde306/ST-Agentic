@@ -20,10 +20,12 @@ import {
     Card,
     CodeEditor,
     type CodeSnippet,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
+    SearchToggleButton,
     SegmentedControl,
     SelectInput,
     TextInput,
@@ -305,6 +307,8 @@ export function ToolsView(props: Partial<ConsoleViewProps> = {}) {
     );
 
     const [filterKind, setFilterKind] = useState<ToolFilterKind>('all');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchOpen, setSearchOpen] = useState(false);
     const [wiToolEntries, setWiToolEntries] = useState<ClassifiedLoreEntry[]>([]);
     const [selection, setSelection] = useState<ToolSelection | null>(null);
     const [detailOpen, setDetailOpen] = useState(false);
@@ -814,18 +818,109 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
         [activePreset.agents],
     );
 
+    const trimmedToolsSearch = searchQuery.trim().toLowerCase();
+    const filteredCustomTools = useMemo(() => {
+        if (!trimmedToolsSearch) {
+            return activePreset.customTools;
+        }
+        return activePreset.customTools.filter(
+            (tool) =>
+                tool.name.toLowerCase().includes(trimmedToolsSearch)
+                || tool.id.toLowerCase().includes(trimmedToolsSearch)
+                || tool.description.toLowerCase().includes(trimmedToolsSearch)
+                || (tool.code?.toLowerCase().includes(trimmedToolsSearch) ?? false)
+                || (tool.commandTemplate?.toLowerCase().includes(trimmedToolsSearch) ?? false),
+        );
+    }, [activePreset.customTools, trimmedToolsSearch]);
+
+    const filteredScriptRules = useMemo(() => {
+        if (!trimmedToolsSearch) {
+            return scriptRules;
+        }
+        return scriptRules.filter(
+            (rule) =>
+                rule.label.toLowerCase().includes(trimmedToolsSearch)
+                || rule.id.toLowerCase().includes(trimmedToolsSearch)
+                || (rule.scriptCode?.toLowerCase().includes(trimmedToolsSearch) ?? false)
+                || rule.instructionTemplate.toLowerCase().includes(trimmedToolsSearch),
+        );
+    }, [scriptRules, trimmedToolsSearch]);
+
+    const filteredWiToolEntries = useMemo(() => {
+        if (!trimmedToolsSearch) {
+            return wiToolEntries;
+        }
+        return wiToolEntries.filter(
+            (item) =>
+                (item.entry.comment?.toLowerCase().includes(trimmedToolsSearch) ?? false)
+                || item.slug.toLowerCase().includes(trimmedToolsSearch)
+                || item.vfsPath.toLowerCase().includes(trimmedToolsSearch)
+                || item.entry.world.toLowerCase().includes(trimmedToolsSearch)
+                || item.cleanContent.toLowerCase().includes(trimmedToolsSearch),
+        );
+    }, [trimmedToolsSearch, wiToolEntries]);
+
+    const filteredBuiltinTools = useMemo(() => {
+        if (!trimmedToolsSearch) {
+            return builtinTools;
+        }
+        return builtinTools.filter((tool) => {
+            const overrideDesc = activePreset.builtinToolSettings?.[tool.name]?.description ?? '';
+            return (
+                tool.name.toLowerCase().includes(trimmedToolsSearch)
+                || tool.description.toLowerCase().includes(trimmedToolsSearch)
+                || overrideDesc.toLowerCase().includes(trimmedToolsSearch)
+            );
+        });
+    }, [activePreset.builtinToolSettings, builtinTools, trimmedToolsSearch]);
+
+    const hasVisibleSearchMatch =
+        ((filterKind === 'all' || filterKind === 'custom') && filteredCustomTools.length > 0)
+        || ((filterKind === 'all' || filterKind === 'script')
+            && (filteredScriptRules.length > 0 || filteredWiToolEntries.length > 0))
+        || ((filterKind === 'all' || filterKind === 'builtin') && filteredBuiltinTools.length > 0);
+
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
+
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px' }}>
-            <SegmentedControl<ToolFilterKind>
-                ariaLabel="工具分类筛选"
-                value={filterKind}
-                options={[
-                    { value: 'all', label: '全部' },
-                    { value: 'custom', label: '自定义' },
-                    { value: 'script', label: '脚本' },
-                    { value: 'builtin', label: '内置工具' },
-                ]}
-                onChange={setFilterKind}
+            <div class="ag-row" style={{ justifyContent: 'space-between', gap: '6px' }}>
+                <div style={{ minWidth: 0, flex: '1 1 auto' }}>
+                    <SegmentedControl<ToolFilterKind>
+                        ariaLabel="工具分类筛选"
+                        value={filterKind}
+                        options={[
+                            { value: 'all', label: '全部' },
+                            { value: 'custom', label: '自定义' },
+                            { value: 'script', label: '脚本' },
+                            { value: 'builtin', label: '内置工具' },
+                        ]}
+                        onChange={setFilterKind}
+                    />
+                </div>
+                <SearchToggleButton
+                    expanded={searchOpen || searchQuery.length > 0}
+                    hasQuery={searchQuery.length > 0}
+                    ariaLabel="搜索工具与脚本"
+                    onToggle={handleToggleSearch}
+                />
+            </div>
+
+            <CollapsibleSearchBar
+                value={searchQuery}
+                onChange={setSearchQuery}
+                expanded={searchOpen}
+                onExpandedChange={setSearchOpen}
+                hideToggle
+                ariaLabel="搜索工具与脚本"
+                placeholder="按工具名、脚本、世界书 @@tool 或说明搜索..."
             />
 
             <div class="ag-row-wrap">
@@ -863,12 +958,21 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 </Button>
             </div>
 
-            {(filterKind === 'all' || filterKind === 'custom') ? (
+            {trimmedToolsSearch && !hasVisibleSearchMatch ? (
+                <EmptyState
+                    icon={<IconWrench size={20} />}
+                    title="没有匹配的工具或脚本"
+                    description="请尝试更换或清空搜索关键词。"
+                />
+            ) : null}
+
+            {(filterKind === 'all' || filterKind === 'custom')
+            && (!trimmedToolsSearch || filteredCustomTools.length > 0) ? (
                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                        自定义工具 ({activePreset.customTools.length})
+                        自定义工具 ({filteredCustomTools.length})
                     </div>
-                    {activePreset.customTools.map((tool) => {
+                    {filteredCustomTools.map((tool) => {
                         const selected =
                             selection?.kind === 'custom' && selection.id === tool.id;
                         const mainAgent = activePreset.agents[activePreset.mainAgentId];
@@ -979,12 +1083,15 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 </div>
             ) : null}
 
-            {(filterKind === 'all' || filterKind === 'script') ? (
+            {(filterKind === 'all' || filterKind === 'script')
+            && (!trimmedToolsSearch
+                || filteredScriptRules.length > 0
+                || filteredWiToolEntries.length > 0) ? (
                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                        自动化脚本与世界书工具 ({scriptRules.length + wiToolEntries.length})
+                        自动化脚本与世界书工具 ({filteredScriptRules.length + filteredWiToolEntries.length})
                     </div>
-                    {scriptRules.map((rule) => {
+                    {filteredScriptRules.map((rule) => {
                         const selected =
                             selection?.kind === 'script' && selection.triggerId === rule.id;
                         const selectScript = () => {
@@ -1079,7 +1186,7 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                             </ToolListItemButton>
                         );
                     })}
-                    {wiToolEntries.map((item) => {
+                    {filteredWiToolEntries.map((item) => {
                         const selected =
                             selection?.kind === 'wi_lore' && selection.vfsPath === item.vfsPath;
                         const selectWiTool = () => {
@@ -1155,12 +1262,13 @@ return { ok: true, turnCount: Number(prev) + 1 };`,
                 </div>
             ) : null}
 
-            {(filterKind === 'all' || filterKind === 'builtin') ? (
+            {(filterKind === 'all' || filterKind === 'builtin')
+            && (!trimmedToolsSearch || filteredBuiltinTools.length > 0) ? (
                 <div class="ag-stack-v" style={{ gap: '6px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                        内置工具参考 ({builtinTools.length})
+                        内置工具参考 ({filteredBuiltinTools.length})
                     </div>
-                    {builtinTools.map((tool) => {
+                    {filteredBuiltinTools.map((tool) => {
                         const selected =
                             selection?.kind === 'builtin' && selection.name === tool.name;
                         const setting = activePreset.builtinToolSettings?.[tool.name];

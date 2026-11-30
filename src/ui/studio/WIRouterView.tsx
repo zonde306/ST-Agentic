@@ -12,10 +12,12 @@ import {
     Button,
     Card,
     CodeEditor,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
+    SearchToggleButton,
     SegmentedControl,
     SelectInput,
     ShadowModal,
@@ -209,6 +211,7 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
     const [loadingLore, setLoadingLore] = useState(false);
     const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
     const [searchQuery, setSearchQuery] = useState('');
+    const [searchOpen, setSearchOpen] = useState(false);
 
     // Preset file manager state
     const fileNames = useMemo(
@@ -522,6 +525,15 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
 
     const overrideCount = Object.keys(activePreset.wiRouterOverrides).length;
 
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
+
     const routerViewContent = (
         <div class="ag-view-scroll ag-thin-scroll">
             <div class="ag-stack-v">
@@ -543,6 +555,12 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                     subtitle={`已扫描 ${entries.length} 条启用条目 · 已手动指定 ${overrideCount} 条`}
                     actions={
                         <div class="ag-row-wrap">
+                            <SearchToggleButton
+                                expanded={searchOpen || searchQuery.length > 0}
+                                hasQuery={searchQuery.length > 0}
+                                ariaLabel="搜索世界书条目"
+                                onToggle={handleToggleSearch}
+                            />
                             {overrideCount > 0 ? (
                                 <Button
                                     size="sm"
@@ -606,26 +624,30 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                             )}
                         </div>
 
-                        <div class="ag-row-wrap">
-                            <div style={{ flex: '1 1 220px', minWidth: 0 }}>
-                                <TextInput
-                                    type="search"
-                                    ariaLabel="搜索世界书条目"
-                                    value={searchQuery}
-                                    placeholder="按条目标题、世界书名、路径或关键词搜索..."
-                                    onInput={setSearchQuery}
-                                />
+                        {(searchOpen || searchQuery.length > 0 || categoryFilter !== 'all') ? (
+                            <div class="ag-row-wrap" style={{ alignItems: 'center' }}>
+                                <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+                                    <CollapsibleSearchBar
+                                        value={searchQuery}
+                                        onChange={setSearchQuery}
+                                        expanded={searchOpen}
+                                        onExpandedChange={setSearchOpen}
+                                        hideToggle
+                                        ariaLabel="搜索世界书条目"
+                                        placeholder="按条目标题、世界书名、路径或关键词搜索..."
+                                    />
+                                </div>
+                                {categoryFilter !== 'all' ? (
+                                    <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        onClick={() => setCategoryFilter('all')}
+                                    >
+                                        显示全部分类 ({entries.length})
+                                    </Button>
+                                ) : null}
                             </div>
-                            {categoryFilter !== 'all' ? (
-                                <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    onClick={() => setCategoryFilter('all')}
-                                >
-                                    显示全部分类 ({entries.length})
-                                </Button>
-                            ) : null}
-                        </div>
+                        ) : null}
 
                         {filteredEntries.length === 0 ? (
                             <EmptyState

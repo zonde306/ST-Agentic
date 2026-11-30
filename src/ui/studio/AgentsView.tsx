@@ -18,10 +18,12 @@ import {
     Button,
     Card,
     CodeEditor,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
+    SearchToggleButton,
     SelectInput,
     TextInput,
     ToggleSwitch,
@@ -810,6 +812,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         nonce: number;
     } | null>(null);
     const [extraToolName, setExtraToolName] = useState('');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchOpen, setSearchOpen] = useState(false);
     const lastDeepLinkRef = useRef<DeepLinkState | null>(null);
     const lastMobileTapRef = useRef<{ agentId: string; at: number } | null>(null);
     const detailScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1283,24 +1287,73 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         }));
     };
 
+    const filteredAgents = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) {
+            return agentList;
+        }
+        return agentList.filter(
+            (agent) =>
+                agent.name.toLowerCase().includes(q)
+                || agent.id.toLowerCase().includes(q)
+                || (agent.description?.toLowerCase().includes(q) ?? false)
+                || agent.enabledTools.some((tool) => tool.toLowerCase().includes(q))
+                || agent.promptBlocks.some((block) => block.name.toLowerCase().includes(q)),
+        );
+    }, [agentList, searchQuery]);
+
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
+
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px' }}>
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>
-                    智能体档案 ({agentList.length})
+                    智能体档案 ({searchQuery.trim() ? `${filteredAgents.length}/${agentList.length}` : agentList.length})
                 </span>
-                <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<IconPlus size={14} />}
-                    onClick={handleCreateAgent}
-                >
-                    新增智能体
-                </Button>
+                <div class="ag-row" style={{ gap: '6px' }}>
+                    <SearchToggleButton
+                        expanded={searchOpen || searchQuery.length > 0}
+                        hasQuery={searchQuery.length > 0}
+                        ariaLabel="搜索智能体"
+                        onToggle={handleToggleSearch}
+                    />
+                    <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<IconPlus size={14} />}
+                        onClick={handleCreateAgent}
+                    >
+                        新增智能体
+                    </Button>
+                </div>
             </div>
 
+            <CollapsibleSearchBar
+                value={searchQuery}
+                onChange={setSearchQuery}
+                expanded={searchOpen}
+                onExpandedChange={setSearchOpen}
+                hideToggle
+                ariaLabel="搜索智能体"
+                placeholder="按名称、ID、职责、工具或积木名搜索..."
+            />
+
+            {filteredAgents.length === 0 ? (
+                <EmptyState
+                    icon={<IconBot size={20} />}
+                    title="没有匹配的智能体"
+                    description="请尝试更换或清空搜索关键词。"
+                />
+            ) : (
             <div class="ag-list" style={{ padding: 0, gap: '8px' }}>
-                {agentList.map((agent) => {
+                {filteredAgents.map((agent) => {
                     const isMain = agent.id === activePreset.mainAgentId;
                     const isSelected = activeAgent?.id === agent.id;
                     const hasBlocks = agent.promptBlocks.length > 0;
@@ -1479,6 +1532,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                     );
                 })}
             </div>
+            )}
         </div>
     );
 

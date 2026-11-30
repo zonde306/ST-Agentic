@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { resolveActivePreset } from '@/core/config';
 import { applyRegexRules } from '@/core/regex';
 import type {
@@ -11,10 +11,12 @@ import type {
 import {
     Badge,
     Button,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MediaAttachmentGallery,
+    SearchToggleButton,
     SegmentedControl,
     SelectInput,
     ShadowModal,
@@ -120,6 +122,12 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             : entry.content;
 
     const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
+    const [searchQuery, setSearchQuery] = useState<string>('');
+    const [searchOpen, setSearchOpen] = useState<boolean>(false);
+    const [transcriptCache, setTranscriptCache] = useState<
+        Record<string, readonly SideSessionTranscriptEntry[]>
+    >({});
+    const fetchedTranscriptIdsRef = useRef<Set<string>>(new Set());
     const [compactingId, setCompactingId] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -159,13 +167,86 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
         [settings.connections],
     );
 
-    const filteredSessions = useMemo(
-        () =>
-            sideSessions.filter(
-                (session) => scopeFilter === 'all' || session.scope === scopeFilter,
-            ),
-        [scopeFilter, sideSessions],
-    );
+    // Lazily populate transcripts when search is active so users can search across session messages too.
+    useEffect(() => {
+        if (!searchOpen && !searchQuery.trim()) {
+            return;
+        }
+        const runtime = store.getSideGenRuntime();
+        if (!runtime) {
+            return;
+        }
+        let cancelled = false;
+        const missing = sideSessions.filter(
+            (s) => !fetchedTranscriptIdsRef.current.has(s.id),
+        );
+        if (missing.length === 0) {
+            return;
+        }
+        for (const s of missing) {
+            fetchedTranscriptIdsRef.current.add(s.id);
+        }
+        void Promise.all(
+            missing.map(async (session) => {
+                try {
+                    const entries = await runtime.getTranscript(session.id);
+                    return [session.id, entries] as const;
+                } catch {
+                    return [session.id, [] as SideSessionTranscriptEntry[]] as const;
+                }
+            }),
+        ).then((pairs) => {
+            if (cancelled) {
+                return;
+            }
+            setTranscriptCache((prev) => {
+                const next = { ...prev };
+                for (const [id, entries] of pairs) {
+                    next[id] = entries;
+                }
+                return next;
+            });
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [searchOpen, searchQuery, sideSessions, store]);
+
+    const filteredSessions = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        return sideSessions.filter((session) => {
+            if (scopeFilter !== 'all' && session.scope !== scopeFilter) {
+                return false;
+            }
+            if (!q) {
+                return true;
+            }
+            if (
+                session.title.toLowerCase().includes(q)
+                || session.id.toLowerCase().includes(q)
+                || session.systemPrompt.toLowerCase().includes(q)
+                || (session.autoBridge?.path.toLowerCase().includes(q) ?? false)
+                || (session.autoBridge?.title.toLowerCase().includes(q) ?? false)
+                || (session.autoBridge?.keywords.some((kw) => kw.toLowerCase().includes(q)) ?? false)
+            ) {
+                return true;
+            }
+            const cachedEntries = transcriptCache[session.id];
+            if (cachedEntries?.some((entry) => entry.content.toLowerCase().includes(q))) {
+                return true;
+            }
+            return false;
+        });
+    }, [scopeFilter, searchQuery, sideSessions, transcriptCache]);
+
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
 
     const handleViewTranscript = async (session: SideSessionInfo) => {
         setTranscriptSession(session);
@@ -356,15 +437,33 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                         <Badge tone="neutral">共 {filteredSessions.length} 个对话</Badge>
                     </div>
 
-                    <Button
-                        variant="primary"
-                        size="sm"
-                        icon={<IconPlus size={14} />}
-                        onClick={openCreateModal}
-                    >
-                        新建支线对话
-                    </Button>
+                    <div class="ag-row" style={{ gap: '6px' }}>
+                        <SearchToggleButton
+                            expanded={searchOpen || searchQuery.length > 0}
+                            hasQuery={searchQuery.length > 0}
+                            ariaLabel="搜索支线对话"
+                            onToggle={handleToggleSearch}
+                        />
+                        <Button
+                            variant="primary"
+                            size="sm"
+                            icon={<IconPlus size={14} />}
+                            onClick={openCreateModal}
+                        >
+                            新建支线对话
+                        </Button>
+                    </div>
                 </div>
+
+                <CollapsibleSearchBar
+                    value={searchQuery}
+                    onChange={setSearchQuery}
+                    expanded={searchOpen}
+                    onExpandedChange={setSearchOpen}
+                    hideToggle
+                    ariaLabel="搜索支线对话"
+                    placeholder="搜索对话标题、ID、关键词或消息内容..."
+                />
 
                 {filteredSessions.length === 0 ? (
                     <EmptyState

@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
-import type { AgentRunTrace, ConsoleTabId, Settings } from '@/core/types';
+import type { AgentRunTrace, ConsoleTabId, Settings, SideClueDoc, SideSessionInfo } from '@/core/types';
 import { registerAssistantView } from '@/ui/assistant';
 import { SplitActionButton } from '@/ui/components';
 import { registerSessionViews } from '@/ui/session';
@@ -11,6 +11,7 @@ import {
     AppStore,
     AppStoreProvider,
     type AgenticUIServices,
+    type SideGenRuntimeBridge,
     createMockBackgroundTasks,
     createMockSettings,
     createMockTraces,
@@ -64,6 +65,9 @@ function createHarness(options: {
     initialTab?: ConsoleTabId;
     initialSettings?: Settings;
     initialTraces?: AgentRunTrace[];
+    initialSideClues?: SideClueDoc[];
+    initialSideSessions?: SideSessionInfo[];
+    sideGenRuntime?: SideGenRuntimeBridge;
     services?: AgenticUIServices;
 } = {}): MountedHarness {
     const unregisterAssistant = registerAssistantView();
@@ -77,6 +81,9 @@ function createHarness(options: {
         initialBackgroundTasks: createMockBackgroundTasks(),
         initialOpen: true,
         initialTab: options.initialTab ?? 'logs',
+        initialSideClues: options.initialSideClues,
+        initialSideSessions: options.initialSideSessions,
+        sideGenRuntime: options.sideGenRuntime,
         services: options.services ?? createMockUIServices(),
     });
 
@@ -149,6 +156,12 @@ function assertNoHorizontalOverflow(
             }
         }
     }
+}
+
+function setSearchInputValue(el: HTMLInputElement, value: string): void {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    descriptor?.set?.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
 }
 
 describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)', () => {
@@ -675,6 +688,272 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
 
             assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#12:agents`);
             assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#12:agents`);
+        }
+    });
+
+    it('(#13 + #13b) hides search inputs behind a 40x40 toggle button across all 8 console views, filters accurately, preserves original indices, and collapses via clear/Esc', async () => {
+        const mockClues: SideClueDoc[] = [
+            {
+                path: '/side/alpha.md',
+                meta: {
+                    id: 'c1',
+                    title: '银莲花密信',
+                    delivery: 'radar_hint',
+                    status: 'dormant',
+                    keywords: ['银莲花'],
+                    summary: '来自听竹小筑的线索',
+                    anchor: '1#0',
+                    createdAt: 1700000000000,
+                    updatedAt: 1700000000000,
+                },
+                body: '午夜钟响后于东廊交接。',
+                contentHash: 'h1',
+            },
+            {
+                path: '/side/beta.md',
+                meta: {
+                    id: 'c2',
+                    title: '港务日志',
+                    delivery: 'vfs_only',
+                    status: 'dormant',
+                    keywords: ['码头'],
+                    summary: '船只进出登记',
+                    anchor: '2#0',
+                    createdAt: 1700000000000,
+                    updatedAt: 1700000000000,
+                },
+                body: '黑帆货轮延迟靠岸。',
+                contentHash: 'h2',
+            },
+        ];
+        const mockSessions: SideSessionInfo[] = [
+            {
+                id: 'side_lin',
+                title: '林晚暗线联络',
+                scope: 'branch',
+                systemPrompt: '保持隐秘',
+                connectionId: 'inherit',
+                watermark: { high: 24000, low: 12000 },
+                autoBridge: {
+                    path: '/side/alpha.md',
+                    delivery: 'radar_hint',
+                    keywords: ['灯塔'],
+                    title: '林晚联络',
+                    mode: 'append',
+                },
+                anchor: { messageId: 1, swipeId: 0 },
+                turns: 1,
+                estimatedTokens: 320,
+                createdAt: 1700000000000,
+                updatedAt: 1700000000000,
+            },
+            {
+                id: 'side_tavern',
+                title: '酒馆情报线',
+                scope: 'chat',
+                systemPrompt: '收集流言',
+                connectionId: 'inherit',
+                watermark: { high: 24000, low: 12000 },
+                anchor: { messageId: 2, swipeId: 0 },
+                turns: 2,
+                estimatedTokens: 540,
+                createdAt: 1700000000000,
+                updatedAt: 1700000000000,
+            },
+        ];
+
+        const viewCases: Array<{
+            tab: ConsoleTabId;
+            subTabSelector?: string;
+            query: string;
+            expectedMatchSelector: string;
+            expectedCountAfterFilter: number;
+            extraAssert?: (shadowRoot: ShadowRoot) => void;
+        }> = [
+            {
+                tab: 'sidegen',
+                query: '银莲花',
+                expectedMatchSelector: '[data-clue-path]',
+                expectedCountAfterFilter: 1,
+            },
+            {
+                tab: 'sidegen',
+                subTabSelector: '[data-sidegen-subtab="sessions"]',
+                query: '灯塔',
+                expectedMatchSelector: '[data-side-session-id]',
+                expectedCountAfterFilter: 1,
+            },
+            {
+                tab: 'prompts',
+                query: 'Tail',
+                expectedMatchSelector: '[data-prompt-block-id]',
+                expectedCountAfterFilter: 1,
+                extraAssert: (sr) => {
+                    const row = sr.querySelector('[data-prompt-block-id]') as HTMLElement;
+                    // Original array index (#2 or higher) preserved & drag disabled while filtered
+                    expect(row.draggable).toBe(false);
+                    expect(row.textContent).toMatch(/#[2-9]/);
+                },
+            },
+            {
+                tab: 'agents',
+                query: 'patch_variables',
+                expectedMatchSelector: '[data-agent-id]',
+                expectedCountAfterFilter: 1,
+            },
+            {
+                tab: 'pipeline',
+                query: '大纲',
+                expectedMatchSelector: '[data-pipeline-rule-id]',
+                expectedCountAfterFilter: 1,
+            },
+            {
+                tab: 'tools',
+                query: 'read_variables',
+                expectedMatchSelector: '[data-tool-item-key]',
+                expectedCountAfterFilter: 1,
+            },
+            {
+                tab: 'regex',
+                query: 'status',
+                expectedMatchSelector: '[data-regex-rule-id]',
+                expectedCountAfterFilter: 1,
+                extraAssert: (sr) => {
+                    const row = sr.querySelector('[data-regex-rule-id]') as HTMLElement;
+                    expect(row.textContent).toMatch(/#[1-9]/);
+                },
+            },
+            {
+                tab: 'wi',
+                query: '银莲花',
+                expectedMatchSelector: '[data-wi-vfs-path]',
+                expectedCountAfterFilter: 1,
+            },
+            {
+                tab: 'connections',
+                query: 'gemini',
+                expectedMatchSelector: '[data-connection-id]',
+                expectedCountAfterFilter: 1,
+            },
+        ];
+
+        for (const vp of [
+            { label: 'desktop', width: 1280, height: 800 },
+            { label: 'mobile', width: 390, height: 844 },
+        ]) {
+            await page.viewport(vp.width, vp.height);
+
+            for (const c of viewCases) {
+                harness?.cleanup();
+                harness = null;
+
+                const settings = createMockSettings();
+                // Ensure PromptsView has a distinguishable 2nd block containing 'Tail' & RegexView has a 2nd rule containing 'status'
+                const preset = settings.presets[settings.currentPresetId];
+                preset.agents[preset.mainAgentId].promptBlocks = [
+                    {
+                        id: 'p_alpha',
+                        name: '开场设定 Prefix',
+                        role: 'system',
+                        placement: 'prefix',
+                        content: 'Alpha world rules',
+                        enabled: true,
+                    },
+                    {
+                        id: 'p_tail_unique',
+                        name: '末尾提醒 Tail',
+                        role: 'user',
+                        placement: 'tail',
+                        content: 'Unique tail reminder',
+                        enabled: true,
+                    },
+                ];
+                preset.regexRules = [
+                    {
+                        id: 'rx_1',
+                        name: '清理思考标签',
+                        pattern: '/<think>[\\s\\S]*?<\\/think>/g',
+                        replace: '',
+                        stage: 'display',
+                        applyToUser: false,
+                        applyToAssistant: true,
+                        enabled: true,
+                    },
+                    {
+                        id: 'rx_2',
+                        name: '清理状态注释',
+                        pattern: '/<!-- status:[\\s\\S]*?-->/g',
+                        replace: '',
+                        stage: 'display',
+                        applyToUser: false,
+                        applyToAssistant: true,
+                        enabled: true,
+                    },
+                ];
+
+                harness = createHarness({
+                    initialTab: c.tab,
+                    initialSettings: settings,
+                    initialSideClues: mockClues,
+                    initialSideSessions: mockSessions,
+                });
+                await settleLayout(6);
+
+                const { dialog, shadowRoot } = getShellElements();
+                if (c.subTabSelector) {
+                    (shadowRoot.querySelector(c.subTabSelector) as HTMLButtonElement).click();
+                    await settleLayout(5);
+                }
+
+                // 1. Default collapsed: ONLY 40x40 toggle button, NO search input rendered
+                const toggleBtn = shadowRoot.querySelector('[data-search-toggle="true"]') as HTMLButtonElement | null;
+                expect(toggleBtn, `${vp.label}:${c.tab}: expected search toggle button`).toBeTruthy();
+                const toggleRect = toggleBtn!.getBoundingClientRect();
+                expect(toggleRect.width).toBeGreaterThanOrEqual(40);
+                expect(toggleRect.height).toBeGreaterThanOrEqual(40);
+                expect(shadowRoot.querySelector('.ag-search-bar-input')).toBeNull();
+
+                // 2. Click toggle -> input mounts (>= 16px), auto-focuses, clear × button present
+                toggleBtn!.click();
+                await settleLayout(4);
+                const input = shadowRoot.querySelector('.ag-search-bar-input') as HTMLInputElement | null;
+                const clearBtn = shadowRoot.querySelector('[data-search-clear="true"]') as HTMLButtonElement | null;
+                expect(input, `${vp.label}:${c.tab}: expected search input after click`).toBeTruthy();
+                expect(clearBtn, `${vp.label}:${c.tab}: expected clear × button`).toBeTruthy();
+                expect(parseFloat(window.getComputedStyle(input!).fontSize)).toBeGreaterThanOrEqual(16);
+
+                // 3. Filter items accurately
+                setSearchInputValue(input!, c.query);
+                await settleLayout(4);
+                const matched = shadowRoot.querySelectorAll(c.expectedMatchSelector);
+                expect(
+                    matched.length,
+                    `${vp.label}:${c.tab}: expected ${c.expectedCountAfterFilter} matches for "${c.query}"`,
+                ).toBe(c.expectedCountAfterFilter);
+                c.extraAssert?.(shadowRoot);
+
+                assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#13:${c.tab}`);
+                assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#13:${c.tab}`);
+
+                // 4. Press Escape once -> clears query; press Escape when empty -> collapses back to toggle button (dialog stays open!)
+                input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+                await settleLayout(3);
+                expect(input!.value).toBe('');
+                input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+                await settleLayout(3);
+                expect(shadowRoot.querySelector('.ag-search-bar-input')).toBeNull();
+                expect(dialog.open).toBe(true);
+
+                // 5. Re-open & click × -> collapses back cleanly
+                (shadowRoot.querySelector('[data-search-toggle="true"]') as HTMLButtonElement).click();
+                await settleLayout(3);
+                const input2 = shadowRoot.querySelector('.ag-search-bar-input') as HTMLInputElement;
+                setSearchInputValue(input2, c.query);
+                await settleLayout(3);
+                (shadowRoot.querySelector('[data-search-clear="true"]') as HTMLButtonElement).click();
+                await settleLayout(3);
+                expect(shadowRoot.querySelector('.ag-search-bar-input')).toBeNull();
+            }
         }
     });
 });

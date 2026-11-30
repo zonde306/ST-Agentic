@@ -8,6 +8,7 @@ import {
     IconClose,
     IconInfo,
     IconMore,
+    IconSearch,
 } from './Icons';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -1046,6 +1047,214 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
                     </button>
                 </div>
             ))}
+        </div>
+    );
+}
+
+export interface SearchToggleButtonProps {
+    expanded: boolean;
+    hasQuery?: boolean;
+    onToggle: () => void;
+    ariaLabel?: string;
+    title?: string;
+    className?: string;
+    buttonRef?: (el: HTMLButtonElement | null) => void;
+}
+
+/**
+ * Compact 40×40 search icon trigger button paired with `CollapsibleSearchBar`.
+ */
+export function SearchToggleButton({
+    expanded,
+    hasQuery = false,
+    onToggle,
+    ariaLabel = '搜索',
+    title,
+    className,
+    buttonRef,
+}: SearchToggleButtonProps) {
+    const classes = [
+        'ag-btn',
+        'ag-btn-ghost',
+        'ag-btn-sm',
+        'ag-search-toggle-btn',
+        expanded || hasQuery ? 'ag-btn-active' : '',
+        className ?? '',
+    ]
+        .filter(Boolean)
+        .join(' ');
+
+    return (
+        <button
+            ref={buttonRef}
+            type="button"
+            class={classes}
+            aria-label={ariaLabel}
+            title={title ?? ariaLabel}
+            aria-expanded={expanded}
+            data-search-toggle="true"
+            onClick={onToggle}
+        >
+            <span class="ag-btn-icon">
+                <IconSearch size={16} />
+            </span>
+        </button>
+    );
+}
+
+export interface CollapsibleSearchBarProps {
+    value: string;
+    onChange: (value: string) => void;
+    placeholder?: string;
+    ariaLabel?: string;
+    toggleAriaLabel?: string;
+    clearAriaLabel?: string;
+    expanded?: boolean;
+    onExpandedChange?: (expanded: boolean) => void;
+    /** When paired with an external `SearchToggleButton`, omit the inline toggle button and render null while collapsed. */
+    hideToggle?: boolean;
+    className?: string;
+}
+
+/**
+ * Hidden-button search bar: renders ONLY a 40×40 `SearchToggleButton` by default,
+ * revealing a `>= 16px` search input + `×` clear button only when toggled open or `value.length > 0`.
+ */
+export function CollapsibleSearchBar({
+    value,
+    onChange,
+    placeholder = '输入关键词搜索...',
+    ariaLabel = '搜索',
+    toggleAriaLabel,
+    clearAriaLabel = '清空并收起搜索',
+    expanded,
+    onExpandedChange,
+    hideToggle = false,
+    className,
+}: CollapsibleSearchBarProps) {
+    const [internalOpen, setInternalOpen] = useState(false);
+    const isControlled = expanded !== undefined;
+    const rawOpen = isControlled ? expanded : internalOpen;
+    const isOpen = rawOpen || value.length > 0;
+
+    const inputRef = useRef<HTMLInputElement | null>(null);
+    const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
+    const prevOpenRef = useRef(isOpen);
+
+    const setOpen = useCallback(
+        (next: boolean) => {
+            if (isControlled) {
+                onExpandedChange?.(next);
+            } else {
+                setInternalOpen(next);
+            }
+        },
+        [isControlled, onExpandedChange],
+    );
+
+    useEffect(() => {
+        const wasOpen = prevOpenRef.current;
+        prevOpenRef.current = isOpen;
+        if (!wasOpen && isOpen) {
+            const rafId = requestAnimationFrame(() => {
+                inputRef.current?.focus();
+            });
+            return () => cancelAnimationFrame(rafId);
+        }
+        return undefined;
+    }, [isOpen]);
+
+    const handleToggle = () => {
+        if (isOpen) {
+            if (value.length > 0) {
+                onChange('');
+            }
+            setOpen(false);
+        } else {
+            setOpen(true);
+        }
+    };
+
+    const handleClearAndCollapse = () => {
+        if (value.length > 0) {
+            onChange('');
+        }
+        setOpen(false);
+        requestAnimationFrame(() => {
+            toggleBtnRef.current?.focus();
+        });
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (value.length > 0) {
+                onChange('');
+            } else {
+                setOpen(false);
+                requestAnimationFrame(() => {
+                    toggleBtnRef.current?.focus();
+                });
+            }
+        }
+    };
+
+    if (!isOpen) {
+        if (hideToggle) {
+            return null;
+        }
+        return (
+            <SearchToggleButton
+                expanded={false}
+                hasQuery={false}
+                ariaLabel={toggleAriaLabel ?? ariaLabel}
+                onToggle={handleToggle}
+                buttonRef={(el) => {
+                    toggleBtnRef.current = el;
+                }}
+            />
+        );
+    }
+
+    return (
+        <div
+            class={className ? `ag-search-bar ${className}` : 'ag-search-bar'}
+            data-collapsible-search="open"
+        >
+            {!hideToggle ? (
+                <SearchToggleButton
+                    expanded
+                    hasQuery={value.length > 0}
+                    ariaLabel={toggleAriaLabel ?? ariaLabel}
+                    onToggle={handleToggle}
+                    buttonRef={(el) => {
+                        toggleBtnRef.current = el;
+                    }}
+                />
+            ) : null}
+            <div class="ag-search-bar-field">
+                <input
+                    ref={inputRef}
+                    type="search"
+                    class="ag-input ag-search-bar-input"
+                    value={value}
+                    placeholder={placeholder}
+                    aria-label={ariaLabel}
+                    onInput={(e) => onChange(e.currentTarget.value)}
+                    onKeyDown={handleKeyDown}
+                />
+                <button
+                    type="button"
+                    class="ag-btn ag-btn-ghost ag-btn-sm ag-search-bar-clear"
+                    aria-label={clearAriaLabel}
+                    title={clearAriaLabel}
+                    data-search-clear="true"
+                    onClick={handleClearAndCollapse}
+                >
+                    <IconClose size={15} />
+                </button>
+            </div>
         </div>
     );
 }

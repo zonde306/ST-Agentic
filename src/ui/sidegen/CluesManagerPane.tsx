@@ -8,10 +8,12 @@ import type {
 import {
     Badge,
     Button,
+    CollapsibleSearchBar,
     type ContextMenuDescriptor,
     EmptyState,
     FormField,
     MasterDetailLayout,
+    SearchToggleButton,
     SelectInput,
     ShadowModal,
     TextAreaInput,
@@ -91,6 +93,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
     );
 
     const [searchQuery, setSearchQuery] = useState<string>('');
+    const [searchOpen, setSearchOpen] = useState<boolean>(false);
 
     // Draft editor fields for the currently selected note.
     const [draftTitle, setDraftTitle] = useState<string>('');
@@ -126,6 +129,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 clue.path.toLowerCase().includes(query)
                 || clue.meta.title.toLowerCase().includes(query)
                 || clue.meta.summary.toLowerCase().includes(query)
+                || clue.body.toLowerCase().includes(query)
                 || clue.meta.keywords.some((kw) => kw.toLowerCase().includes(query))
             );
         });
@@ -477,26 +481,45 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
         }
     };
 
+    const handleToggleSearch = () => {
+        if (searchOpen || searchQuery.length > 0) {
+            setSearchQuery('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
+
     const masterPane = (
         <div class="ag-stack-v" style={{ padding: '10px', gap: '10px' }}>
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                 <Badge tone="neutral">共 {filteredClues.length} 条笔记</Badge>
-                <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<IconPlus size={14} />}
-                    onClick={openCreateModal}
-                >
-                    新建笔记
-                </Button>
+                <div class="ag-row" style={{ gap: '6px' }}>
+                    <SearchToggleButton
+                        expanded={searchOpen || searchQuery.length > 0}
+                        hasQuery={searchQuery.length > 0}
+                        ariaLabel="搜索暗线笔记"
+                        onToggle={handleToggleSearch}
+                    />
+                    <Button
+                        variant="primary"
+                        size="sm"
+                        icon={<IconPlus size={14} />}
+                        onClick={openCreateModal}
+                    >
+                        新建笔记
+                    </Button>
+                </div>
             </div>
 
-            <TextInput
-                type="search"
-                ariaLabel="搜索暗线笔记"
+            <CollapsibleSearchBar
                 value={searchQuery}
-                placeholder="筛选标题、路径或关键词…"
-                onInput={setSearchQuery}
+                onChange={setSearchQuery}
+                expanded={searchOpen}
+                onExpandedChange={setSearchOpen}
+                hideToggle
+                ariaLabel="搜索暗线笔记"
+                placeholder="筛选标题、路径、正文或关键词…"
             />
 
             {filteredClues.length === 0 ? (
