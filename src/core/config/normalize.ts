@@ -984,7 +984,7 @@ export function normalizeSettings(input: unknown): Settings {
             raw.capsulePersistMode as CapsulePersistMode,
         )
             ? (raw.capsulePersistMode as CapsulePersistMode)
-            : 'keep',
+            : 'auto_hide',
         connections,
         currentConnectionId,
         presets,

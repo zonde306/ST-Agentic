@@ -1319,21 +1319,16 @@ export function setupCompanionHooks(options: CompanionHooksOptions): CompanionHo
             return;
         }
 
-        const capsule = mountCompanionCapsule(messageId, target, settings, getAppStore);
-        capsule?.setState({
-            status: 'done',
-            currentStep: '',
-            errorMessage: '',
-        });
-
         try {
             const handles = await orchestrator.rerunAfterTurn(target, {
                 turnNumber: messageId + 1,
             });
             if (handles.length > 0) {
+                const capsule = mountCompanionCapsule(messageId, target, settings, getAppStore);
                 capsule?.setState({
                     status: 'background-running',
                     currentStep: `${handles.length} background task${handles.length === 1 ? '' : 's'}`,
+                    errorMessage: '',
                 });
                 void Promise.allSettled(handles.map((h) => h.promise)).then((results) => {
                     const rejected = results.find((r) => r.status === 'rejected');
@@ -1352,6 +1347,7 @@ export function setupCompanionHooks(options: CompanionHooksOptions): CompanionHo
                 });
             }
         } catch (error) {
+            const capsule = mountCompanionCapsule(messageId, target, settings, getAppStore);
             capsule?.setState({
                 status: 'error',
                 errorMessage: error instanceof Error ? error.message : String(error),

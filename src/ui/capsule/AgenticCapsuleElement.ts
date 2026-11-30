@@ -101,6 +101,7 @@ const CAPSULE_STYLES = `
 :host([hidden]),
 :host([data-hidden="true"]) {
     display: none !important;
+    margin: 0 !important;
 }
 
 :host([position="top"]) {
@@ -970,7 +971,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         messageId: 0,
         swipeId: 0,
         position: 'bottom',
-        persistMode: 'keep',
+        persistMode: 'auto_hide',
         theme: 'dark',
         status: 'idle',
         summary: '',
@@ -1058,7 +1059,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 this._state.position = val === 'top' ? 'top' : 'bottom';
                 break;
             case 'persist-mode':
-                this._state.persistMode = val === 'auto_hide' ? 'auto_hide' : 'keep';
+                this._state.persistMode = val === 'keep' ? 'keep' : 'auto_hide';
                 break;
             case 'theme':
             case 'data-theme':
@@ -1347,6 +1348,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             const hasActiveTasks = matchingTasks.some(
                 (t) => t.state === 'running' || t.state === 'queued',
             );
+            const hasErroredTasks = matchingTasks.some((t) => t.state === 'error');
 
             let derivedStatus = this._state.status;
             if (mainTrace) {
@@ -1369,6 +1371,8 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 }
             } else if (hasActiveTasks) {
                 derivedStatus = 'background-running';
+            } else if (matchingTasks.length > 0 && this._state.status === 'background-running') {
+                derivedStatus = hasErroredTasks ? 'error' : 'done';
             }
 
             const clearRetryState = derivedStatus !== 'retrying';
@@ -2282,6 +2286,21 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     }
 
     private render(): void {
+        const status = this._state.status;
+        const activeTasks = this.getActiveBackgroundTasks();
+        const isRunning = activeTasks.length > 0 || RUNNING_STATUSES.has(status);
+        const isActive = isRunning || status === 'interrupted' || status === 'error';
+
+        const shouldHide =
+            !isActive && (status === 'idle' || this._state.persistMode !== 'keep');
+        this.hidden = shouldHide;
+        if (typeof this.setAttribute === 'function') {
+            this.setAttribute('data-hidden', shouldHide ? 'true' : 'false');
+        }
+        if (shouldHide) {
+            this.closeContextMenu();
+        }
+
         if (
             !this._shellEl
             || !this._indicatorEl
@@ -2295,14 +2314,6 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         ) {
             return;
         }
-
-        const status = this._state.status;
-        const activeTasks = this.getActiveBackgroundTasks();
-        const isRunning = activeTasks.length > 0 || RUNNING_STATUSES.has(status);
-        const isActive = isRunning || status === 'interrupted' || status === 'error';
-
-        const shouldHide = this._state.persistMode === 'auto_hide' && !isActive;
-        this.setAttribute('data-hidden', shouldHide ? 'true' : 'false');
 
         const resolvedTheme = this.resolveTheme();
         this._shellEl.setAttribute('data-theme', resolvedTheme);

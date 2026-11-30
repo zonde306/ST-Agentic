@@ -1039,9 +1039,23 @@ export class StreamRenderer {
             const appStore = this.deps.getAppStore?.();
             appStore?.setActiveTarget(revertedTarget);
             this.ensureCapsuleMounted();
-            if (this.capsuleEl && appStore) {
-                this.capsuleDisconnect?.();
-                this.capsuleDisconnect = this.capsuleEl.connectStore(appStore, revertedTarget);
+            if (this.capsuleEl) {
+                this.capsuleEl.setState({
+                    status: 'idle',
+                    currentStep: '',
+                    summary: '',
+                    errorMessage: '',
+                    canResume: false,
+                    interruptedReason: undefined,
+                    retryAttempt: undefined,
+                    retryMaxAttempts: undefined,
+                    retryReason: undefined,
+                    onResume: undefined,
+                });
+                if (appStore) {
+                    this.capsuleDisconnect?.();
+                    this.capsuleDisconnect = this.capsuleEl.connectStore(appStore, revertedTarget);
+                }
             }
             this.detachEventListener();
             return;

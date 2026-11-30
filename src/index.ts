@@ -3192,6 +3192,8 @@ jQuery(async () => {
                     .filter((id) => !id.startsWith('side:') && !id.startsWith('assistant:'))
                     .some((agentId) => trajectoryStore.getCheckpoint(target, agentId) !== undefined);
 
+            const autoHide = currentSettings.capsulePersistMode !== 'keep';
+
             for (const messageId of indices) {
                 const rawMsg = chat[messageId] as
                     | { is_user?: unknown; is_system?: unknown; swipe_id?: unknown }
@@ -3216,6 +3218,11 @@ jQuery(async () => {
                 const msgTarget: MessageTarget = { messageId, swipeId };
 
                 const interruptedCp = trajectoryStore.getInterruptedCheckpoint(msgTarget);
+                const activeTasks = barrierCoordinator.listTasks({
+                    target: msgTarget,
+                    state: ['queued', 'running'],
+                });
+                const hasActiveTasks = activeTasks.length > 0;
                 const existingCapsule =
                     mesElement.querySelector<AgenticCapsuleElement>('agentic-capsule');
 
@@ -3240,26 +3247,64 @@ jQuery(async () => {
                     continue;
                 }
 
-                if (existingCapsule) {
+                if (hasActiveTasks) {
+                    const capsule =
+                        existingCapsule
+                        ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
                     placeAgenticCapsule(
                         mesElement,
-                        existingCapsule,
+                        capsule,
                         currentSettings.capsulePosition ?? 'bottom',
                     );
-                    const hasCheckpoint = hasTargetCheckpoint(msgTarget);
-                    existingCapsule.setState({
-                        status: hasCheckpoint ? 'done' : 'idle',
+                    capsule.connectStore(appStore, msgTarget);
+                    capsule.setState({
+                        status: 'background-running',
                         canResume: false,
                         interruptedReason: undefined,
                         errorMessage: '',
                         summary: '',
                         onResume: undefined,
                     });
-                    existingCapsule.connectStore(appStore, msgTarget);
-                } else if (currentSettings.runMode !== 'off' && hasTargetCheckpoint(msgTarget)) {
-                    const capsule = document.createElement(
-                        'agentic-capsule',
-                    ) as AgenticCapsuleElement;
+                    continue;
+                }
+
+                if (autoHide) {
+                    if (existingCapsule) {
+                        const existingState = existingCapsule.getState();
+                        const keepExistingOnSameSwipe =
+                            existingState.messageId === messageId
+                            && existingState.swipeId === swipeId
+                            && (
+                                existingState.status === 'error'
+                                || (
+                                    interceptorHandle.isTakeoverActive()
+                                    && (
+                                        existingState.status === 'retrieving'
+                                        || existingState.status === 'streaming'
+                                        || existingState.status === 'retrying'
+                                    )
+                                )
+                            );
+                        if (!keepExistingOnSameSwipe) {
+                            existingCapsule.setState({
+                                status: 'idle',
+                                canResume: false,
+                                interruptedReason: undefined,
+                                errorMessage: '',
+                                summary: '',
+                                onResume: undefined,
+                            });
+                            existingCapsule.disconnectStore();
+                            existingCapsule.remove();
+                        }
+                    }
+                    continue;
+                }
+
+                if (currentSettings.runMode !== 'off' && hasTargetCheckpoint(msgTarget)) {
+                    const capsule =
+                        existingCapsule
+                        ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
                     placeAgenticCapsule(
                         mesElement,
                         capsule,
@@ -3274,6 +3319,17 @@ jQuery(async () => {
                         onResume: undefined,
                     });
                     capsule.connectStore(appStore, msgTarget);
+                } else if (existingCapsule) {
+                    existingCapsule.setState({
+                        status: 'idle',
+                        canResume: false,
+                        interruptedReason: undefined,
+                        errorMessage: '',
+                        summary: '',
+                        onResume: undefined,
+                    });
+                    existingCapsule.disconnectStore();
+                    existingCapsule.remove();
                 }
             }
         };

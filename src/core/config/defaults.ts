@@ -210,7 +210,7 @@ export function createDefaultSettings(overrides: Partial<Settings> = {}): Settin
         runMode: overrides.runMode ?? 'companion',
         themeMode: overrides.themeMode ?? 'dark',
         capsulePosition: overrides.capsulePosition ?? 'bottom',
-        capsulePersistMode: overrides.capsulePersistMode ?? 'keep',
+        capsulePersistMode: overrides.capsulePersistMode ?? 'auto_hide',
         connections: overrides.connections
             ? canonicalClone(overrides.connections)
             : { [defaultConn.id]: defaultConn },
