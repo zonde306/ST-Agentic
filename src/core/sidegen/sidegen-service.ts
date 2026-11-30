@@ -156,11 +156,6 @@ export type ScopedSideSessionConfig = SideSessionConfig & {
     sourceWorld?: string;
 };
 
-type ScopedToolMeta = {
-    visibility?: 'public' | 'lorebook';
-    sourceWorld?: string;
-};
-
 interface SideGenRoundOutput {
     content: string;
     reasoningContent: string;
@@ -1425,8 +1420,7 @@ export class SideGenService implements ToolSideGenApi {
         // 1. Copy only same-lorebook tools from injected toolRegistry (includes both public & private from `world`, never other worlds)
         if (this.toolRegistry) {
             for (const tool of this.toolRegistry.list()) {
-                const meta = tool as ToolDefinition & ScopedToolMeta;
-                const toolWorld = typeof meta.sourceWorld === 'string' ? meta.sourceWorld.trim() : '';
+                const toolWorld = typeof tool.sourceWorld === 'string' ? tool.sourceWorld.trim() : '';
                 if (toolWorld === world && tool.name !== FINISH_TURN_TOOL_NAME) {
                     registry.register(wrapForWorld(tool), { replace: true });
                 }

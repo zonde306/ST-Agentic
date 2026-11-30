@@ -358,9 +358,7 @@ describe('#10 @@tool private runtime isolation & writable @@file mount hook', ()
         const store = new ChatDataStore(bridge);
         const vfs = new VirtualFileSystem({ bridge, store });
 
-        // Stub optional getWritableFileMountPaths() provided by vfs-lore's @@file VFS extension
-        (vfs as VirtualFileSystem & { getWritableFileMountPaths?: () => string[] }).getWritableFileMountPaths =
-            () => ['/custom/alchemy.md'];
+        vfs.getWritableFileMountPaths = () => ['/custom/alchemy.md'];
         const writtenPaths: string[] = [];
         const origWrite = vfs.writeFile.bind(vfs);
         vi.spyOn(vfs, 'writeFile').mockImplementation(async (path, content, opts) => {

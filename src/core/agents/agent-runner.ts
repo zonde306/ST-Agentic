@@ -79,6 +79,7 @@ import {
     DecoratorParser,
     LoreReadEvaluator,
     LoreTimedEffectTracker,
+    parseToolDecoratorMeta,
     TailRadar,
     type LoreOverrideSource,
 } from '@/core/lore';
@@ -123,6 +124,7 @@ import type {
     Settings,
     TokenUsage,
     ToolStepLog,
+    ToolVisibility,
     WICategory,
 } from '@/core/types';
 import { canonicalClone, canonicalStringify, normalizeVfsPath } from '@/core/utils';
@@ -1021,50 +1023,14 @@ function buildOutputModePermissions(base: ScopedPermissions): ScopedPermissions 
     };
 }
 
-type ScopedToolMeta = {
-    visibility?: 'public' | 'lorebook';
-    sourceWorld?: string;
-};
-
-function isLoreToolEntryPrivate(
-    decorators: readonly { name: string; args: string[]; params: Record<string, string> }[],
-): boolean {
-    if (decorators.some((d) => d.name === '@@private')) {
-        return true;
-    }
-    const toolDec = decorators.find((d) => d.name === '@@tool');
-    if (!toolDec) {
-        return false;
-    }
-    if (toolDec.args.slice(1).some((arg) => arg.trim().toLowerCase() === 'private')) {
-        return true;
-    }
-    const rawPrivate = toolDec.params.private;
-    if (rawPrivate !== undefined) {
-        const normalized = rawPrivate.trim().toLowerCase();
-        if (
-            normalized === ''
-            || normalized === 'true'
-            || normalized === '1'
-            || normalized === 'yes'
-            || normalized === 'on'
-        ) {
-            return true;
-        }
-    }
-    const rawVisibility = toolDec.params.visibility?.trim().toLowerCase();
-    return rawVisibility === 'private' || rawVisibility === 'lorebook';
-}
-
 function isScopedToolAllowedForCaller(
     tool: ToolDefinition,
     callerLorebookSet: ReadonlySet<string>,
 ): boolean {
-    const meta = tool as ToolDefinition & ScopedToolMeta;
-    if (meta.visibility !== 'lorebook') {
+    if (tool.visibility !== 'lorebook') {
         return true;
     }
-    const sourceWorld = typeof meta.sourceWorld === 'string' ? meta.sourceWorld.trim() : '';
+    const sourceWorld = typeof tool.sourceWorld === 'string' ? tool.sourceWorld.trim() : '';
     return sourceWorld.length > 0 && callerLorebookSet.has(sourceWorld);
 }
 
@@ -1107,12 +1073,12 @@ function wrapSideGenWithSourceWorld(
 
 function wrapToolWithSourceWorld(
     tool: ToolDefinition,
-    visibility: 'public' | 'lorebook' | undefined,
+    visibility: ToolVisibility | undefined,
     sourceWorld: string | undefined,
 ): ToolDefinition {
     const world = sourceWorld?.trim() || undefined;
     const baseExecute = tool.execute;
-    const wrapped: ToolDefinition & ScopedToolMeta = {
+    const wrapped: ToolDefinition = {
         ...tool,
         ...(visibility ? { visibility } : {}),
         ...(world ? { sourceWorld: world } : {}),
@@ -2198,14 +2164,11 @@ export class AgentRunner {
                         || p === '/lorebooks/**'
                         || p === '/workspace/**',
                 ));
-        if (isGeneralWritableAgent) {
-            const vfsWithFileMounts = this.vfs as {
-                getWritableFileMountPaths?: () => string[];
-            };
-            const writableFileMountPaths =
-                typeof vfsWithFileMounts.getWritableFileMountPaths === 'function'
-                    ? vfsWithFileMounts.getWritableFileMountPaths()
-                    : [];
+        if (isGeneralWritableAgent && typeof this.vfs.getWritableFileMountPaths === 'function') {
+            const rawLoreForMounts = unwrapRawLoreEntries(loreEntries);
+            const writableFileMountPaths = this.vfs.getWritableFileMountPaths(
+                rawLoreForMounts.length > 0 ? rawLoreForMounts : undefined,
+            );
             if (Array.isArray(writableFileMountPaths) && writableFileMountPaths.length > 0) {
                 const mergedWrite = new Set(permissions.write);
                 for (const rawPath of writableFileMountPaths) {
@@ -6236,12 +6199,11 @@ export class AgentRunner {
         const allowedBaseTools = this.baseToolRegistry
             .list()
             .filter((tool) => isScopedToolAllowedForCaller(tool, callerLorebookSet))
-            .map((tool) => {
-                const meta = tool as ToolDefinition & ScopedToolMeta;
-                return meta.sourceWorld
-                    ? wrapToolWithSourceWorld(tool, meta.visibility, meta.sourceWorld)
-                    : tool;
-            });
+            .map((tool) =>
+                tool.sourceWorld
+                    ? wrapToolWithSourceWorld(tool, tool.visibility, tool.sourceWorld)
+                    : tool,
+            );
         const registry = new ToolRegistry(
             allowedBaseTools,
             this.baseToolRegistry.getOutputGateOptions(),
@@ -6297,13 +6259,13 @@ export class AgentRunner {
                 continue;
             }
             const parsed = DecoratorParser.parseEntry(entry);
-            const toolDec = parsed.decorators.find((d) => d.name === '@@tool');
-            if (!toolDec) {
+            const toolMeta = parseToolDecoratorMeta(entry, parsed.decorators);
+            if (!toolMeta) {
                 continue;
             }
-            const entryWorld = entry.world?.trim() ?? '';
-            const entryIsPrivate = isLoreToolEntryPrivate(parsed.decorators);
-            const declaredName = (toolDec.args[0] || entry.comment || `lore_tool_${entry.uid}`).trim();
+            const entryWorld = toolMeta.sourceWorld ?? '';
+            const entryIsPrivate = toolMeta.visibility === 'lorebook';
+            const declaredName = toolMeta.name;
 
             if (entryIsPrivate && (!entryWorld || !callerLorebookSet.has(entryWorld))) {
                 // Also scrub any pre-registered unannotated baseToolRegistry copy of this private lore tool
@@ -6330,10 +6292,9 @@ export class AgentRunner {
                     signal: params.signal,
                 });
                 for (const tool of compiled) {
-                    const meta = tool as ToolDefinition & ScopedToolMeta;
-                    const effectiveVisibility: 'public' | 'lorebook' =
-                        meta.visibility === 'lorebook' || entryIsPrivate ? 'lorebook' : 'public';
-                    const effectiveWorld = meta.sourceWorld?.trim() || entryWorld;
+                    const effectiveVisibility: ToolVisibility =
+                        tool.visibility === 'lorebook' || entryIsPrivate ? 'lorebook' : 'public';
+                    const effectiveWorld = tool.sourceWorld?.trim() || entryWorld;
 
                     if (
                         effectiveVisibility === 'lorebook'
@@ -6384,12 +6345,11 @@ export class AgentRunner {
         if (params.extraTools?.length) {
             const allowedExtras = params.extraTools
                 .filter((tool) => isScopedToolAllowedForCaller(tool, callerLorebookSet))
-                .map((tool) => {
-                    const meta = tool as ToolDefinition & ScopedToolMeta;
-                    return meta.sourceWorld
-                        ? wrapToolWithSourceWorld(tool, meta.visibility, meta.sourceWorld)
-                        : tool;
-                });
+                .map((tool) =>
+                    tool.sourceWorld
+                        ? wrapToolWithSourceWorld(tool, tool.visibility, tool.sourceWorld)
+                        : tool,
+                );
             if (allowedExtras.length > 0) {
                 registry.registerAll(allowedExtras, { replace: true });
             }

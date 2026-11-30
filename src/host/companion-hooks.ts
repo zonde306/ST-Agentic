@@ -37,6 +37,7 @@ import { normalizeVfsPath } from '@/core/utils';
 import {
     GLOBAL_VFS_EXTENSION_KEY,
     OUTPUT_FILE_PATH,
+    resolveLoreFileMountSync,
     unescapeAt,
     type VirtualFileSystem,
 } from '@/core/vfs';
@@ -241,6 +242,22 @@ function buildSyncVfsReader(
         const target = targetOverride ?? getLatestMessageTarget();
         if (normalized === OUTPUT_FILE_PATH) {
             return bridge.readChatMessage(target) ?? vfs?.peekPreCreateBuffer(target) ?? '';
+        }
+
+        const cachedLorebooks =
+            typeof bridge.getCachedLorebooks === 'function'
+                ? bridge.getCachedLorebooks()
+                : undefined;
+        const loreFileHit =
+            cachedLorebooks && cachedLorebooks.size > 0
+                ? resolveLoreFileMountSync(normalized, {
+                      lorebooks: cachedLorebooks,
+                      store,
+                      target,
+                  })
+                : vfs?.readLoreFileSync?.(normalized, { target });
+        if (loreFileHit !== undefined) {
+            return loreFileHit;
         }
 
         const rel = normalized.startsWith('/') ? normalized.slice(1) : normalized;

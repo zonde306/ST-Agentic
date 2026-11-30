@@ -57,6 +57,7 @@ import {
     LoreTimedEffectTracker,
     evaluateIfConditions,
     parseLoreRegex,
+    parseToolDecoratorMeta,
     TailRadar,
     WIClassifier,
 } from '@/core/lore';
@@ -4069,31 +4070,8 @@ function isPrivateLoreToolEntry(entry: RawLoreEntry): boolean {
         return false;
     }
     const parsed = DecoratorParser.parseEntry(entry);
-    const toolDec = parsed.decorators.find((d) => d.name === '@@tool');
-    if (!toolDec) {
-        return false;
-    }
-    if (parsed.decorators.some((d) => d.name === '@@private')) {
-        return true;
-    }
-    if (toolDec.args.slice(1).some((arg) => arg.trim().toLowerCase() === 'private')) {
-        return true;
-    }
-    const rawPrivate = toolDec.params.private;
-    if (rawPrivate !== undefined) {
-        const normalized = rawPrivate.trim().toLowerCase();
-        if (
-            normalized === ''
-            || normalized === 'true'
-            || normalized === '1'
-            || normalized === 'yes'
-            || normalized === 'on'
-        ) {
-            return true;
-        }
-    }
-    const rawVis = toolDec.params.visibility?.trim().toLowerCase();
-    return rawVis === 'private' || rawVis === 'lorebook';
+    const meta = parseToolDecoratorMeta(entry, parsed.decorators);
+    return meta?.visibility === 'lorebook';
 }
 
 function collectWorldsWithPrivateTools(loreEntries: readonly RawLoreEntry[]): Set<string> {
