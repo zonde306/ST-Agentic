@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 export type MarkdownTableAlign = 'left' | 'center' | 'right' | null;
 
 export type MarkdownInlineNode =
@@ -1092,7 +1094,11 @@ export function parseMarkdownInline(input: string, depth = 0): MarkdownInlineNod
                         ...(parsed.title !== undefined ? { title: parsed.title } : {}),
                     });
                 } else {
-                    pushText(parsed.label ? `[图片: ${parsed.label}]` : '[图片]');
+                    pushText(
+                        parsed.label
+                            ? t('[图片: {label}]', { label: parsed.label })
+                            : t('[图片]'),
+                    );
                 }
                 i = parsed.endIndex;
                 continue;

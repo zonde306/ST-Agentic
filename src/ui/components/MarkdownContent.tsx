@@ -1,5 +1,6 @@
 import { Fragment, type ComponentChildren, type TargetedMouseEvent } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { t, useI18n } from '../i18n';
 import {
     type MarkdownBlockNode,
     type MarkdownInlineNode,
@@ -73,6 +74,7 @@ interface MarkdownCodeBlockProps {
 }
 
 function MarkdownCodeBlock({ lang, code }: MarkdownCodeBlockProps) {
+    useI18n();
     const [copied, setCopied] = useState<boolean>(false);
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -104,10 +106,10 @@ function MarkdownCodeBlock({ lang, code }: MarkdownCodeBlockProps) {
                     type="button"
                     class="ag-md-code-copy"
                     data-md-code-copy="true"
-                    aria-label={copied ? '已复制代码' : '复制代码'}
+                    aria-label={copied ? t('已复制代码') : t('复制代码')}
                     onClick={(e) => void handleCopy(e)}
                 >
-                    {copied ? '✓ 已复制' : '复制'}
+                    {copied ? t('✓ 已复制') : t('复制')}
                 </button>
             </div>
             <pre class="ag-md-pre ag-thin-scroll">
@@ -239,7 +241,7 @@ function renderBlockNodes(blocks: readonly MarkdownBlockNode[], keyPrefix: strin
                                     class="ag-md-checkbox"
                                     checked={item.checked}
                                     disabled
-                                    aria-label={item.checked ? '已完成' : '未完成'}
+                                    aria-label={item.checked ? t('已完成') : t('未完成')}
                                 />
                                 <div class="ag-md-task-body">
                                     {renderBlockNodes(item.blocks, itemKey)}
@@ -323,7 +325,8 @@ function renderBlockNodes(blocks: readonly MarkdownBlockNode[], keyPrefix: strin
  * Safely render GFM Markdown into pure Preact VNodes without `dangerouslySetInnerHTML`.
  */
 export function MarkdownContent({ content, class: className }: MarkdownContentProps) {
-    const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
+    const { locale } = useI18n();
+    const blocks = useMemo(() => parseMarkdownBlocks(content), [content, locale]);
     if (!content) {
         return null;
     }

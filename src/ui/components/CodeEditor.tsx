@@ -5,6 +5,7 @@ import type {
     TargetedKeyboardEvent,
 } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { t, useI18n } from '../i18n';
 import { Button } from './CommonControls';
 import { IconCheck, IconCopy, IconKeyboard } from './Icons';
 import {
@@ -21,11 +22,41 @@ export interface CodeSnippet {
 }
 
 export const DEFAULT_CODE_SNIPPETS: readonly CodeSnippet[] = [
-    { label: '{{user}}', insertText: '{{user}}', title: '插入用户名宏' },
-    { label: '{{char}}', insertText: '{{char}}', title: '插入角色名宏' },
-    { label: '{{file::}}', insertText: '{{file::}}', title: '插入 VFS 文件引用宏' },
-    { label: '{ }', insertText: '{}', title: '插入花括号' },
-    { label: '[ ]', insertText: '[]', title: '插入方括号' },
+    {
+        label: '{{user}}',
+        insertText: '{{user}}',
+        get title() {
+            return t('插入用户名宏');
+        },
+    },
+    {
+        label: '{{char}}',
+        insertText: '{{char}}',
+        get title() {
+            return t('插入角色名宏');
+        },
+    },
+    {
+        label: '{{file::}}',
+        insertText: '{{file::}}',
+        get title() {
+            return t('插入 VFS 文件引用宏');
+        },
+    },
+    {
+        label: '{ }',
+        insertText: '{}',
+        get title() {
+            return t('插入花括号');
+        },
+    },
+    {
+        label: '[ ]',
+        insertText: '[]',
+        get title() {
+            return t('插入方括号');
+        },
+    },
 ];
 
 export interface CodeEditorProps {
@@ -90,6 +121,7 @@ export function CodeEditor({
     className,
     highlight = true,
 }: CodeEditorProps) {
+    useI18n();
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const highlightRef = useRef<HTMLPreElement | null>(null);
     const isComposingRef = useRef<boolean>(false);
@@ -309,24 +341,24 @@ export function CodeEditor({
             ) : null}
 
             {showToolbar ? (
-                <div class="ag-code-toolbar ag-thin-scroll" role="toolbar" aria-label="编辑器快捷栏">
+                <div class="ag-code-toolbar ag-thin-scroll" role="toolbar" aria-label={t('编辑器快捷栏')}>
                     {!readOnly && !disabled ? (
                         <>
                             <Button
                                 size="sm"
                                 variant="secondary"
-                                title="向右缩进 2 空格 (Tab)"
+                                title={t('向右缩进 2 空格 (Tab)')}
                                 onClick={indentSelection}
                             >
-                                缩进
+                                {t('缩进')}
                             </Button>
                             <Button
                                 size="sm"
                                 variant="secondary"
-                                title="向左反缩进 (Shift+Tab)"
+                                title={t('向左反缩进 (Shift+Tab)')}
                                 onClick={outdentSelection}
                             >
-                                反缩进
+                                {t('反缩进')}
                             </Button>
                             {snippets.map((snippet) => (
                                 <Button
@@ -345,19 +377,19 @@ export function CodeEditor({
                         size="sm"
                         variant="ghost"
                         icon={copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                        title="复制内容"
+                        title={t('复制内容')}
                         onClick={() => void handleCopy()}
                     >
-                        {copied ? '已复制' : '复制'}
+                        {copied ? t('已复制') : t('复制')}
                     </Button>
                     <Button
                         size="sm"
                         variant="ghost"
                         icon={<IconKeyboard size={14} />}
-                        title="收起移动键盘"
+                        title={t('收起移动键盘')}
                         onClick={handleCollapseKeyboard}
                     >
-                        收起键盘
+                        {t('收起键盘')}
                     </Button>
                 </div>
             ) : null}
@@ -374,7 +406,7 @@ export function CodeEditor({
                     spellcheck={false}
                     autocapitalize="off"
                     autocomplete="off"
-                    aria-label={ariaLabel ?? label ?? '代码编辑区'}
+                    aria-label={ariaLabel ?? label ?? t('代码编辑区')}
                     class={
                         highlightLang
                             ? 'ag-code-textarea ag-code-textarea-hl ag-thin-scroll'

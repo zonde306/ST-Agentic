@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
+import { useI18n } from '../i18n';
 import { IconArrowDown, IconArrowUp, IconFold, IconUnfold } from './Icons';
 
 export type DiffViewerLineType = 'ctx' | 'add' | 'del';
@@ -281,6 +282,7 @@ export function DiffViewer({
     defaultShowAll = false,
     class: className,
 }: DiffViewerProps) {
+    const { t } = useI18n();
     const [showAll, setShowAll] = useState<boolean>(defaultShowAll);
     const [revealState, setRevealState] = useState<RevealState>({ source: lines, reveals: {} });
     // Derived reset: a new `lines` array (new revision / new file) discards stale gap reveals.
@@ -347,9 +349,9 @@ export function DiffViewer({
             ? `${firstHidden.newNo ?? firstHidden.oldNo}-${lastHidden.newNo ?? lastHidden.oldNo}`
             : '';
         const small = hidden <= expandStep;
-        const allLabel = `展开全部 ${hidden} 行`;
-        const upLabel = `向上展开 ${expandStep} 行`;
-        const downLabel = `向下展开 ${expandStep} 行`;
+        const allLabel = t('展开全部 {count} 行', { count: hidden });
+        const upLabel = t('向上展开 {count} 行', { count: expandStep });
+        const downLabel = t('向下展开 {count} 行', { count: expandStep });
         const expandAll = () => expandDown(seg.gapStart, hidden);
 
         let buttons: ComponentChildren;
@@ -403,9 +405,11 @@ export function DiffViewer({
                     onClick={expandAll}
                 >
                     <span class="ag-diffv-gap-dots" aria-hidden="true">···</span>
-                    <span>{hidden} 行未更改</span>
+                    <span>{t('{count} 行未更改', { count: hidden })}</span>
                     {rangeLabel ? (
-                        <span class="ag-diffv-gap-range">第 {rangeLabel} 行</span>
+                        <span class="ag-diffv-gap-range">
+                            {t('第 {range} 行', { range: rangeLabel })}
+                        </span>
                     ) : null}
                 </button>
             </div>
@@ -427,7 +431,9 @@ export function DiffViewer({
                         <span class="ag-diffv-stat-del">-{stats.removed}</span>
                         <StatBlocks added={stats.added} removed={stats.removed} />
                         {stats.hunks > 0 ? (
-                            <span class="ag-diffv-stat-hunks">{stats.hunks} 处更改</span>
+                            <span class="ag-diffv-stat-hunks">
+                                {t('{count} 处更改', { count: stats.hunks })}
+                            </span>
                         ) : null}
                     </div>
                     <div class="ag-diffv-toolbar-actions">
@@ -438,14 +444,18 @@ export function DiffViewer({
                                 class="ag-diffv-toggle"
                                 aria-pressed={showAll}
                                 data-diff-toggle-all="true"
-                                title={showAll ? '折叠未更改的行，只显示更改及上下文' : '展开所有未更改的行'}
+                                title={
+                                    showAll
+                                        ? t('折叠未更改的行，只显示更改及上下文')
+                                        : t('展开所有未更改的行')
+                                }
                                 onClick={() => {
                                     setShowAll((prev) => !prev);
                                     setRevealState({ source: lines, reveals: {} });
                                 }}
                             >
                                 {showAll ? <IconFold size={12} /> : <IconUnfold size={12} />}
-                                <span>{showAll ? '仅看更改' : '展开全部'}</span>
+                                <span>{showAll ? t('仅看更改') : t('展开全部')}</span>
                             </button>
                         ) : null}
                     </div>

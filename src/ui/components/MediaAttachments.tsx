@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'preact/hooks';
 import type { MediaAttachment, MediaAttachmentType } from '@/core/types';
+import { useI18n } from '../i18n';
 import { Button, ShadowModal } from './CommonControls';
 import { IconDownload, IconFileText, IconMaximize } from './Icons';
 
@@ -193,6 +194,7 @@ export function MediaAttachmentGallery({
     onPreviewImage,
     contextId,
 }: MediaAttachmentGalleryProps) {
+    const { t } = useI18n();
     const [lightbox, setLightbox] = useState<LightboxState | null>(null);
 
     const openImagePreview = useCallback(
@@ -275,8 +277,8 @@ export function MediaAttachmentGallery({
                                     type="button"
                                     class="ag-media-img-trigger"
                                     data-media-preview-btn={index}
-                                    aria-label={`放大预览图片 ${filename}`}
-                                    title={`点击放大预览：${filename}`}
+                                    aria-label={t('放大预览图片 {filename}', { filename })}
+                                    title={t('点击放大预览：{filename}', { filename })}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         openImagePreview(item, safeUrl, filename);
@@ -301,8 +303,8 @@ export function MediaAttachmentGallery({
                                             type="button"
                                             class="ag-media-action-btn"
                                             data-media-zoom-btn={index}
-                                            aria-label={`放大查看 ${filename}`}
-                                            title="放大查看"
+                                            aria-label={t('放大查看 {filename}', { filename })}
+                                            title={t('放大查看')}
                                             onClick={(e) => {
                                                 e.stopPropagation();
                                                 openImagePreview(item, safeUrl, filename);
@@ -315,8 +317,8 @@ export function MediaAttachmentGallery({
                                             {...downloadProps}
                                             class="ag-media-action-btn"
                                             data-media-download-btn={index}
-                                            aria-label={`下载 ${filename}`}
-                                            title={`下载 ${filename}`}
+                                            aria-label={t('下载 {filename}', { filename })}
+                                            title={t('下载 {filename}', { filename })}
                                             onClick={(e) => e.stopPropagation()}
                                         >
                                             <IconDownload size={15} />
@@ -356,8 +358,8 @@ export function MediaAttachmentGallery({
                                             {...downloadProps}
                                             class="ag-media-action-btn"
                                             data-media-download-btn={index}
-                                            aria-label={`下载音频 ${filename}`}
-                                            title={`下载 ${filename}`}
+                                            aria-label={t('下载音频 {filename}', { filename })}
+                                            title={t('下载 {filename}', { filename })}
                                             onClick={(e) => e.stopPropagation()}
                                         >
                                             <IconDownload size={15} />
@@ -412,8 +414,8 @@ export function MediaAttachmentGallery({
                                             {...downloadProps}
                                             class="ag-media-action-btn"
                                             data-media-download-btn={index}
-                                            aria-label={`下载视频 ${filename}`}
-                                            title={`下载 ${filename}`}
+                                            aria-label={t('下载视频 {filename}', { filename })}
+                                            title={t('下载 {filename}', { filename })}
                                             onClick={(e) => e.stopPropagation()}
                                         >
                                             <IconDownload size={15} />
@@ -450,8 +452,8 @@ export function MediaAttachmentGallery({
                                         {...downloadProps}
                                         class="ag-media-action-btn"
                                         data-media-download-btn={index}
-                                        aria-label={`下载文件 ${filename}`}
-                                        title={`下载 ${filename}`}
+                                        aria-label={t('下载文件 {filename}', { filename })}
+                                        title={t('下载 {filename}', { filename })}
                                         onClick={(e) => e.stopPropagation()}
                                     >
                                         <IconDownload size={15} />
@@ -465,7 +467,11 @@ export function MediaAttachmentGallery({
 
             <ShadowModal
                 open={lightbox !== null}
-                title={lightbox ? `图片预览 · ${lightbox.filename}` : '图片预览'}
+                title={
+                    lightbox
+                        ? t('图片预览 · {filename}', { filename: lightbox.filename })
+                        : t('图片预览')
+                }
                 maxWidth="820px"
                 onClose={() => setLightbox(null)}
                 footer={
@@ -483,14 +489,14 @@ export function MediaAttachmentGallery({
                                 <span class="ag-btn-icon" aria-hidden="true">
                                     <IconDownload size={14} />
                                 </span>
-                                <span class="ag-btn-label">下载原图</span>
+                                <span class="ag-btn-label">{t('下载原图')}</span>
                             </a>
                             <Button
                                 variant="primary"
                                 size="sm"
                                 onClick={() => setLightbox(null)}
                             >
-                                关闭
+                                {t('关闭窗口')}
                             </Button>
                         </div>
                     ) : null

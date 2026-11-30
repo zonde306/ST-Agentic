@@ -14,6 +14,7 @@ import {
     IconExport,
     IconImport,
 } from '../components/Icons';
+import { useI18n } from '../i18n';
 import {
     type ActiveModalState,
     type EmbeddedCardStatus,
@@ -39,6 +40,7 @@ function downloadTextFile(filename: string, text: string): void {
 }
 
 function ImportManagerBody() {
+    const { t } = useI18n();
     const store = useAppStoreInstance();
     const settings = useAppStore((state) => state.settings);
     const activePreset = settings.presets[settings.currentPresetId];
@@ -79,11 +81,11 @@ function ImportManagerBody() {
                 if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
                     await navigator.clipboard.writeText(exported);
                 }
-                store.pushToast('已复制脱敏预设 JSON（已强制剥离 apiKey）', 'success');
+                store.pushToast(t('已复制脱敏预设 JSON（已强制剥离 apiKey）'), 'success');
             } else {
                 const safeName = (activePreset?.name || 'agentic-preset').replace(/[^\w.-]+/g, '_');
                 downloadTextFile(`${safeName}.json`, exported);
-                store.pushToast('已导出脱敏预设 JSON 文件（已强制剥离 apiKey）', 'success');
+                store.pushToast(t('已导出脱敏预设 JSON 文件（已强制剥离 apiKey）'), 'success');
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
@@ -95,7 +97,7 @@ function ImportManagerBody() {
 
     const runImportFromText = async (rawText: string) => {
         if (!rawText.trim()) {
-            setErrorText('请先选择 JSON 文件或粘贴预设/配置内容');
+            setErrorText(t('请先选择 JSON 文件或粘贴预设/配置内容'));
             return;
         }
         try {
@@ -126,7 +128,7 @@ function ImportManagerBody() {
             if (result.report) {
                 store.openModal({
                     kind: 'migration_report',
-                    title: '导入与迁移报告',
+                    title: t('导入与迁移报告'),
                     report: result.report,
                     summary: result.message,
                 });
@@ -135,8 +137,8 @@ function ImportManagerBody() {
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            setErrorText(`导入失败：${msg}`);
-            store.pushToast(`导入失败：${msg}`, 'error');
+            setErrorText(t('导入失败：{error}', { error: msg }));
+            store.pushToast(t('导入失败：{error}', { error: msg }), 'error');
         } finally {
             setBusy(false);
         }
@@ -181,7 +183,7 @@ function ImportManagerBody() {
             if (res.report) {
                 store.openModal({
                     kind: 'migration_report',
-                    title: '角色卡嵌入迁移报告',
+                    title: t('角色卡嵌入迁移报告'),
                     report: res.report,
                     summary: res.message,
                 });
@@ -196,15 +198,17 @@ function ImportManagerBody() {
     return (
         <div class="ag-stack-v">
             <Card
-                title="1. 导出当前预设"
-                subtitle={`当前预设：${activePreset?.name ?? settings.currentPresetId}（导出始终强制剥离 API Key）`}
+                title={t('1. 导出当前预设')}
+                subtitle={t('当前预设：{name}（导出始终强制剥离 API Key）', {
+                    name: activePreset?.name ?? settings.currentPresetId,
+                })}
             >
                 <div class="ag-stack-v">
                     <ToggleSwitch
                         checked={includeConn}
                         onChange={setIncludeConn}
-                        label="附带当前主连接参数"
-                        description="仅导出 Base URL / 模型与采样参数，apiKey 始终置空"
+                        label={t('附带当前主连接参数')}
+                        description={t('仅导出 Base URL / 模型与采样参数，apiKey 始终置空')}
                     />
                     <div class="ag-row-wrap">
                         <Button
@@ -214,7 +218,7 @@ function ImportManagerBody() {
                             icon={<IconExport size={14} />}
                             onClick={() => void handleExportPreset(false)}
                         >
-                            导出预设 JSON
+                            {t('导出预设 JSON')}
                         </Button>
                         <Button
                             variant="secondary"
@@ -223,19 +227,21 @@ function ImportManagerBody() {
                             icon={<IconCopy size={14} />}
                             onClick={() => void handleExportPreset(true)}
                         >
-                            复制到剪贴板
+                            {t('复制到剪贴板')}
                         </Button>
                     </div>
                 </div>
             </Card>
 
             <Card
-                title="2. 导入预设 / 自动迁移"
-                subtitle="自动识别 ST-Agentic、旧版 ST-CustomGeneration 与传统 ST OpenAI 预设"
+                title={t('2. 导入预设 / 自动迁移')}
+                subtitle={t('自动识别 ST-Agentic、旧版 ST-CustomGeneration 与传统 ST OpenAI 预设')}
             >
                 <div class="ag-stack-v">
                     <div class="ag-banner ag-banner-primary">
-                        传统 ST 预设仅提取用户自定义块（relative → prefix，@D0 → tail），自动忽略内置槽位与 @D&gt;=1 深度注入以守护 KV Cache 不变量。
+                        {t(
+                            '传统 ST 预设仅提取用户自定义块（relative → prefix，@D0 → tail），自动忽略内置槽位与 @D>=1 深度注入以守护 KV Cache 不变量。',
+                        )}
                     </div>
                     <input
                         ref={fileInputRef}
@@ -252,7 +258,7 @@ function ImportManagerBody() {
                             icon={<IconImport size={14} />}
                             onClick={() => fileInputRef.current?.click()}
                         >
-                            选择 JSON 文件导入
+                            {t('选择 JSON 文件导入')}
                         </Button>
                         <Button
                             variant="primary"
@@ -261,11 +267,11 @@ function ImportManagerBody() {
                             icon={<IconCheck size={14} />}
                             onClick={() => void runImportFromText(jsonInput)}
                         >
-                            导入粘贴内容
+                            {t('导入粘贴内容')}
                         </Button>
                     </div>
                     <CodeEditor
-                        label="或直接粘贴 JSON"
+                        label={t('或直接粘贴 JSON')}
                         languageHint="json"
                         rows={5}
                         minHeight="120px"
@@ -279,25 +285,25 @@ function ImportManagerBody() {
             </Card>
 
             <Card
-                title="3. 角色卡 PNG 嵌入数据 (embed-card)"
+                title={t('3. 角色卡 PNG 嵌入数据 (embed-card)')}
                 subtitle={
                     cardStatus
-                        ? `当前角色：${cardStatus.characterName}`
-                        : '读取角色卡嵌入状态中...'
+                        ? t('当前角色：{name}', { name: cardStatus.characterName })
+                        : t('读取角色卡嵌入状态中...')
                 }
                 actions={
                     cardStatus?.fromLegacy ? (
-                        <Badge tone="warning">检测到旧版 cg_embed_*</Badge>
+                        <Badge tone="warning">{t('检测到旧版 cg_embed_*')}</Badge>
                     ) : null
                 }
             >
                 <div class="ag-stack-v">
                     <div class="ag-row-wrap">
                         <Badge tone={cardStatus?.hasPresets ? 'success' : 'neutral'}>
-                            内嵌预设：{cardStatus?.presetCount ?? 0}
+                            {t('内嵌预设：{count}', { count: cardStatus?.presetCount ?? 0 })}
                         </Badge>
                         <Badge tone={cardStatus?.hasFiles ? 'success' : 'neutral'}>
-                            内嵌文件：{cardStatus?.fileCount ?? 0}
+                            {t('内嵌文件：{count}', { count: cardStatus?.fileCount ?? 0 })}
                         </Badge>
                     </div>
                     <div class="ag-row-wrap">
@@ -307,7 +313,7 @@ function ImportManagerBody() {
                             disabled={busy}
                             onClick={() => void handleEmbedPreset()}
                         >
-                            关联当前预设到角色卡
+                            {t('关联当前预设到角色卡')}
                         </Button>
                         <Button
                             variant="primary"
@@ -315,7 +321,7 @@ function ImportManagerBody() {
                             disabled={busy || (!cardStatus?.hasPresets && !cardStatus?.hasFiles)}
                             onClick={() => void handleImportCard()}
                         >
-                            从角色卡导入预设与文件
+                            {t('从角色卡导入预设与文件')}
                         </Button>
                     </div>
                 </div>
@@ -329,23 +335,24 @@ function MigrationReportBody({
 }: {
     modal: Extract<ActiveModalState, { kind: 'migration_report' }>;
 }) {
+    const { t } = useI18n();
     const { report, summary } = modal;
     return (
         <div class="ag-stack-v">
             {summary ? <div class="ag-banner ag-banner-success">{summary}</div> : null}
             <div class="ag-row-wrap">
-                <Badge tone="primary">预设：{report.migratedPresets}</Badge>
-                <Badge tone="primary">连接：{report.migratedConnections}</Badge>
-                <Badge tone="primary">智能体：{report.migratedAgents}</Badge>
-                <Badge tone="primary">积木：{report.migratedPromptBlocks}</Badge>
-                <Badge tone="primary">触发器：{report.migratedTriggers}</Badge>
-                <Badge tone="primary">正则：{report.migratedRegexRules}</Badge>
-                <Badge tone="primary">文件：{report.migratedFiles}</Badge>
+                <Badge tone="primary">{t('预设：{count}', { count: report.migratedPresets })}</Badge>
+                <Badge tone="primary">{t('连接：{count}', { count: report.migratedConnections })}</Badge>
+                <Badge tone="primary">{t('智能体：{count}', { count: report.migratedAgents })}</Badge>
+                <Badge tone="primary">{t('积木：{count}', { count: report.migratedPromptBlocks })}</Badge>
+                <Badge tone="primary">{t('触发器：{count}', { count: report.migratedTriggers })}</Badge>
+                <Badge tone="primary">{t('正则：{count}', { count: report.migratedRegexRules })}</Badge>
+                <Badge tone="primary">{t('文件：{count}', { count: report.migratedFiles })}</Badge>
             </div>
 
             {report.skippedItems.length > 0 ? (
                 <div class="ag-banner ag-banner-warning">
-                    <strong>已按缓存安全规则忽略 {report.skippedItems.length} 项：</strong>
+                    <strong>{t('已按缓存安全规则忽略 {count} 项：', { count: report.skippedItems.length })}</strong>
                     <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
                         {report.skippedItems.map((item, idx) => (
                             <li key={`${item.name}_${idx}`}>
@@ -359,7 +366,7 @@ function MigrationReportBody({
 
             {report.warnings.length > 0 ? (
                 <div class="ag-banner ag-banner-primary">
-                    <strong>迁移提示：</strong>
+                    <strong>{t('迁移提示：')}</strong>
                     <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
                         {report.warnings.map((warning, idx) => (
                             <li key={idx}>{warning}</li>
@@ -375,6 +382,7 @@ function MigrationReportBody({
  * Renders the active modal managed by `AppStore.activeModal` strictly inside Shadow DOM.
  */
 export function ActiveAppModal() {
+    const { t } = useI18n();
     const store = useAppStoreInstance();
     const activeModal = useAppStore((state) => state.activeModal);
     const [confirmBusy, setConfirmBusy] = useState(false);
@@ -387,12 +395,12 @@ export function ActiveAppModal() {
         return (
             <ShadowModal
                 open
-                title="导入 / 迁移与角色卡 PNG 嵌入管理"
+                title={t('导入 / 迁移与角色卡 PNG 嵌入管理')}
                 maxWidth="640px"
                 onClose={() => store.closeModal()}
                 footer={
                     <Button variant="secondary" onClick={() => store.closeModal()}>
-                        关闭
+                        {t('关闭窗口')}
                     </Button>
                 }
             >
@@ -410,7 +418,7 @@ export function ActiveAppModal() {
                 onClose={() => store.closeModal()}
                 footer={
                     <Button variant="primary" onClick={() => store.closeModal()}>
-                        确认
+                        {t('确认')}
                     </Button>
                 }
             >
@@ -443,14 +451,14 @@ export function ActiveAppModal() {
                             disabled={confirmBusy}
                             onClick={() => store.closeModal()}
                         >
-                            {activeModal.cancelLabel ?? '取消'}
+                            {activeModal.cancelLabel ?? t('取消')}
                         </Button>
                         <Button
                             variant={activeModal.tone === 'danger' ? 'danger' : 'primary'}
                             loading={confirmBusy}
                             onClick={() => void handleConfirm()}
                         >
-                            {activeModal.confirmLabel ?? '确认'}
+                            {activeModal.confirmLabel ?? t('确认')}
                         </Button>
                     </>
                 }
@@ -469,7 +477,7 @@ export function ActiveAppModal() {
                 onClose={() => store.closeModal()}
                 footer={
                     <Button variant="primary" onClick={() => store.closeModal()}>
-                        知道了
+                        {t('知道了')}
                     </Button>
                 }
             >

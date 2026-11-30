@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useI18n } from '../i18n';
 import { Button, EmptyState } from './CommonControls';
 import { IconArrowLeft } from './Icons';
 
@@ -71,15 +72,19 @@ export function MasterDetailLayout({
     detail,
     detailOpen: controlledDetailOpen,
     onDetailOpenChange,
-    detailTitle = '详情',
-    backLabel = '返回列表',
+    detailTitle,
+    backLabel,
     detailHeaderExtra,
-    emptyDetailTitle = '请选择左侧条目',
+    emptyDetailTitle,
     emptyDetailDescription,
     isMobile: isMobileOverride,
     enableHistoryBack = true,
     className,
 }: MasterDetailLayoutProps) {
+    const { t } = useI18n();
+    const resolvedDetailTitle = detailTitle ?? t('详情');
+    const resolvedBackLabel = backLabel ?? t('返回列表');
+    const resolvedEmptyDetailTitle = emptyDetailTitle ?? t('请选择左侧条目');
     const detectedMobile = useIsMobileViewport();
     const isMobile = isMobileOverride ?? detectedMobile;
 
@@ -186,10 +191,10 @@ export function MasterDetailLayout({
                             onClick={handleBack}
                             className="ag-stack-back-btn"
                         >
-                            {backLabel}
+                            {resolvedBackLabel}
                         </Button>
-                        <div class="ag-stack-title" title={detailTitle}>
-                            {detailTitle}
+                        <div class="ag-stack-title" title={resolvedDetailTitle}>
+                            {resolvedDetailTitle}
                         </div>
                         {detailHeaderExtra ? (
                             <div class="ag-stack-extra">{detailHeaderExtra}</div>
@@ -198,7 +203,7 @@ export function MasterDetailLayout({
                     <div class="ag-stack-body ag-thin-scroll">
                         {detail ?? (
                             <EmptyState
-                                title={emptyDetailTitle}
+                                title={resolvedEmptyDetailTitle}
                                 description={emptyDetailDescription}
                             />
                         )}
@@ -220,7 +225,7 @@ export function MasterDetailLayout({
             <div class="ag-split-detail ag-thin-scroll">
                 {detail ?? (
                     <EmptyState
-                        title={emptyDetailTitle}
+                        title={resolvedEmptyDetailTitle}
                         description={emptyDetailDescription}
                     />
                 )}

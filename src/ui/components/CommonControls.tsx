@@ -1,5 +1,6 @@
 import { type ComponentChildren, Fragment, type TargetedMouseEvent } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useI18n } from '../i18n';
 import type { ToastItem, ToastTone } from '../store/app-store';
 import {
     IconAlertTriangle,
@@ -88,6 +89,7 @@ export function ToggleSwitch({
     disabled = false,
     className,
 }: ToggleSwitchProps) {
+    const { t } = useI18n();
     const handleToggle = () => {
         if (!disabled) {
             onChange(!checked);
@@ -106,7 +108,7 @@ export function ToggleSwitch({
                 type="button"
                 role="switch"
                 aria-checked={checked}
-                aria-label={label ?? 'Toggle switch'}
+                aria-label={label ?? t('开关')}
                 disabled={disabled}
                 class={checked ? 'ag-switch ag-switch-on' : 'ag-switch'}
                 onClick={handleToggle}
@@ -440,9 +442,11 @@ export function ShadowModal({
     onClose,
     footer,
     maxWidth = '560px',
-    closeLabel = '关闭',
+    closeLabel,
     children,
 }: ShadowModalProps) {
+    const { t } = useI18n();
+    const resolvedCloseLabel = closeLabel ?? t('关闭弹窗');
     useEffect(() => {
         if (!open) {
             return;
@@ -486,8 +490,8 @@ export function ShadowModal({
                     <Button
                         variant="ghost"
                         size="sm"
-                        ariaLabel={closeLabel}
-                        title={closeLabel}
+                        ariaLabel={resolvedCloseLabel}
+                        title={resolvedCloseLabel}
                         icon={<IconClose size={16} />}
                         onClick={onClose}
                     />
@@ -653,6 +657,7 @@ export function SplitActionButton({
     menuAriaLabel,
     className,
 }: SplitActionButtonProps) {
+    const { t } = useI18n();
     const [open, setOpen] = useState(false);
     const [floatingPos, setFloatingPos] = useState<{ top: number; left: number } | null>(null);
     const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -661,7 +666,7 @@ export function SplitActionButton({
 
     const isDisabled = disabled || loading;
     const hasMenu = menuItems.length > 0;
-    const resolvedMenuLabel = menuAriaLabel ?? `${label}更多操作`;
+    const resolvedMenuLabel = menuAriaLabel ?? t('{label}更多操作', { label });
 
     useEffect(() => {
         if ((isDisabled || !hasMenu) && open) {
@@ -1013,6 +1018,7 @@ export interface ToastContainerProps {
 }
 
 export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
+    const { t } = useI18n();
     if (toasts.length === 0) {
         return null;
     }
@@ -1040,7 +1046,7 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
                     <button
                         type="button"
                         class="ag-toast-close"
-                        aria-label="关闭通知"
+                        aria-label={t('关闭通知')}
                         onClick={() => onDismiss(toast.id)}
                     >
                         <IconClose size={14} />
@@ -1068,11 +1074,13 @@ export function SearchToggleButton({
     expanded,
     hasQuery = false,
     onToggle,
-    ariaLabel = '搜索',
+    ariaLabel,
     title,
     className,
     buttonRef,
 }: SearchToggleButtonProps) {
+    const { t } = useI18n();
+    const resolvedAriaLabel = ariaLabel ?? t('搜索');
     const classes = [
         'ag-btn',
         'ag-btn-ghost',
@@ -1089,8 +1097,8 @@ export function SearchToggleButton({
             ref={buttonRef}
             type="button"
             class={classes}
-            aria-label={ariaLabel}
-            title={title ?? ariaLabel}
+            aria-label={resolvedAriaLabel}
+            title={title ?? resolvedAriaLabel}
             aria-expanded={expanded}
             data-search-toggle="true"
             onClick={onToggle}
@@ -1123,15 +1131,19 @@ export interface CollapsibleSearchBarProps {
 export function CollapsibleSearchBar({
     value,
     onChange,
-    placeholder = '输入关键词搜索...',
-    ariaLabel = '搜索',
+    placeholder,
+    ariaLabel,
     toggleAriaLabel,
-    clearAriaLabel = '清空并收起搜索',
+    clearAriaLabel,
     expanded,
     onExpandedChange,
     hideToggle = false,
     className,
 }: CollapsibleSearchBarProps) {
+    const { t } = useI18n();
+    const resolvedPlaceholder = placeholder ?? t('输入关键词搜索...');
+    const resolvedAriaLabel = ariaLabel ?? t('搜索');
+    const resolvedClearAriaLabel = clearAriaLabel ?? t('清空并收起搜索');
     const [internalOpen, setInternalOpen] = useState(false);
     const isControlled = expanded !== undefined;
     const rawOpen = isControlled ? expanded : internalOpen;
@@ -1208,7 +1220,7 @@ export function CollapsibleSearchBar({
             <SearchToggleButton
                 expanded={false}
                 hasQuery={false}
-                ariaLabel={toggleAriaLabel ?? ariaLabel}
+                ariaLabel={toggleAriaLabel ?? resolvedAriaLabel}
                 onToggle={handleToggle}
                 buttonRef={(el) => {
                     toggleBtnRef.current = el;
@@ -1226,7 +1238,7 @@ export function CollapsibleSearchBar({
                 <SearchToggleButton
                     expanded
                     hasQuery={value.length > 0}
-                    ariaLabel={toggleAriaLabel ?? ariaLabel}
+                    ariaLabel={toggleAriaLabel ?? resolvedAriaLabel}
                     onToggle={handleToggle}
                     buttonRef={(el) => {
                         toggleBtnRef.current = el;
@@ -1239,16 +1251,16 @@ export function CollapsibleSearchBar({
                     type="search"
                     class="ag-input ag-search-bar-input"
                     value={value}
-                    placeholder={placeholder}
-                    aria-label={ariaLabel}
+                    placeholder={resolvedPlaceholder}
+                    aria-label={resolvedAriaLabel}
                     onInput={(e) => onChange(e.currentTarget.value)}
                     onKeyDown={handleKeyDown}
                 />
                 <button
                     type="button"
                     class="ag-btn ag-btn-ghost ag-btn-sm ag-search-bar-clear"
-                    aria-label={clearAriaLabel}
-                    title={clearAriaLabel}
+                    aria-label={resolvedClearAriaLabel}
+                    title={resolvedClearAriaLabel}
                     data-search-clear="true"
                     onClick={handleClearAndCollapse}
                 >

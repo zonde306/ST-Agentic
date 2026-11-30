@@ -38,6 +38,7 @@ import type {
     UndoRecord,
     WICategory,
 } from '@/core/types';
+import { t } from '../i18n';
 import {
     createMockBackgroundTasks,
     createMockSettings,
@@ -1197,19 +1198,25 @@ export class AppStore {
             if (finalAssistantMsg?.interrupted) {
                 if (finalAssistantMsg.errorCode === 'max_tool_rounds') {
                     this.pushToast(
-                        '已达到单轮工具调用上限，可点击「继续执行」接着运行',
+                        t('已达到单轮工具调用上限，可点击「继续执行」接着运行'),
                         'warning',
                     );
                 } else if (finalAssistantMsg.errorCode === 'length') {
                     this.pushToast(
-                        '输出达到长度上限已截断，可点击「继续生成」接着输出',
+                        t('输出达到长度上限已截断，可点击「继续生成」接着输出'),
                         'warning',
                     );
                 }
             }
         } catch (err) {
             if (!this.disposed && this.assistantChatEpoch === runChatEpoch && !controller.signal.aborted) {
-                this.pushToast(`${errorPrefix}：${formatStoreErrorMessage(err)}`, 'error');
+                this.pushToast(
+                    t('{prefix}：{error}', {
+                        prefix: errorPrefix,
+                        error: formatStoreErrorMessage(err),
+                    }),
+                    'error',
+                );
             }
         } finally {
             if (this.assistantStreamControllers.get(sessionId) === controller) {
@@ -1266,7 +1273,7 @@ export class AppStore {
         }
 
         if (!options?.silentToast && !this.disposed) {
-            this.pushToast('已停止当前助手生成', 'warning');
+            this.pushToast(t('已停止当前助手生成'), 'warning');
         }
     }
 
@@ -1374,11 +1381,14 @@ export class AppStore {
 
         const label =
             runMode === 'takeover'
-                ? '完全接管 (Takeover)'
+                ? t('完全接管 (Takeover)')
                 : runMode === 'companion'
-                    ? '伴生模式 (Companion)'
-                    : '已关闭 (Off)';
-        this.pushToast(`运行模式已切换为：${label}`, runMode === 'off' ? 'warning' : 'success');
+                    ? t('伴生模式 (Companion)')
+                    : t('已关闭 (Off)');
+        this.pushToast(
+            t('运行模式已切换为：{label}', { label }),
+            runMode === 'off' ? 'warning' : 'success',
+        );
     }
 
     async setThemeMode(themeMode: ThemeMode): Promise<void> {
@@ -1406,7 +1416,7 @@ export class AppStore {
         this.setState({ settings: nextSettings });
         await this.persistSettingsSafe(nextSettings);
         const presetName = nextSettings.presets[presetId]?.name ?? presetId;
-        this.pushToast(`已切换预设：${presetName}`, 'success');
+        this.pushToast(t('已切换预设：{name}', { name: presetName }), 'success');
     }
 
     async setCurrentConnection(connectionId: string): Promise<void> {
@@ -1420,7 +1430,7 @@ export class AppStore {
         this.setState({ settings: nextSettings });
         await this.persistSettingsSafe(nextSettings);
         const connName = nextSettings.connections[connectionId]?.name ?? connectionId;
-        this.pushToast(`已切换主连接：${connName}`, 'success');
+        this.pushToast(t('已切换主连接：{name}', { name: connName }), 'success');
     }
 
     async updateSettings(updater: (prev: Settings) => Settings): Promise<Settings> {
@@ -1441,7 +1451,7 @@ export class AppStore {
             await this.services.saveSettings(settings);
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            this.pushToast(`保存设置失败：${msg}`, 'error');
+            this.pushToast(t('保存设置失败：{error}', { error: msg }), 'error');
         }
     }
 
@@ -1562,7 +1572,7 @@ export class AppStore {
                 : task,
         );
         this.setState({ backgroundTasks: nextTasks });
-        this.pushToast('已发送中断信号，仅取消该后台任务', 'warning');
+        this.pushToast(t('已发送中断信号，仅取消该后台任务'), 'warning');
     }
 
     async rerunAfterTurn(
@@ -1597,17 +1607,35 @@ export class AppStore {
                     && t.status === 'error',
             );
             if (newestErrorTrace) {
-                const labelPrefix = options?.label ? `「${options.label}」` : '';
+                const errorDetail = newestErrorTrace.error || t('请查看日志');
                 this.pushToast(
-                    `触发器${labelPrefix}在 #${resolved.messageId}#${resolved.swipeId} 执行失败：${newestErrorTrace.error || '请查看日志'}`,
+                    options?.label
+                        ? t('触发器「{label}」在 #{messageId}#{swipeId} 执行失败：{error}', {
+                              label: options.label,
+                              messageId: resolved.messageId,
+                              swipeId: resolved.swipeId,
+                              error: errorDetail,
+                          })
+                        : t('触发器在 #{messageId}#{swipeId} 执行失败：{error}', {
+                              messageId: resolved.messageId,
+                              swipeId: resolved.swipeId,
+                              error: errorDetail,
+                          }),
                     'error',
                     5000,
                 );
             } else {
                 this.pushToast(
                     options?.label
-                        ? `已重新派发 #${resolved.messageId}#${resolved.swipeId} 的后置触发：${options.label}`
-                        : `已重新派发楼层 #${resolved.messageId}#${resolved.swipeId} 的后置触发任务`,
+                        ? t('已重新派发 #{messageId}#{swipeId} 的后置触发：{label}', {
+                              messageId: resolved.messageId,
+                              swipeId: resolved.swipeId,
+                              label: options.label,
+                          })
+                        : t('已重新派发楼层 #{messageId}#{swipeId} 的后置触发任务', {
+                              messageId: resolved.messageId,
+                              swipeId: resolved.swipeId,
+                          }),
                     'primary',
                 );
             }
@@ -1617,14 +1645,17 @@ export class AppStore {
     async resumeTurn(target?: MessageTarget): Promise<void> {
         const resolved = target ?? this.state.activeTarget;
         if (!this.services.resumeTurn) {
-            this.pushToast('当前运行时不支持断点恢复', 'warning');
+            this.pushToast(t('当前运行时不支持断点恢复'), 'warning');
             return;
         }
         const prevEventCount = this.resumedEventCount;
         await this.services.resumeTurn(resolved);
         if (this.resumedEventCount === prevEventCount) {
             this.pushToast(
-                `已恢复 #${resolved.messageId}#${resolved.swipeId} 的 /output.md 生成`,
+                t('已恢复 #{messageId}#{swipeId} 的 /output.md 生成', {
+                    messageId: resolved.messageId,
+                    swipeId: resolved.swipeId,
+                }),
                 'success',
             );
         }
@@ -1820,7 +1851,10 @@ export class AppStore {
                 }
             }
             this.pushToast(
-                `已恢复 #${event.target.messageId}#${event.target.swipeId} 的 /output.md 生成`,
+                t('已恢复 #{messageId}#{swipeId} 的 /output.md 生成', {
+                    messageId: event.target.messageId,
+                    swipeId: event.target.swipeId,
+                }),
                 'success',
             );
         }

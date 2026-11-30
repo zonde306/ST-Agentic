@@ -42,6 +42,7 @@ import {
     IconTrash,
     IconWrench,
 } from '../components/Icons';
+import { t, useI18n } from '../i18n';
 import {
     AppStore,
     AppStoreProvider,
@@ -186,12 +187,12 @@ function nextThemeMode(current: ThemeMode): ThemeMode {
 
 function themeModeLabel(mode: ThemeMode): string {
     if (mode === 'dark') {
-        return '深色';
+        return t('深色');
     }
     if (mode === 'light') {
-        return '浅色';
+        return t('浅色');
     }
-    return '自动';
+    return t('自动');
 }
 
 function ThemeModeIcon({ mode }: { mode: ThemeMode }) {
@@ -212,6 +213,7 @@ function FallbackConsoleView({
     store: AppStore;
     isMobile: boolean;
 }) {
+    useI18n();
     const state = useAppStore();
     const activePreset = store.getActivePreset();
     const activeConnection = store.getActiveConnection();
@@ -222,49 +224,55 @@ function FallbackConsoleView({
                 <Card
                     title={`${tabMeta.groupLabel} · ${tabMeta.label}`}
                     subtitle={tabMeta.description}
-                    actions={<Badge tone="primary">待注册业务视图 ({tabMeta.id})</Badge>}
+                    actions={<Badge tone="primary">{t('待注册业务视图 ({id})', { id: tabMeta.id })}</Badge>}
                 >
                     <div class="ag-stack-v">
                         <div class="ag-banner ag-banner-primary">
-                            视图模块 <span class="ag-mono">{tabMeta.id}</span> 将由 Wave 3 通过{' '}
-                            <span class="ag-mono">registerConsoleView(&apos;{tabMeta.id}&apos;, Component)</span>{' '}
-                            动态挂载，无需修改 <span class="ag-mono">AgenticAppShell</span>。
+                            {t(
+                                "视图模块 {id} 将由 Wave 3 通过 registerConsoleView('{id}', Component) 动态挂载，无需修改 AgenticAppShell。",
+                                { id: tabMeta.id },
+                            )}
                         </div>
 
                         <div class="ag-grid-3">
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">当前预设</div>
+                                    <div class="ag-field-label">{t('当前预设')}</div>
                                     <div style={{ fontWeight: 600, marginTop: '4px' }}>
                                         {activePreset.name}
                                     </div>
                                     <div class="ag-field-hint">
-                                        {Object.keys(activePreset.agents).length} 个智能体 ·{' '}
-                                        {activePreset.triggers.length} 条自动任务
+                                        {t('{agents} 个智能体 · {triggers} 条自动任务', {
+                                            agents: Object.keys(activePreset.agents).length,
+                                            triggers: activePreset.triggers.length,
+                                        })}
                                     </div>
                                 </div>
                             </div>
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">主连接模型</div>
+                                    <div class="ag-field-label">{t('主连接模型')}</div>
                                     <div style={{ fontWeight: 600, marginTop: '4px' }}>
                                         {activeConnection.name}
                                     </div>
                                     <div class="ag-field-hint ag-mono">
-                                        {activeConnection.model || '(未配置 Model)'}
+                                        {activeConnection.model || t('(未配置 Model)')}
                                     </div>
                                 </div>
                             </div>
 
                             <div class="ag-card">
                                 <div class="ag-card-body">
-                                    <div class="ag-field-label">当前消息进度 / 运行记录</div>
+                                    <div class="ag-field-label">{t('当前消息进度 / 运行记录')}</div>
                                     <div style={{ fontWeight: 600, marginTop: '4px' }} class="ag-mono">
                                         #{state.activeTarget.messageId}#{state.activeTarget.swipeId}
                                     </div>
                                     <div class="ag-field-hint">
-                                        {state.traces.length} 条运行日志 · {state.backgroundTasks.length} 个后台任务
+                                        {t('{traces} 条运行日志 · {tasks} 个后台任务', {
+                                            traces: state.traces.length,
+                                            tasks: state.backgroundTasks.length,
+                                        })}
                                     </div>
                                 </div>
                             </div>
@@ -272,7 +280,7 @@ function FallbackConsoleView({
 
                         {(state.deepLink.messageId !== undefined || state.deepLink.filePath) ? (
                             <div class="ag-banner ag-banner-success">
-                                深链接参数：
+                                {t('深链接参数：')}
                                 {state.deepLink.messageId !== undefined
                                     ? ` messageId=#${state.deepLink.messageId}`
                                     : ''}
@@ -292,19 +300,22 @@ function FallbackConsoleView({
                                 icon={<IconImport size={14} />}
                                 onClick={() => store.openModal({ kind: 'import_manager' })}
                             >
-                                测试导入 / 迁移与角色卡嵌入面板
+                                {t('测试导入 / 迁移与角色卡嵌入面板')}
                             </Button>
                             <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() =>
                                     store.pushToast(
-                                        `当前视图 ${tabMeta.label} 就绪 (${state.resolvedTheme} 主题)`,
+                                        t('当前视图 {label} 就绪 ({theme} 主题)', {
+                                            label: tabMeta.label,
+                                            theme: state.resolvedTheme,
+                                        }),
                                         'primary',
                                     )
                                 }
                             >
-                                测试 Shadow DOM 通知
+                                {t('测试 Shadow DOM 通知')}
                             </Button>
                         </div>
                     </div>
@@ -371,6 +382,7 @@ function downloadShellJson(filename: string, content: string): void {
 }
 
 function AgenticShellInner() {
+    const { locale } = useI18n();
     const store = useAppStoreInstance();
     const ctxMenu = useContextMenuController();
     const isMobile = useIsMobileViewport();
@@ -424,11 +436,11 @@ function AgenticShellInner() {
     const runModeOptions = useMemo(
         () =>
             [
-                { value: 'off', label: '关闭', title: '完全关闭扩展功能' },
-                { value: 'companion', label: '伴生', title: '保留酒馆原生回复，同时运行后台自动任务' },
-                { value: 'takeover', label: '接管', title: '由 ST-Agentic 接管回复生成，开启工具调用与缓存优化' },
+                { value: 'off', label: t('关闭'), title: t('完全关闭扩展功能') },
+                { value: 'companion', label: t('伴生'), title: t('保留酒馆原生回复，同时运行后台自动任务') },
+                { value: 'takeover', label: t('接管'), title: t('由 ST-Agentic 接管回复生成，开启工具调用与缓存优化') },
             ] as const,
-        [],
+        [locale],
     );
 
     const activeConnection = useMemo(() => resolveConnection(settings), [settings]);
@@ -436,12 +448,12 @@ function AgenticShellInner() {
 
     const connectionCtxMenuProps = useContextMenuTrigger(
         () => ({
-            ariaLabel: '主 API 连接快捷菜单',
-            headerLabel: `连接：${activeConnection.name}`,
+            ariaLabel: t('主 API 连接快捷菜单'),
+            headerLabel: t('连接：{name}', { name: activeConnection.name }),
             items: [
                 {
                     id: 'test_conn',
-                    label: '测试当前连接',
+                    label: t('测试当前连接'),
                     icon: <IconPlay size={14} />,
                     onSelect: () => {
                         void store.services
@@ -451,7 +463,9 @@ function AgenticShellInner() {
                             })
                             .catch((err) => {
                                 store.pushToast(
-                                    `连通测试失败：${err instanceof Error ? err.message : String(err)}`,
+                                    t('连通测试失败：{error}', {
+                                        error: err instanceof Error ? err.message : String(err),
+                                    }),
                                     'error',
                                 );
                             });
@@ -459,13 +473,15 @@ function AgenticShellInner() {
                 },
                 {
                     id: 'copy_model',
-                    label: '复制当前模型名称',
+                    label: t('复制当前模型名称'),
                     icon: <IconCopy size={14} />,
                     disabled: !activeConnection.model?.trim(),
                     onSelect: () => {
                         void copyShellText(activeConnection.model).then((ok) => {
                             store.pushToast(
-                                ok ? `已复制模型名：${activeConnection.model}` : '剪贴板不可用',
+                                ok
+                                    ? t('已复制模型名：{model}', { model: activeConnection.model })
+                                    : t('剪贴板不可用'),
                                 ok ? 'success' : 'warning',
                             );
                         });
@@ -473,7 +489,7 @@ function AgenticShellInner() {
                 },
                 {
                     id: 'open_connections',
-                    label: '打开 API 连接管理',
+                    label: t('打开 API 连接管理'),
                     icon: <IconPlug size={14} />,
                     separatorBefore: true,
                     onSelect: () => {
@@ -487,12 +503,12 @@ function AgenticShellInner() {
 
     const presetCtxMenuProps = useContextMenuTrigger(
         () => ({
-            ariaLabel: '当前预设快捷菜单',
-            headerLabel: `预设：${activePreset.name}`,
+            ariaLabel: t('当前预设快捷菜单'),
+            headerLabel: t('预设：{name}', { name: activePreset.name }),
             items: [
                 {
                     id: 'open_prompts',
-                    label: '打开预设与提示词管理',
+                    label: t('打开预设与提示词管理'),
                     icon: <IconLayers size={14} />,
                     onSelect: () => {
                         store.openConsole('prompts');
@@ -500,14 +516,14 @@ function AgenticShellInner() {
                 },
                 {
                     id: 'duplicate_preset',
-                    label: '复制当前预设（创建副本）',
+                    label: t('复制当前预设（创建副本）'),
                     icon: <IconCopy size={14} />,
                     onSelect: () => {
                         const copyId = allocateShellUniqueId(
                             `${activePreset.id}_copy`,
                             Object.keys(store.getSnapshot().settings.presets),
                         );
-                        const copyName = `${activePreset.name} (副本)`;
+                        const copyName = t('{name} (副本)', { name: activePreset.name });
                         const duplicated = normalizePreset(
                             {
                                 ...activePreset,
@@ -521,23 +537,23 @@ function AgenticShellInner() {
                             presets: { ...prev.presets, [duplicated.id]: duplicated },
                             currentPresetId: duplicated.id,
                         }));
-                        store.pushToast(`已复制预设：${duplicated.name}`, 'success');
+                        store.pushToast(t('已复制预设：{name}', { name: duplicated.name }), 'success');
                     },
                 },
                 {
                     id: 'export_preset',
-                    label: '导出脱敏预设 JSON',
+                    label: t('导出脱敏预设 JSON'),
                     icon: <IconExport size={14} />,
                     onSelect: () => {
                         const json = JSON.stringify(exportPreset(activePreset), null, 2);
                         const safeName = (activePreset.name || 'agentic-preset').replace(/[^\w.-]+/g, '_');
                         downloadShellJson(`${safeName}.json`, json);
-                        store.pushToast('已导出脱敏预设 JSON（apiKey 已强制剥离）', 'success');
+                        store.pushToast(t('已导出脱敏预设 JSON（apiKey 已强制剥离）'), 'success');
                     },
                 },
                 {
                     id: 'open_import_embed',
-                    label: '打开导入与角色卡嵌入中心',
+                    label: t('打开导入与角色卡嵌入中心'),
                     icon: <IconCreditCard size={14} />,
                     onSelect: () => {
                         store.openModal({ kind: 'import_manager' });
@@ -547,7 +563,7 @@ function AgenticShellInner() {
                     ? [
                           {
                               id: 'clear_caches',
-                              label: '清除所有提示词缓存',
+                              label: t('清除所有提示词缓存'),
                               icon: <IconTrash size={14} />,
                               separatorBefore: true,
                               onSelect: () => {
@@ -556,14 +572,23 @@ function AgenticShellInner() {
                                       .then((res) => {
                                           if (res) {
                                               store.pushToast(
-                                                  `已清除提示词缓存：前缀 ${res.clearedPrefixes} 条 · VFS ${res.clearedVfsCache} 条 · 世界书 ${res.clearedLorebooks} 条`,
+                                                  t(
+                                                      '已清除提示词缓存：前缀 {prefixes} 条 · VFS {vfs} 条 · 世界书 {lorebooks} 条',
+                                                      {
+                                                          prefixes: res.clearedPrefixes,
+                                                          vfs: res.clearedVfsCache,
+                                                          lorebooks: res.clearedLorebooks,
+                                                      },
+                                                  ),
                                                   'success',
                                               );
                                           }
                                       })
                                       .catch((err) => {
                                           store.pushToast(
-                                              `清除缓存失败：${err instanceof Error ? err.message : String(err)}`,
+                                              t('清除缓存失败：{error}', {
+                                                  error: err instanceof Error ? err.message : String(err),
+                                              }),
                                               'error',
                                           );
                                       });
@@ -594,7 +619,7 @@ function AgenticShellInner() {
                     <header class="ag-header">
                         <div
                             class="ag-brand"
-                            title={!isMobile ? '双击切换网页全屏 / 还原窗口' : undefined}
+                            title={!isMobile ? t('双击切换网页全屏 / 还原窗口') : undefined}
                             onDblClick={() => {
                                 if (!isMobile) {
                                     store.toggleMaximized();
@@ -609,7 +634,7 @@ function AgenticShellInner() {
 
                         <div class="ag-header-controls">
                             <SegmentedControl<RunMode>
-                                ariaLabel="运行模式"
+                                ariaLabel={t('运行模式')}
                                 className="ag-runmode"
                                 value={runMode}
                                 options={runModeOptions}
@@ -621,14 +646,14 @@ function AgenticShellInner() {
                             <div class="ag-header-select-wrap">
                                 <label
                                     class="ag-ctx-select"
-                                    title="主 API 连接（右键或长按快捷操作）"
+                                    title={t('主 API 连接（右键或长按快捷操作）')}
                                     {...connectionCtxMenuProps}
                                 >
                                     <span class="ag-ctx-select-icon" aria-hidden="true">
                                         <IconPlug size={15} />
                                     </span>
                                     <SelectInput
-                                        ariaLabel="主 API 连接"
+                                        ariaLabel={t('主 API 连接')}
                                         className="ag-header-select"
                                         value={settings.currentConnectionId}
                                         options={connectionOptions}
@@ -639,14 +664,14 @@ function AgenticShellInner() {
                                 </label>
                                 <label
                                     class="ag-ctx-select"
-                                    title="当前预设（右键或长按快捷操作）"
+                                    title={t('当前预设（右键或长按快捷操作）')}
                                     {...presetCtxMenuProps}
                                 >
                                     <span class="ag-ctx-select-icon" aria-hidden="true">
                                         <IconLayers size={15} />
                                     </span>
                                     <SelectInput
-                                        ariaLabel="当前预设"
+                                        ariaLabel={t('当前预设')}
                                         className="ag-header-select"
                                         value={settings.currentPresetId}
                                         options={presetOptions}
@@ -662,12 +687,12 @@ function AgenticShellInner() {
                                     variant="ghost"
                                     size="sm"
                                     className="ag-header-import-btn"
-                                    ariaLabel="导入、导出与角色卡嵌入"
-                                    title="导入、导出与角色卡嵌入"
+                                    ariaLabel={t('导入、导出与角色卡嵌入')}
+                                    title={t('导入、导出与角色卡嵌入')}
                                     icon={<IconImport size={16} />}
                                     onClick={() => store.openModal({ kind: 'import_manager' })}
                                 >
-                                    导入
+                                    {t('导入')}
                                 </Button>
 
                                 <span class="ag-header-divider" aria-hidden="true" />
@@ -675,8 +700,12 @@ function AgenticShellInner() {
                                 <Button
                                     variant="ghost"
                                     size="sm"
-                                    ariaLabel={`切换主题（当前：${themeModeLabel(themeMode)}）`}
-                                    title={`主题：${themeModeLabel(themeMode)}（点击切换 深色 / 浅色 / 自动）`}
+                                    ariaLabel={t('切换主题（当前：{mode}）', {
+                                        mode: themeModeLabel(themeMode),
+                                    })}
+                                    title={t('主题：{mode}（点击切换 深色 / 浅色 / 自动）', {
+                                        mode: themeModeLabel(themeMode),
+                                    })}
                                     icon={<ThemeModeIcon mode={themeMode} />}
                                     onClick={() => {
                                         void store.setThemeMode(
@@ -689,8 +718,8 @@ function AgenticShellInner() {
                                     <Button
                                         variant="ghost"
                                         size="sm"
-                                        ariaLabel={isMaximized ? '还原窗口' : '网页全屏'}
-                                        title={isMaximized ? '还原窗口' : '网页全屏'}
+                                        ariaLabel={isMaximized ? t('还原窗口') : t('网页全屏')}
+                                        title={isMaximized ? t('还原窗口') : t('网页全屏')}
                                         className="ag-window-toggle-btn"
                                         icon={isMaximized ? <IconMinimize size={16} /> : <IconMaximize size={16} />}
                                         onClick={() => store.toggleMaximized()}
@@ -700,8 +729,8 @@ function AgenticShellInner() {
                                 <Button
                                     variant="ghost"
                                     size="sm"
-                                    ariaLabel="关闭控制台"
-                                    title="关闭控制台"
+                                    ariaLabel={t('关闭控制台')}
+                                    title={t('关闭控制台')}
                                     icon={<IconClose size={17} />}
                                     onClick={() => store.closeConsole()}
                                 />
@@ -710,7 +739,7 @@ function AgenticShellInner() {
                     </header>
 
                     {/* Mobile Horizontal Group Navigation (< 768px) */}
-                    <nav class="ag-mobile-nav ag-mobile-tabs ag-thin-scroll" aria-label="控制台导航">
+                    <nav class="ag-mobile-nav ag-mobile-tabs ag-thin-scroll" aria-label={t('控制台导航')}>
                         {CONSOLE_TABS.map((tab, index) => {
                             const prev = index > 0 ? CONSOLE_TABS[index - 1] : null;
                             const showDivider = prev !== null && prev.group !== tab.group;
@@ -754,7 +783,7 @@ function AgenticShellInner() {
                 <aside
                     id="ag-sidebar"
                     class="ag-sidebar ag-thin-scroll"
-                    aria-label="功能模块"
+                    aria-label={t('功能模块')}
                     data-collapsed={sidebarCollapsed ? 'true' : 'false'}
                 >
                     {CONSOLE_TAB_GROUPS.map((group) => (
@@ -809,7 +838,7 @@ function AgenticShellInner() {
                             class="ag-nav-item ag-sidebar-toggle"
                             aria-controls="ag-sidebar"
                             aria-expanded={sidebarCollapsed ? 'false' : 'true'}
-                            title={sidebarCollapsed ? '展开侧栏' : '收起为图标栏'}
+                            title={sidebarCollapsed ? t('展开侧栏') : t('收起为图标栏')}
                             onClick={toggleSidebarCollapsed}
                         >
                             <span class="ag-nav-item-icon">
@@ -821,7 +850,7 @@ function AgenticShellInner() {
                             </span>
                             <span class="ag-nav-item-text">
                                 <span class="ag-nav-item-label">
-                                    {sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+                                    {sidebarCollapsed ? t('展开侧栏') : t('收起侧栏')}
                                 </span>
                             </span>
                         </button>
