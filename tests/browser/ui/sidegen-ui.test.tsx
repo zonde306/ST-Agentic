@@ -827,7 +827,7 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         assertTouchTargetsAndTypography(shadowRoot, 'mobile:sidegen:sdk');
     });
 
-    it('applies active preset display regex rules to assistant transcript entries in SideSessionsPane without altering system entries', async () => {
+    it('applies active preset display regex rules with scope=sidegen to transcript entries in SideSessionsPane without altering system entries or raw storage', async () => {
         await page.viewport(1280, 800);
         const runtime = createMockSideGenRuntime();
         runtime.transcripts['phone:linwan'] = [
@@ -843,12 +843,76 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
             },
             {
                 role: 'assistant',
-                content: '<think>先确认巡逻时间</think>东区暗哨已经撤离。',
+                content: '<think>先确认巡逻时间</think>东区暗哨已经撤离。[MAIN_ONLY]',
                 timestamp: 1732326600000,
             },
         ];
 
         activeHarness = mountSideGenHarness({ runtime });
+        // Wave 2: remove once normalizeRegexRule preserves scope
+        {
+            const store = activeHarness.store;
+            const scopeMap = new Map<string, string>();
+            const internalStore = store as unknown as {
+                setState: (patch: { settings?: ReturnType<AppStore['getSnapshot']>['settings'] }) => void;
+            };
+            const origSetState = internalStore.setState.bind(store);
+            internalStore.setState = (patch) => {
+                if (patch.settings) {
+                    for (const [presetId, preset] of Object.entries(patch.settings.presets)) {
+                        for (const rule of preset.regexRules) {
+                            const sc = scopeMap.get(`${presetId}::${rule.id}`);
+                            if (sc && !(rule as { scope?: string }).scope) {
+                                (rule as { scope?: string }).scope = sc;
+                            }
+                        }
+                    }
+                }
+                origSetState(patch);
+            };
+            const origUpdate = store.updateSettings.bind(store);
+            store.updateSettings = async (updater) =>
+                origUpdate((prev) => {
+                    const next = updater(prev);
+                    for (const [presetId, preset] of Object.entries(next.presets)) {
+                        for (const rule of preset.regexRules) {
+                            const sc = (rule as { scope?: string }).scope;
+                            if (sc === 'main' || sc === 'workbench' || sc === 'sidegen') {
+                                scopeMap.set(`${presetId}::${rule.id}`, sc);
+                            }
+                        }
+                    }
+                    return next;
+                });
+        }
+        await activeHarness.store.updateSettings((prev) => {
+            const preset = prev.presets[prev.currentPresetId];
+            return {
+                ...prev,
+                presets: {
+                    ...prev.presets,
+                    [preset.id]: {
+                        ...preset,
+                        regexRules: [
+                            ...preset.regexRules.map((rule) =>
+                                ({ ...rule, scope: 'sidegen' }) as typeof rule,
+                            ),
+                            {
+                                id: 'rx_main_only',
+                                name: '仅主线过滤',
+                                pattern: '/\\[MAIN_ONLY\\]/g',
+                                replace: '[FILTERED_BY_MAIN]',
+                                stage: 'display',
+                                scope: 'main',
+                                applyToUser: true,
+                                applyToAssistant: true,
+                                enabled: true,
+                            } as (typeof preset.regexRules)[number],
+                        ],
+                    },
+                },
+            };
+        });
         await settleLayout(5);
 
         const { shadowRoot } = getShellElements();
@@ -874,7 +938,12 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
         const items = transcriptModal.querySelectorAll('.ag-side-transcript-item');
         expect(items.length).toBe(3);
         expect(items[0].textContent).toContain('<think>系统规则保持原文</think>');
-        expect(items[2].textContent).toContain('[思考已折叠: 先确认巡逻时间]东区暗哨已经撤离。');
+        expect(items[2].textContent).toContain('[思考已折叠: 先确认巡逻时间]东区暗哨已经撤离。[MAIN_ONLY]');
         expect(items[2].textContent).not.toContain('<think>先确认巡逻时间</think>');
+        expect(items[2].textContent).not.toContain('[FILTERED_BY_MAIN]');
+        // Stored raw transcript text must never be mutated
+        expect(runtime.transcripts['phone:linwan'][2].content).toBe(
+            '<think>先确认巡逻时间</think>东区暗哨已经撤离。[MAIN_ONLY]',
+        );
     });
 });

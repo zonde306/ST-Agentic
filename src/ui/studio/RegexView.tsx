@@ -9,6 +9,7 @@ import {
     applyRegexRulesWithReport,
     compileRegexPattern,
     type CompiledRegexResult,
+    type RegexExecutionOptions,
     type RegexSender,
     ruleMatchesStage,
     shouldApplyRegexRule,
@@ -124,6 +125,34 @@ function collectHighlightSegments(
 
 const ALL_REGEX_STAGES: readonly RegexStage[] = ['display', 'ingest', 'lore_read', 'compact'];
 
+type RegexScopeLocal = 'main' | 'workbench' | 'sidegen';
+type ScopedRegexRule = RegexRule & { scope?: RegexScopeLocal };
+type ScopedRegexExecutionOptions = RegexExecutionOptions & { scope?: RegexScopeLocal };
+
+const REGEX_SCOPE_OPTIONS: ReadonlyArray<{ value: RegexScopeLocal; label: string }> = [
+    { value: 'main', label: '主线对话 (main)' },
+    { value: 'workbench', label: '工作台(助手) (workbench)' },
+    { value: 'sidegen', label: '支线对话 (sidegen)' },
+];
+
+function getRuleScope(rule: RegexRule): RegexScopeLocal {
+    const raw = (rule as ScopedRegexRule).scope;
+    if (raw === 'workbench' || raw === 'sidegen' || raw === 'main') {
+        return raw;
+    }
+    return 'main';
+}
+
+function scopeShortLabel(scope: RegexScopeLocal): string {
+    if (scope === 'workbench') {
+        return '工作台(助手)';
+    }
+    if (scope === 'sidegen') {
+        return '支线对话';
+    }
+    return '主线对话';
+}
+
 interface RegexStageMeta {
     value: RegexStage;
     label: string;
@@ -205,6 +234,7 @@ interface RegexLiveComparisonProps {
     allRules: readonly RegexRule[];
     sampleText: string;
     previewStage: RegexStage;
+    previewScope: RegexScopeLocal;
     sender: RegexSender;
     previewMode: 'single' | 'stage_pipeline';
 }
@@ -214,6 +244,7 @@ function RegexLiveComparison({
     allRules,
     sampleText,
     previewStage,
+    previewScope,
     sender,
     previewMode,
 }: RegexLiveComparisonProps) {
@@ -227,12 +258,20 @@ function RegexLiveComparison({
         [compiled, sampleText],
     );
 
+    const ruleScope = getRuleScope(rule);
     const matchesSelectedStage = ruleMatchesStage(rule, previewStage);
-    const wouldRunInPipeline = shouldApplyRegexRule(rule, previewStage, sender);
+    const matchesSelectedScope = previewStage === 'lore_read' || ruleScope === previewScope;
+    const wouldRunInPipeline =
+        shouldApplyRegexRule(rule, previewStage, sender) && matchesSelectedScope;
 
     const effectiveRules = useMemo(
-        () => allRules.map((item) => (item.id === rule.id ? rule : item)),
-        [allRules, rule],
+        () =>
+            allRules
+                .map((item) => (item.id === rule.id ? rule : item))
+                .filter(
+                    (item) => previewStage === 'lore_read' || getRuleScope(item) === previewScope,
+                ),
+        [allRules, previewScope, previewStage, rule],
     );
 
     const pipelineReport = useMemo(() => {
@@ -242,8 +281,9 @@ function RegexLiveComparison({
         return applyRegexRulesWithReport(sampleText, effectiveRules, {
             stage: previewStage,
             sender,
-        });
-    }, [effectiveRules, previewMode, previewStage, sampleText, sender]);
+            scope: previewScope,
+        } as ScopedRegexExecutionOptions);
+    }, [effectiveRules, previewMode, previewScope, previewStage, sampleText, sender]);
 
     const outputText =
         previewMode === 'stage_pipeline' && pipelineReport
@@ -251,6 +291,7 @@ function RegexLiveComparison({
             : singleResult.output;
 
     const previewStageName = stageLabel(previewStage);
+    const previewScopeName = scopeShortLabel(previewScope);
     const previewSenderName = senderLabel(sender);
 
     return (
@@ -267,10 +308,14 @@ function RegexLiveComparison({
                 )}
                 <Badge tone={wouldRunInPipeline ? 'primary' : 'warning'}>
                     {wouldRunInPipeline
-                        ? `当前「${previewStageName} · ${previewSenderName}」生效`
+                        ? previewStage === 'lore_read'
+                            ? `当前「${previewStageName} · ${previewSenderName}」生效`
+                            : `当前「${previewStageName} · ${previewScopeName} · ${previewSenderName}」生效`
                         : !matchesSelectedStage
                             ? `当前规则未勾选「${previewStageName}」阶段`
-                            : `当前「${previewStageName} · ${previewSenderName}」不触发（受启用或来源开关过滤）`}
+                            : !matchesSelectedScope
+                                ? `当前规则生效场景为「${scopeShortLabel(ruleScope)}」，不在「${previewScopeName}」触发`
+                                : `当前「${previewStageName} · ${previewSenderName}」不触发（受启用或来源开关过滤）`}
                 </Badge>
                 {compiled.ok && compiled.isLiteral ? (
                     <Badge tone="neutral">纯文本字面匹配</Badge>
@@ -313,7 +358,9 @@ function RegexLiveComparison({
                 <div style={{ minWidth: 0 }}>
                     <div class="ag-field-label" style={{ marginBottom: '6px' }}>
                         {previewMode === 'stage_pipeline'
-                            ? `阶段管线串联输出（${previewStageName}）`
+                            ? previewStage === 'lore_read'
+                                ? `阶段管线串联输出（${previewStageName}）`
+                                : `阶段管线串联输出（${previewStageName}） · ${previewScopeName}`
                             : '单条规则替换后输出'}
                     </div>
                     <pre
@@ -398,6 +445,10 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         const firstRule = activePreset.regexRules[0];
         return firstRule ? getRuleStages(firstRule)[0] : 'display';
     });
+    const [previewScope, setPreviewScope] = useState<RegexScopeLocal>(() => {
+        const firstRule = activePreset.regexRules[0];
+        return firstRule ? getRuleScope(firstRule) : 'main';
+    });
     const [sender, setSender] = useState<RegexSender>('assistant');
     const [previewMode, setPreviewMode] = useState<'single' | 'stage_pipeline'>('single');
 
@@ -430,6 +481,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         }
         const primaryStage = getRuleStages(activeRule)[0];
         setPreviewStage(primaryStage);
+        setPreviewScope(getRuleScope(activeRule));
         if (primaryStage === 'lore_read') {
             setSender('lore');
         } else {
@@ -488,12 +540,13 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
             activePreset.regexRules.map((r) => r.id),
             'regex',
         );
-        const created: RegexRule = {
+        const created: ScopedRegexRule = {
             id,
             name: `新正则规则 ${activePreset.regexRules.length + 1}`,
             pattern: '/<!--([\\s\\S]*?)-->/g',
             replace: '',
             stage: 'display',
+            scope: 'main',
             applyToUser: false,
             applyToAssistant: true,
             enabled: true,
@@ -576,7 +629,16 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                         ? allocateUniqueId(normalized.id, usedIds, 'regex')
                         : normalized.id;
                     usedIds.add(uniqueId);
-                    return { ...normalized, id: uniqueId };
+                    const rawScope = item.scope;
+                    const validScope: RegexScopeLocal | undefined =
+                        rawScope === 'main' || rawScope === 'workbench' || rawScope === 'sidegen'
+                            ? rawScope
+                            : undefined;
+                    return {
+                        ...normalized,
+                        id: uniqueId,
+                        ...(validScope ? { scope: validScope } : {}),
+                    } as ScopedRegexRule;
                 });
 
             if (imported.length === 0) {
@@ -915,6 +977,11 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         style={{ gap: '4px' }}
                                         title={stages.map((s) => `${stageLabel(s)} (${s})`).join('、')}
                                     >
+                                        {getRuleScope(rule) !== 'main' ? (
+                                            <Badge tone="primary">
+                                                {scopeShortLabel(getRuleScope(rule))}
+                                            </Badge>
+                                        ) : null}
                                         {shownStages.map((s) => (
                                             <Badge key={s} tone={stageTone(s)}>
                                                 {stageShortLabel(s)}
@@ -984,6 +1051,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
 
     const hasChatStage = activeStages.some((s) => s !== 'lore_read');
     const hasLoreStage = activeStages.includes('lore_read');
+    const activeScope = activeRule ? getRuleScope(activeRule) : 'main';
 
     const detailPane = activeRule && effectivePreviewRule ? (
         <div class="ag-view-scroll ag-thin-scroll">
@@ -992,6 +1060,9 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                     title={
                         <span class="ag-row-wrap">
                             <span>{activeRule.name}</span>
+                            {activeScope !== 'main' ? (
+                                <Badge tone="primary">{scopeShortLabel(activeScope)}</Badge>
+                            ) : null}
                             {activeStages.slice(0, 3).map((s) => (
                                 <Badge key={s} tone={stageTone(s)}>
                                     {stageLabel(s)}
@@ -1094,6 +1165,29 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                     );
                                 })}
                             </div>
+                        </FormField>
+
+                        <FormField
+                            label="生效场景"
+                            htmlFor="regex-scope-select"
+                            hint={
+                                hasLoreStage && !hasChatStage
+                                    ? '世界书读取清洗 (lore_read) 跨场景生效；若同时勾选展示、入库或归档阶段，则按此处所选对话场景生效'
+                                    : '单选生效场景：默认主线对话，也可切换为工作台(助手)或支线对话'
+                            }
+                        >
+                            <SelectInput<RegexScopeLocal>
+                                id="regex-scope-select"
+                                ariaLabel="生效场景"
+                                value={activeScope}
+                                options={REGEX_SCOPE_OPTIONS}
+                                onChange={(nextScope) => {
+                                    mutateActiveRule(
+                                        (r) => ({ ...r, scope: nextScope }) as ScopedRegexRule,
+                                    );
+                                    setPreviewScope(nextScope);
+                                }}
+                            />
                         </FormField>
 
                         <div class="ag-grid-2">
@@ -1203,19 +1297,29 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 />
                             </FormField>
 
-                            <FormField label="模拟消息来源">
-                                <SegmentedControl<RegexSender>
-                                    ariaLabel="模拟消息来源"
-                                    value={sender}
-                                    options={[
-                                        { value: 'assistant', label: '助手回复' },
-                                        { value: 'user', label: '用户消息' },
-                                        { value: 'lore', label: '世界书' },
-                                    ]}
-                                    onChange={setSender}
+                            <FormField label="测试场景" htmlFor="regex-preview-scope-select">
+                                <SelectInput<RegexScopeLocal>
+                                    id="regex-preview-scope-select"
+                                    ariaLabel="测试场景"
+                                    value={previewScope}
+                                    options={REGEX_SCOPE_OPTIONS}
+                                    onChange={setPreviewScope}
                                 />
                             </FormField>
                         </div>
+
+                        <FormField label="模拟消息来源">
+                            <SegmentedControl<RegexSender>
+                                ariaLabel="模拟消息来源"
+                                value={sender}
+                                options={[
+                                    { value: 'assistant', label: '助手回复' },
+                                    { value: 'user', label: '用户消息' },
+                                    { value: 'lore', label: '世界书' },
+                                ]}
+                                onChange={setSender}
+                            />
+                        </FormField>
 
                         <FormField label="测试样本文本">
                             <TextAreaInput
@@ -1233,6 +1337,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             allRules={activePreset.regexRules}
                             sampleText={sampleText}
                             previewStage={previewStage}
+                            previewScope={previewScope}
                             sender={sender}
                             previewMode={previewMode}
                         />

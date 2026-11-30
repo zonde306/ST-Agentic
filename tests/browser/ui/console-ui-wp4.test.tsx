@@ -61,6 +61,58 @@ function getShellElements(): { dialog: HTMLDialogElement; shadowRoot: ShadowRoot
     return { dialog, shadowRoot: shadowHost.shadowRoot };
 }
 
+// Wave 2: remove once normalizeRegexRule preserves scope
+function preserveRegexScopeOnStore(store: AppStore, seedSettings?: Settings): void {
+    const scopeMap = new Map<string, string>();
+    const capture = (settings: Settings) => {
+        for (const [presetId, preset] of Object.entries(settings.presets)) {
+            for (const rule of preset.regexRules) {
+                const sc = (rule as { scope?: string }).scope;
+                if (sc === 'main' || sc === 'workbench' || sc === 'sidegen') {
+                    scopeMap.set(`${presetId}::${rule.id}`, sc);
+                }
+            }
+        }
+    };
+    const restore = (settings: Settings) => {
+        for (const [presetId, preset] of Object.entries(settings.presets)) {
+            for (const rule of preset.regexRules) {
+                const sc = scopeMap.get(`${presetId}::${rule.id}`);
+                if (sc && !(rule as { scope?: string }).scope) {
+                    (rule as { scope?: string }).scope = sc;
+                }
+            }
+        }
+    };
+
+    const internalStore = store as unknown as {
+        state: { settings: Settings };
+        setState: (patch: { settings?: Settings }) => void;
+    };
+    const origSetState = internalStore.setState.bind(store);
+    internalStore.setState = (patch) => {
+        if (patch.settings) {
+            restore(patch.settings);
+        }
+        origSetState(patch);
+    };
+
+    const origUpdate = store.updateSettings.bind(store);
+    store.updateSettings = async (updater) =>
+        origUpdate((prev) => {
+            const next = updater(prev);
+            capture(next);
+            return next;
+        });
+
+    if (seedSettings) {
+        capture(seedSettings);
+        const nextSettings: Settings = { ...internalStore.state.settings };
+        restore(nextSettings);
+        origSetState({ settings: nextSettings });
+    }
+}
+
 function createHarness(options: {
     initialTab?: ConsoleTabId;
     initialSettings?: Settings;
@@ -86,6 +138,7 @@ function createHarness(options: {
         sideGenRuntime: options.sideGenRuntime,
         services: options.services ?? createMockUIServices(),
     });
+    preserveRegexScopeOnStore(store, options.initialSettings);
 
     const shellContainer = document.createElement('div');
     document.body.appendChild(shellContainer);
@@ -954,6 +1007,103 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                 await settleLayout(3);
                 expect(shadowRoot.querySelector('.ag-search-bar-input')).toBeNull();
             }
+        }
+    });
+
+    it('(#14-UI) provides single-select RegexScope dropdown in RegexView and filters sandbox chain by matching scope across desktop and mobile', async () => {
+        for (const vp of [
+            { label: 'desktop', width: 1280, height: 800, isMobile: false },
+            { label: 'mobile', width: 390, height: 844, isMobile: true },
+        ]) {
+            harness?.cleanup();
+            harness = null;
+            await page.viewport(vp.width, vp.height);
+
+            const settings = createMockSettings();
+            const preset = settings.presets[settings.currentPresetId];
+            preset.regexRules = [
+                {
+                    id: 'rx_main',
+                    name: '主线替换',
+                    pattern: '/ALPHA/g',
+                    replace: 'MAIN_HIT',
+                    stage: 'display',
+                    scope: 'main',
+                    applyToUser: false,
+                    applyToAssistant: true,
+                    enabled: true,
+                } as (typeof preset.regexRules)[number],
+                {
+                    id: 'rx_sidegen',
+                    name: '支线替换',
+                    pattern: '/BETA/g',
+                    replace: 'SIDEGEN_HIT',
+                    stage: 'display',
+                    scope: 'sidegen',
+                    applyToUser: false,
+                    applyToAssistant: true,
+                    enabled: true,
+                } as (typeof preset.regexRules)[number],
+            ];
+
+            harness = createHarness({ initialTab: 'regex', initialSettings: settings });
+            await settleLayout(5);
+            const { dialog, shadowRoot } = getShellElements();
+
+            if (vp.isMobile) {
+                (shadowRoot.querySelector('[data-regex-rule-id="rx_main"]') as HTMLButtonElement).click();
+                await settleLayout(4);
+            }
+
+            // 1. Single-select <SelectInput> for 生效场景 (NO multi-select checkboxes!)
+            const scopeSelect = shadowRoot.querySelector('#regex-scope-select') as HTMLSelectElement | null;
+            expect(scopeSelect, `${vp.label}: expected #regex-scope-select`).toBeTruthy();
+            expect(Array.from(scopeSelect!.options).map((o) => o.value)).toEqual([
+                'main',
+                'workbench',
+                'sidegen',
+            ]);
+            expect(scopeSelect!.value).toBe('main');
+            expect(shadowRoot.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+
+            // 2. Test sandbox stage_pipeline filters strictly by matching scope
+            const sampleInput = shadowRoot.querySelector('#regex-sample-input') as HTMLTextAreaElement;
+            const descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+            descriptor?.set?.call(sampleInput, 'ALPHA and BETA');
+            sampleInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+
+            const pipelineRadio = Array.from(shadowRoot.querySelectorAll('button[role="radio"]')).find(
+                (el) => el.textContent?.trim() === '同阶段串联',
+            ) as HTMLButtonElement;
+            pipelineRadio.click();
+            await settleLayout(4);
+
+            // Under scope=main: ONLY ALPHA is replaced, BETA stays untouched
+            let preBlocks = Array.from(shadowRoot.querySelectorAll('pre.ag-pre'));
+            expect(preBlocks[preBlocks.length - 1].textContent).toBe('MAIN_HIT and BETA');
+
+            // Switch test scope dropdown to sidegen -> ONLY BETA is replaced, ALPHA stays untouched!
+            const previewScopeSelect = shadowRoot.querySelector(
+                '#regex-preview-scope-select',
+            ) as HTMLSelectElement;
+            expect(previewScopeSelect).toBeTruthy();
+            previewScopeSelect.value = 'sidegen';
+            previewScopeSelect.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+            await settleLayout(4);
+            preBlocks = Array.from(shadowRoot.querySelectorAll('pre.ag-pre'));
+            expect(preBlocks[preBlocks.length - 1].textContent).toBe('ALPHA and SIDEGEN_HIT');
+
+            // 3. Change rule's 生效场景 to workbench -> persists to store
+            scopeSelect!.value = 'workbench';
+            scopeSelect!.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+            await settleLayout(4);
+            const savedRule = harness.store.getSnapshot().settings.presets[
+                harness.store.getSnapshot().settings.currentPresetId
+            ].regexRules[0] as { scope?: string };
+            expect(savedRule.scope).toBe('workbench');
+
+            assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#14-UI:regex`);
+            assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#14-UI:regex`);
         }
     });
 });

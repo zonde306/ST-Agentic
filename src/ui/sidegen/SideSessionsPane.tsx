@@ -1,8 +1,9 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { resolveActivePreset } from '@/core/config';
-import { applyRegexRules } from '@/core/regex';
+import { applyRegexRules, type RegexExecutionOptions } from '@/core/regex';
 import type {
+    RegexRule,
     SideClueDelivery,
     SideSessionInfo,
     SideSessionScope,
@@ -104,21 +105,29 @@ function roleLabel(role: SideSessionTranscriptEntry['role']): string {
     return 'AI 回复';
 }
 
+type RegexScopeLocal = 'main' | 'workbench' | 'sidegen';
+type ScopedRegexRule = RegexRule & { scope?: RegexScopeLocal };
+type ScopedRegexExecutionOptions = RegexExecutionOptions & { scope?: RegexScopeLocal };
+
 export function SideSessionsPane({ store }: SideSessionsPaneProps) {
     const sideSessions = useSideGenStoreSlice(store, (s) => s.sideSessions);
     const settings = useSideGenStoreSlice(store, (s) => s.settings);
     const activeTarget = useSideGenStoreSlice(store, (s) => s.activeTarget);
     const defaultDelivery = settings.offMainline?.defaultDelivery ?? 'radar_hint';
-    const regexRules = useMemo(
-        () => resolveActivePreset(settings).regexRules,
+    const sidegenDisplayRegexRules = useMemo(
+        () =>
+            resolveActivePreset(settings).regexRules.filter(
+                (rule) => (rule as ScopedRegexRule).scope === 'sidegen',
+            ),
         [settings],
     );
     const formatTranscriptContent = (entry: SideSessionTranscriptEntry): string =>
         entry.role === 'user' || entry.role === 'assistant'
-            ? applyRegexRules(entry.content, regexRules, {
+            ? applyRegexRules(entry.content, sidegenDisplayRegexRules, {
                   stage: 'display',
                   sender: entry.role,
-              })
+                  scope: 'sidegen',
+              } as ScopedRegexExecutionOptions)
             : entry.content;
 
     const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
