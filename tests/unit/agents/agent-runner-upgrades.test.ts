@@ -281,7 +281,7 @@ describe('AgentRunner Wave 2 upgrades', () => {
                 beforeStepIndex: 2,
                 reasoning: '第三轮思考：收尾核对。',
                 content: longFinalSummary,
-                isFinishTurn: false,
+                isFinishTurn: true,
             });
 
             // assistantSummary and outputPreview are synced, untruncated, and NEVER copy /output.md
@@ -1536,6 +1536,251 @@ describe('AgentRunner Wave 2 upgrades', () => {
                 generationAction: 'normal',
                 userInput: '',
             });
+        });
+    });
+
+    describe('#19 Per-round TTFT and actual upstream responseModel telemetry', () => {
+        function createTelemetryTransport(turns: LLMResponse[]): LLMTransport {
+            let idx = 0;
+            return {
+                async complete(): Promise<LLMResponse> {
+                    const next = turns[idx++];
+                    if (!next) {
+                        throw new Error('Telemetry transport exhausted');
+                    }
+                    return canonicalClone(next);
+                },
+                async *stream(): AsyncIterable<LLMStreamChunk> {
+                    const next = turns[idx++];
+                    if (!next) {
+                        throw new Error('Telemetry transport exhausted');
+                    }
+                    const meta = {
+                        ...(next.responseModel ? { responseModel: next.responseModel } : {}),
+                        ...(next.ttftMs !== undefined ? { ttftMs: next.ttftMs } : {}),
+                    };
+                    let emittedMeta = false;
+                    const withMeta = <T extends LLMStreamChunk>(c: T): T => {
+                        if (emittedMeta) {
+                            return c;
+                        }
+                        emittedMeta = true;
+                        return { ...c, ...meta };
+                    };
+                    if (next.reasoningContent) {
+                        yield withMeta({
+                            type: 'reasoning_delta',
+                            reasoningDelta: next.reasoningContent,
+                        });
+                    }
+                    if (next.content) {
+                        yield withMeta({ type: 'text_delta', textDelta: next.content });
+                    }
+                    for (let i = 0; i < next.toolCalls.length; i += 1) {
+                        const tc = next.toolCalls[i];
+                        yield withMeta({
+                            type: 'tool_call_delta',
+                            toolCallIndex: i,
+                            toolCallId: tc.id,
+                            toolName: tc.name,
+                            argumentsDelta: tc.arguments,
+                        });
+                    }
+                    yield { type: 'usage', usage: next.usage };
+                    yield {
+                        type: 'done',
+                        finishReason: next.finishReason ?? 'stop',
+                        ...meta,
+                    };
+                },
+            };
+        }
+
+        it('records roundIndex, ttftMs, and upstream responseModel (with fallback) on ToolStepLog, AssistantRoundLog (including empty finish_turn), and AgentRunTrace', async () => {
+            const bridge = new MemoryHostBridge({
+                identity: { userName: '沈默', charName: '林晚' },
+                chat: [
+                    { id: 0, name: '沈默', isUser: true, mes: '写一段码头场景', swipeId: 0 },
+                    { id: 1, name: '林晚', isUser: false, mes: '', swipeId: 0 },
+                ],
+            });
+            const conn = createDefaultConnection({
+                id: 'conn_primary',
+                model: 'primary-model',
+                stream: false,
+                strictToolLoop: true,
+                roundMaxRetries: 0,
+            });
+            const mainAgent = createDefaultMainAgent({
+                id: 'main',
+                connectionId: conn.id,
+                sessionMode: 'persistent',
+            });
+            const preset = createDefaultPreset({
+                id: 'preset_ttft',
+                mainAgentId: 'main',
+                agents: { main: mainAgent },
+            });
+            const settings = createDefaultSettings({
+                connections: { [conn.id]: conn },
+                currentConnectionId: conn.id,
+                presets: { [preset.id]: preset },
+                currentPresetId: preset.id,
+            });
+
+            const nonStreamTransport = createTelemetryTransport([
+                // Round 0: upstream returns actual routed model + ttftMs
+                {
+                    content: '',
+                    reasoningContent: '先写入正文',
+                    responseModel: 'anthropic/claude-sonnet-4-20250514',
+                    ttftMs: 180,
+                    usage: { inputTokens: 100, cachedTokens: 0, outputTokens: 25 },
+                    finishReason: 'tool_calls',
+                    toolCalls: [
+                        {
+                            id: 'tc_r0',
+                            name: 'write_file',
+                            arguments: JSON.stringify({
+                                path: '/output.md',
+                                content: '【正文】码头雾气渐散。',
+                            }),
+                        },
+                    ],
+                },
+                // Round 1: upstream omits responseModel -> falls back to connection.model ('primary-model');
+                // whitespace-only step_brief + empty content/reasoning STILL locks isFinishTurn: true!
+                {
+                    content: '',
+                    ttftMs: 95,
+                    usage: { inputTokens: 120, cachedTokens: 80, outputTokens: 8 },
+                    finishReason: 'tool_calls',
+                    toolCalls: [
+                        {
+                            id: 'tc_r1_finish',
+                            name: FINISH_TURN_TOOL_NAME,
+                            arguments: JSON.stringify({ step_brief: '   ' }),
+                        },
+                    ],
+                },
+            ]);
+
+            const runner = new AgentRunner({
+                bridge,
+                transport: nonStreamTransport,
+                settings: () => settings,
+                traceLogger: new TraceLogger(),
+            });
+
+            const res = await runner.run({
+                agent: 'main',
+                target: { messageId: 1, swipeId: 0 },
+                phase: 'main_turn',
+                userInput: '写一段码头场景',
+                stream: false,
+            });
+
+            // ToolStepLog carries roundIndex, ttftMs, responseModel from Round 0
+            expect(res.trace.toolSteps).toHaveLength(1);
+            expect(res.trace.toolSteps[0]).toMatchObject({
+                stepIndex: 0,
+                roundIndex: 0,
+                ttftMs: 180,
+                responseModel: 'anthropic/claude-sonnet-4-20250514',
+                toolName: 'write_file',
+            });
+
+            // AssistantRoundLog carries both Round 0 interlude and Round 1 empty finish_turn block
+            expect(res.trace.assistantRounds).toHaveLength(2);
+            expect(res.trace.assistantRounds?.[0]).toMatchObject({
+                roundIndex: 0,
+                beforeStepIndex: 0,
+                reasoning: '先写入正文',
+                isFinishTurn: false,
+                ttftMs: 180,
+                responseModel: 'anthropic/claude-sonnet-4-20250514',
+            });
+            expect(res.trace.assistantRounds?.[1]).toMatchObject({
+                roundIndex: 1,
+                beforeStepIndex: 1,
+                isFinishTurn: true,
+                ttftMs: 95,
+                responseModel: 'primary-model',
+            });
+
+            // Trace.responseModel reflects the latest round's resolved model
+            expect(res.trace.responseModel).toBe('primary-model');
+
+            // Streaming run: captures responseModel & ttftMs from stream chunks into live and final trace
+            const streamTransport = createTelemetryTransport([
+                {
+                    content: '',
+                    responseModel: 'google/gemini-2.5-pro-preview',
+                    ttftMs: 210,
+                    usage: { inputTokens: 100, cachedTokens: 0, outputTokens: 20 },
+                    finishReason: 'tool_calls',
+                    toolCalls: [
+                        {
+                            id: 'tc_s0',
+                            name: 'write_file',
+                            arguments: JSON.stringify({
+                                path: '/output.md',
+                                content: '【流式正文】灯塔亮起。',
+                            }),
+                        },
+                    ],
+                },
+                {
+                    content: '',
+                    responseModel: 'google/gemini-2.5-pro-preview-06-05',
+                    ttftMs: 120,
+                    usage: { inputTokens: 140, cachedTokens: 90, outputTokens: 12 },
+                    finishReason: 'tool_calls',
+                    toolCalls: [
+                        {
+                            id: 'tc_s1_finish',
+                            name: FINISH_TURN_TOOL_NAME,
+                            arguments: JSON.stringify({ step_brief: '完成流式撰写' }),
+                        },
+                    ],
+                },
+            ]);
+            const streamTraceLogger = new TraceLogger();
+            const liveRunningModels: Array<string | undefined> = [];
+            streamTraceLogger.subscribe((ev) => {
+                if (ev.kind === 'trace_recorded' && ev.trace?.status === 'running') {
+                    liveRunningModels.push(ev.trace.responseModel);
+                }
+            });
+            const streamRunner = new AgentRunner({
+                bridge,
+                transport: streamTransport,
+                settings: () => settings,
+                traceLogger: streamTraceLogger,
+            });
+
+            const streamRes = await streamRunner.run({
+                agent: 'main',
+                target: { messageId: 2, swipeId: 0 },
+                phase: 'main_turn',
+                userInput: '继续写灯塔',
+                stream: true,
+            });
+            expect(liveRunningModels).toContain('google/gemini-2.5-pro-preview');
+            expect(streamRes.trace.toolSteps[0]).toMatchObject({
+                roundIndex: 0,
+                ttftMs: 210,
+                responseModel: 'google/gemini-2.5-pro-preview',
+            });
+            const finishRound = streamRes.trace.assistantRounds?.find((r) => r.isFinishTurn);
+            expect(finishRound).toMatchObject({
+                roundIndex: 1,
+                beforeStepIndex: 1,
+                isFinishTurn: true,
+                ttftMs: 120,
+                responseModel: 'google/gemini-2.5-pro-preview-06-05',
+            });
+            expect(streamRes.trace.responseModel).toBe('google/gemini-2.5-pro-preview-06-05');
         });
     });
 });

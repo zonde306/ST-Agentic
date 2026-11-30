@@ -53,6 +53,27 @@ const DEFAULT_RETRY_OPTIONS: Omit<RetryOptions, 'signal'> = {
     jitterRatio: 0.2,
 };
 
+function isContentBearingChunk(chunk: LLMStreamChunk): boolean {
+    if (chunk.type === 'text_delta') {
+        return typeof chunk.textDelta === 'string' && chunk.textDelta.length > 0;
+    }
+    if (chunk.type === 'reasoning_delta') {
+        return typeof chunk.reasoningDelta === 'string' && chunk.reasoningDelta.length > 0;
+    }
+    if (chunk.type === 'tool_call_delta') {
+        return Boolean(
+            chunk.toolCallId
+            || chunk.toolName
+            || (typeof chunk.argumentsDelta === 'string' && chunk.argumentsDelta.length > 0)
+            || chunk.thoughtSignature,
+        );
+    }
+    if (chunk.type === 'media_part') {
+        return Boolean(chunk.mediaPart || chunk.media);
+    }
+    return false;
+}
+
 function computeStreamBackoffDelay(
     error: unknown,
     attempt: number,
@@ -477,6 +498,10 @@ export class FetchLLMTransport implements LLMTransport {
         try {
             for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                 throwIfAborted(request.signal, 'LLM stream request aborted');
+                const attemptStartMs = Date.now();
+                let recordedTtftMs: number | undefined;
+                let observedResponseModel: string | undefined;
+                let ttftEmittedOnContent = false;
 
                 try {
                     const response = await this.performFetch(compiled, request.signal);
@@ -486,17 +511,17 @@ export class FetchLLMTransport implements LLMTransport {
                         && !contentType.includes('text/event-stream')
                     ) {
                         const text = await readTextWithAbort(response, request.signal);
+                        recordedTtftMs = Math.max(0, Date.now() - attemptStartMs);
                         const parsedJson = this.parseJsonOrThrow(text, { retryableOnTransientBody: true });
                         const result = parseCompletionResponse(parsedJson, compiled.providerFormat, {
                             parseThinkTags: this.parseThinkTags,
                         });
-                        for (const chunk of this.responseToChunks(result)) {
-                            if (
-                                chunk.type === 'text_delta'
-                                || chunk.type === 'reasoning_delta'
-                                || chunk.type === 'tool_call_delta'
-                                || chunk.type === 'media_part'
-                            ) {
+                        observedResponseModel = result.responseModel?.trim() || undefined;
+                        for (const chunk of this.responseToChunks({
+                            ...result,
+                            ttftMs: recordedTtftMs,
+                        })) {
+                            if (isContentBearingChunk(chunk)) {
                                 hasYieldedObservableChunk = true;
                             }
                             yield chunk;
@@ -517,15 +542,39 @@ export class FetchLLMTransport implements LLMTransport {
                         parseThinkTags: this.parseThinkTags,
                         signal: request.signal,
                     })) {
-                        if (
-                            chunk.type === 'text_delta'
-                            || chunk.type === 'reasoning_delta'
-                            || chunk.type === 'tool_call_delta'
-                            || chunk.type === 'media_part'
-                        ) {
-                            hasYieldedObservableChunk = true;
+                        if (typeof chunk.responseModel === 'string' && chunk.responseModel.trim()) {
+                            observedResponseModel = chunk.responseModel.trim();
                         }
-                        yield chunk;
+                        const contentBearing = isContentBearingChunk(chunk);
+                        if (contentBearing) {
+                            hasYieldedObservableChunk = true;
+                            if (recordedTtftMs === undefined) {
+                                recordedTtftMs = Math.max(0, Date.now() - attemptStartMs);
+                            }
+                        } else if (chunk.type === 'done' && recordedTtftMs === undefined) {
+                            recordedTtftMs = Math.max(0, Date.now() - attemptStartMs);
+                        }
+
+                        if (chunk.type === 'done') {
+                            yield {
+                                ...chunk,
+                                ...(recordedTtftMs !== undefined ? { ttftMs: recordedTtftMs } : {}),
+                                ...(observedResponseModel
+                                    ? { responseModel: observedResponseModel }
+                                    : {}),
+                            };
+                        } else if (contentBearing && !ttftEmittedOnContent && recordedTtftMs !== undefined) {
+                            ttftEmittedOnContent = true;
+                            yield {
+                                ...chunk,
+                                ttftMs: recordedTtftMs,
+                                ...(observedResponseModel
+                                    ? { responseModel: observedResponseModel }
+                                    : {}),
+                            };
+                        } else {
+                            yield chunk;
+                        }
                     }
                     return;
                 } catch (error) {
@@ -745,26 +794,50 @@ export class FetchLLMTransport implements LLMTransport {
     }
 
     private async performCompleteFetch(compiled: CompiledPayload, signal?: AbortSignal): Promise<LLMResponse> {
+        const attemptStartMs = Date.now();
         const response = await this.performFetch(compiled, signal);
         const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
 
         if (contentType.includes('text/event-stream') && response.body) {
             const chunks: LLMStreamChunk[] = [];
+            let recordedTtftMs: number | undefined;
+            let observedResponseModel: string | undefined;
             for await (const chunk of parseSSEStream(response.body, {
                 providerFormat: compiled.providerFormat,
                 parseThinkTags: this.parseThinkTags,
                 signal,
             })) {
+                if (typeof chunk.responseModel === 'string' && chunk.responseModel.trim()) {
+                    observedResponseModel = chunk.responseModel.trim();
+                }
+                if (recordedTtftMs === undefined && isContentBearingChunk(chunk)) {
+                    recordedTtftMs = Math.max(0, Date.now() - attemptStartMs);
+                }
                 chunks.push(chunk);
             }
-            return assembleStreamChunks(chunks);
+            if (recordedTtftMs === undefined) {
+                recordedTtftMs = Math.max(0, Date.now() - attemptStartMs);
+            }
+            const assembled = assembleStreamChunks(chunks);
+            return {
+                ...assembled,
+                ttftMs: recordedTtftMs,
+                ...(observedResponseModel && !assembled.responseModel
+                    ? { responseModel: observedResponseModel }
+                    : {}),
+            };
         }
 
         const rawText = await readTextWithAbort(response, signal);
+        const ttftMs = Math.max(0, Date.now() - attemptStartMs);
         const parsedJson = this.parseJsonOrThrow(rawText, { retryableOnTransientBody: true });
-        return parseCompletionResponse(parsedJson, compiled.providerFormat, {
+        const parsed = parseCompletionResponse(parsedJson, compiled.providerFormat, {
             parseThinkTags: this.parseThinkTags,
         });
+        return {
+            ...parsed,
+            ttftMs,
+        };
     }
 
     private parseJsonOrThrow(
@@ -799,11 +872,27 @@ export class FetchLLMTransport implements LLMTransport {
     }
 
     private *responseToChunks(result: LLMResponse): Iterable<LLMStreamChunk> {
+        const telemetryFields = {
+            ...(result.responseModel ? { responseModel: result.responseModel } : {}),
+            ...(result.ttftMs !== undefined ? { ttftMs: result.ttftMs } : {}),
+        };
+        let attachedFirstContentTelemetry = false;
+        const withFirstContentTelemetry = <T extends LLMStreamChunk>(chunk: T): T => {
+            if (attachedFirstContentTelemetry) {
+                return chunk;
+            }
+            attachedFirstContentTelemetry = true;
+            return { ...chunk, ...telemetryFields };
+        };
+
         if (result.reasoningContent) {
-            yield { type: 'reasoning_delta', reasoningDelta: result.reasoningContent };
+            yield withFirstContentTelemetry({
+                type: 'reasoning_delta',
+                reasoningDelta: result.reasoningContent,
+            });
         }
         if (result.content) {
-            yield { type: 'text_delta', textDelta: result.content };
+            yield withFirstContentTelemetry({ type: 'text_delta', textDelta: result.content });
         }
         const mediaCount = Math.max(result.mediaParts?.length ?? 0, result.media?.length ?? 0);
         for (let i = 0; i < mediaCount; i += 1) {
@@ -811,29 +900,30 @@ export class FetchLLMTransport implements LLMTransport {
             const media = result.media?.[i];
             if (mediaPart || media) {
                 const sig = mediaPart?.thoughtSignature ?? media?.thoughtSignature;
-                yield {
+                yield withFirstContentTelemetry({
                     type: 'media_part',
                     ...(mediaPart ? { mediaPart } : {}),
                     ...(media ? { media } : {}),
                     ...(sig ? { thoughtSignature: sig } : {}),
-                };
+                });
             }
         }
         for (let i = 0; i < result.toolCalls.length; i += 1) {
             const tc = result.toolCalls[i];
-            yield {
+            yield withFirstContentTelemetry({
                 type: 'tool_call_delta',
                 toolCallIndex: i,
                 toolCallId: tc.id,
                 toolName: tc.name,
                 argumentsDelta: tc.arguments,
                 ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
-            };
+            });
         }
         yield { type: 'usage', usage: result.usage };
         yield {
             type: 'done',
             ...(result.finishReason !== undefined ? { finishReason: result.finishReason } : {}),
+            ...telemetryFields,
         };
     }
 }

@@ -2344,12 +2344,22 @@ export class AgentRunner {
             content?: string;
             isFinishTurn?: boolean;
             finishTurnSummary?: string;
+            ttftMs?: number;
+            responseModel?: string;
         }): void => {
             const cleanReasoning = params.reasoning && params.reasoning.length > 0 ? params.reasoning : undefined;
             const cleanContent = params.content && params.content.length > 0 ? params.content : undefined;
             const cleanSummary =
                 params.finishTurnSummary && params.finishTurnSummary.trim().length > 0
                     ? params.finishTurnSummary
+                    : undefined;
+            const cleanModel =
+                params.responseModel && params.responseModel.trim().length > 0
+                    ? params.responseModel.trim()
+                    : undefined;
+            const cleanTtft =
+                typeof params.ttftMs === 'number' && Number.isFinite(params.ttftMs)
+                    ? Math.max(0, Math.round(params.ttftMs))
                     : undefined;
             if (cleanReasoning || cleanContent || params.isFinishTurn) {
                 assistantRounds.push({
@@ -2359,6 +2369,8 @@ export class AgentRunner {
                     ...(cleanContent ? { content: cleanContent } : {}),
                     ...(params.isFinishTurn !== undefined ? { isFinishTurn: params.isFinishTurn } : {}),
                     ...(cleanSummary ? { finishTurnSummary: cleanSummary } : {}),
+                    ...(cleanTtft !== undefined ? { ttftMs: cleanTtft } : {}),
+                    ...(cleanModel ? { responseModel: cleanModel } : {}),
                     timestamp: params.timestamp,
                 });
             }
@@ -2377,6 +2389,9 @@ export class AgentRunner {
         let lastOutputPreview = '';
         let activeToolStep: ToolStepLog | null = null;
         let roundsCompleted = 0;
+        let latestResponseModel: string | undefined;
+        const getEffectiveResponseModel = (): string | undefined =>
+            latestResponseModel ?? activeAssistantRound?.responseModel;
 
         const traceTriggerMeta = {
             ...(input.triggerId ? { triggerId: input.triggerId } : {}),
@@ -2405,6 +2420,9 @@ export class AgentRunner {
                     ...traceTriggerMeta,
                     connectionId: connection.id,
                     model: connection.model,
+                    ...(getEffectiveResponseModel()
+                        ? { responseModel: getEffectiveResponseModel() }
+                        : {}),
                     status: 'running',
                     startedAt,
                     durationMs: Math.max(0, now - startedAt),
@@ -2560,6 +2578,9 @@ export class AgentRunner {
                     ...traceTriggerMeta,
                     connectionId: connection.id,
                     model: connection.model,
+                    ...(getEffectiveResponseModel()
+                        ? { responseModel: getEffectiveResponseModel() }
+                        : {}),
                     status: aborted ? 'aborted' : 'error',
                     startedAt,
                     endedAt,
@@ -2661,6 +2682,9 @@ export class AgentRunner {
                     ...traceTriggerMeta,
                     connectionId: connection.id,
                     model: connection.model,
+                    ...(getEffectiveResponseModel()
+                        ? { responseModel: getEffectiveResponseModel() }
+                        : {}),
                     status: 'interrupted',
                     interruptedReason: reason,
                     startedAt,
@@ -3488,6 +3512,9 @@ export class AgentRunner {
                         ...traceTriggerMeta,
                         connectionId: connection.id,
                         model: connection.model,
+                        ...(getEffectiveResponseModel()
+                            ? { responseModel: getEffectiveResponseModel() }
+                            : {}),
                         status: 'completed',
                         startedAt,
                         endedAt,
@@ -3554,6 +3581,9 @@ export class AgentRunner {
                         ...traceTriggerMeta,
                         connectionId: connection.id,
                         model: connection.model,
+                        ...(getEffectiveResponseModel()
+                            ? { responseModel: getEffectiveResponseModel() }
+                            : {}),
                         status: 'error',
                         startedAt,
                         endedAt,
@@ -3623,6 +3653,8 @@ export class AgentRunner {
                 };
                 let nonStrictRefusalRetried = false;
                 let turnOutput: Awaited<ReturnType<AgentRunner['invokeLLM']>>;
+                let roundTtftMs: number | undefined;
+                let roundResponseModel: string | undefined;
 
                 // eslint-disable-next-line no-constant-condition
                 while (true) {
@@ -3890,8 +3922,40 @@ export class AgentRunner {
                                     publishRunningTrace();
                                 }
                             },
+                            onTelemetry: (telemetry) => {
+                                if (activeAssistantRound) {
+                                    let changed = false;
+                                    if (
+                                        telemetry.ttftMs !== undefined
+                                        && activeAssistantRound.ttftMs !== telemetry.ttftMs
+                                    ) {
+                                        activeAssistantRound.ttftMs = telemetry.ttftMs;
+                                        changed = true;
+                                    }
+                                    if (
+                                        telemetry.responseModel
+                                        && activeAssistantRound.responseModel !== telemetry.responseModel
+                                    ) {
+                                        activeAssistantRound.responseModel = telemetry.responseModel;
+                                        changed = true;
+                                    }
+                                    if (changed) {
+                                        publishRunningTrace();
+                                    }
+                                }
+                            },
                             onToolCallDelta,
                         });
+
+                        roundTtftMs =
+                            typeof turnOutput.ttftMs === 'number'
+                            && Number.isFinite(turnOutput.ttftMs)
+                                ? Math.max(0, Math.round(turnOutput.ttftMs))
+                                : undefined;
+                        roundResponseModel =
+                            turnOutput.responseModel?.trim()
+                            || attemptConnection.model?.trim()
+                            || undefined;
 
                         if (activeAssistantRound) {
                             if (turnOutput.reasoningContent) {
@@ -3899,6 +3963,12 @@ export class AgentRunner {
                             }
                             if (turnOutput.content) {
                                 activeAssistantRound.content = turnOutput.content;
+                            }
+                            if (roundTtftMs !== undefined) {
+                                activeAssistantRound.ttftMs = roundTtftMs;
+                            }
+                            if (roundResponseModel) {
+                                activeAssistantRound.responseModel = roundResponseModel;
                             }
                         }
 
@@ -4810,6 +4880,9 @@ export class AgentRunner {
                 }
 
                 roundsCompleted += 1;
+                if (roundResponseModel) {
+                    latestResponseModel = roundResponseModel;
+                }
                 cumulativeUsage = addUsage(cumulativeUsage, turnOutput.usage);
                 lastContent = turnOutput.content;
                 if (turnOutput.reasoningContent) {
@@ -4868,6 +4941,8 @@ export class AgentRunner {
                         reasoning: turnOutput.reasoningContent,
                         content: turnOutput.content,
                         isFinishTurn: false,
+                        ttftMs: roundTtftMs,
+                        responseModel: roundResponseModel,
                     });
                     postprocessFixAttempts += 1;
                     toolRoundsExecuted += 1;
@@ -4922,6 +4997,8 @@ export class AgentRunner {
                                     reasoning: turnOutput.reasoningContent,
                                     content: turnOutput.content,
                                     isFinishTurn: false,
+                                    ttftMs: roundTtftMs,
+                                    responseModel: roundResponseModel,
                                 });
                                 emptyOutputRetried = true;
                                 toolRoundsExecuted += 1;
@@ -4974,6 +5051,8 @@ export class AgentRunner {
                                 reasoning: turnOutput.reasoningContent,
                                 content: turnOutput.content,
                                 isFinishTurn: false,
+                                ttftMs: roundTtftMs,
+                                responseModel: roundResponseModel,
                             });
                             outputFixAttempts += 1;
                             toolRoundsExecuted += 1;
@@ -5031,7 +5110,12 @@ export class AgentRunner {
                         timestamp: roundStartedAt,
                         reasoning: turnOutput.reasoningContent,
                         content: persistedContent,
-                        isFinishTurn: false,
+                        isFinishTurn: true,
+                        ...(plainAssistantSummary
+                            ? { finishTurnSummary: plainAssistantSummary }
+                            : {}),
+                        ttftMs: roundTtftMs,
+                        responseModel: roundResponseModel,
                     });
 
                     return await finalizeSuccessfulTurn({
@@ -5113,6 +5197,8 @@ export class AgentRunner {
                                         content: turnOutput.content,
                                         isFinishTurn: true,
                                         finishTurnSummary: finishSummary,
+                                        ttftMs: roundTtftMs,
+                                        responseModel: roundResponseModel,
                                     });
                                     return await finalizeSuccessfulTurn({
                                         finalContent: resolvedFinalContent,
@@ -5166,6 +5252,8 @@ export class AgentRunner {
                                         content: turnOutput.content,
                                         isFinishTurn: true,
                                         finishTurnSummary: finishSummary,
+                                        ttftMs: roundTtftMs,
+                                        responseModel: roundResponseModel,
                                     });
                                     return await finalizeSuccessfulTurn({
                                         finalContent: statusText,
@@ -5206,6 +5294,8 @@ export class AgentRunner {
                                     content: turnOutput.content,
                                     isFinishTurn: true,
                                     finishTurnSummary: finishSummary,
+                                    ttftMs: roundTtftMs,
+                                    responseModel: roundResponseModel,
                                 });
                                 return await finalizeSuccessfulTurn({
                                     finalContent: responseText,
@@ -5226,6 +5316,8 @@ export class AgentRunner {
                     reasoning: turnOutput.reasoningContent,
                     content: turnOutput.content,
                     isFinishTurn: false,
+                    ttftMs: roundTtftMs,
+                    responseModel: roundResponseModel,
                 });
 
                 // Enforce maxToolRounds guardrail before executing another round of tool calls.
@@ -5272,6 +5364,9 @@ export class AgentRunner {
 
                     const startedStep: ToolStepLog = {
                         stepIndex,
+                        roundIndex: roundIndexForTurn,
+                        ...(roundTtftMs !== undefined ? { ttftMs: roundTtftMs } : {}),
+                        ...(roundResponseModel ? { responseModel: roundResponseModel } : {}),
                         toolCallId: toolCall.id,
                         toolName: toolCall.name,
                         args: parsedArgs,
@@ -5554,6 +5649,9 @@ export class AgentRunner {
                     const stepCompletedAt = Date.now();
                     const completedStep: ToolStepLog = {
                         stepIndex,
+                        roundIndex: roundIndexForTurn,
+                        ...(roundTtftMs !== undefined ? { ttftMs: roundTtftMs } : {}),
+                        ...(roundResponseModel ? { responseModel: roundResponseModel } : {}),
                         toolCallId: toolCall.id,
                         toolName: toolCall.name,
                         args: parsedArgs,
@@ -5689,6 +5787,7 @@ export class AgentRunner {
         onReasoningDelta?: (delta: string) => void;
         onInternalTextDelta?: (delta: string) => void;
         onInternalReasoningDelta?: (delta: string) => void;
+        onTelemetry?: (telemetry: { ttftMs?: number; responseModel?: string }) => void;
         onToolCallDelta?: (index: number, delta: ToolCallDeltaInput) => void;
     }): Promise<{
         content: string;
@@ -5696,8 +5795,11 @@ export class AgentRunner {
         toolCalls: CanonicalToolCall[];
         usage: TokenUsage;
         finishReason?: string;
+        ttftMs?: number;
+        responseModel?: string;
     }> {
         throwIfAborted(params.signal);
+        const invokeStartedAt = Date.now();
 
         if (!params.useStream) {
             const resp = await racePromiseWithAbort(
@@ -5706,6 +5808,11 @@ export class AgentRunner {
                 'LLM request aborted',
             );
             throwIfAborted(params.signal);
+            const ttftMs =
+                typeof resp.ttftMs === 'number' && Number.isFinite(resp.ttftMs)
+                    ? Math.max(0, Math.round(resp.ttftMs))
+                    : Math.max(0, Date.now() - invokeStartedAt);
+            const responseModel = resp.responseModel?.trim() || undefined;
             const toolCalls = resp.toolCalls ?? [];
             if (params.onToolCallDelta && toolCalls.length > 0) {
                 toolCalls.forEach((tc, idx) => {
@@ -5721,6 +5828,8 @@ export class AgentRunner {
                 toolCalls,
                 usage: normalizeUsage(resp.usage),
                 finishReason: resp.finishReason,
+                ttftMs,
+                ...(responseModel ? { responseModel } : {}),
             };
         }
 
@@ -5729,6 +5838,8 @@ export class AgentRunner {
         const toolCallMap = new Map<number, CanonicalToolCall>();
         let usage: TokenUsage = normalizeUsage();
         let finishReason: string | undefined;
+        let ttftMs: number | undefined;
+        let responseModel: string | undefined;
 
         const iterator = this.transport.stream(params.request)[Symbol.asyncIterator]();
         try {
@@ -5745,6 +5856,38 @@ export class AgentRunner {
                 }
                 const chunk = nextResult.value;
                 throwIfAborted(params.signal);
+
+                let telemetryUpdated = false;
+                if (typeof chunk.responseModel === 'string' && chunk.responseModel.trim()) {
+                    const normalizedModel = chunk.responseModel.trim();
+                    if (normalizedModel !== responseModel) {
+                        responseModel = normalizedModel;
+                        telemetryUpdated = true;
+                    }
+                }
+                if (typeof chunk.ttftMs === 'number' && Number.isFinite(chunk.ttftMs)) {
+                    const normalizedTtft = Math.max(0, Math.round(chunk.ttftMs));
+                    if (ttftMs !== normalizedTtft) {
+                        ttftMs = normalizedTtft;
+                        telemetryUpdated = true;
+                    }
+                } else if (
+                    ttftMs === undefined
+                    && ((chunk.type === 'text_delta' && Boolean(chunk.textDelta))
+                        || (chunk.type === 'reasoning_delta' && Boolean(chunk.reasoningDelta))
+                        || chunk.type === 'tool_call_delta'
+                        || chunk.type === 'media_part')
+                ) {
+                    ttftMs = Math.max(0, Date.now() - invokeStartedAt);
+                    telemetryUpdated = true;
+                }
+                if (telemetryUpdated) {
+                    params.onTelemetry?.({
+                        ...(ttftMs !== undefined ? { ttftMs } : {}),
+                        ...(responseModel ? { responseModel } : {}),
+                    });
+                }
+
                 this.consumeStreamChunk(chunk, {
                     onText: (delta) => {
                         content += delta;
@@ -5796,6 +5939,10 @@ export class AgentRunner {
 
         throwIfAborted(params.signal);
 
+        if (ttftMs === undefined) {
+            ttftMs = Math.max(0, Date.now() - invokeStartedAt);
+        }
+
         const toolCalls = Array.from(toolCallMap.entries())
             .sort(([a], [b]) => a - b)
             .map(([, call]) => call);
@@ -5806,6 +5953,8 @@ export class AgentRunner {
             toolCalls,
             usage,
             finishReason,
+            ttftMs,
+            ...(responseModel ? { responseModel } : {}),
         };
     }
 

@@ -40,6 +40,10 @@ export interface LLMResponse {
     media?: MediaAttachment[];
     usage: TokenUsage;
     finishReason?: string;
+    /** Actual upstream model name returned by the provider (e.g. OpenRouter routed model, Anthropic snapshot, Gemini modelVersion). */
+    responseModel?: string;
+    /** Time to first content-bearing token/chunk in milliseconds for the final HTTP attempt (excludes retry backoff sleep). */
+    ttftMs?: number;
     raw?: unknown;
 }
 
@@ -66,6 +70,10 @@ export interface LLMStreamChunk {
     media?: MediaAttachment;
     usage?: TokenUsage;
     finishReason?: string;
+    /** Actual upstream model name reported by the provider stream (emitted when first seen and on `done`). */
+    responseModel?: string;
+    /** Time to first content-bearing token/chunk in milliseconds for the active HTTP attempt. */
+    ttftMs?: number;
 }
 
 export interface RemoteModelInfo {

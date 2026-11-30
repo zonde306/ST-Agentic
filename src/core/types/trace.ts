@@ -13,6 +13,12 @@ export type ToolStepStatus = 'running' | 'completed' | 'error';
 
 export interface ToolStepLog {
     stepIndex: number;
+    /** 0-based LLM round index within the run that emitted this tool call. */
+    roundIndex?: number;
+    /** Time to first token (ms) for the LLM round that emitted this tool call. */
+    ttftMs?: number;
+    /** Actual upstream model identifier for the LLM round that emitted this tool call. */
+    responseModel?: string;
     toolCallId: string;
     toolName: string;
     args: Record<string, unknown> | string;
@@ -53,6 +59,10 @@ export interface AssistantRoundLog {
     content?: string;
     isFinishTurn?: boolean;
     finishTurnSummary?: string;
+    /** Time to first token (ms) for this LLM round. */
+    ttftMs?: number;
+    /** Actual upstream model identifier for this LLM round. */
+    responseModel?: string;
     timestamp: number;
 }
 
@@ -68,6 +78,8 @@ export interface AgentRunTrace {
     lorebookNames?: string[];
     connectionId: string;
     model: string;
+    /** Latest actual upstream model identifier observed from LLM responses in this run. */
+    responseModel?: string;
     status: AgentRunStatus;
     startedAt: number;
     endedAt?: number;

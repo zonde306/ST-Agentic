@@ -974,4 +974,147 @@ describe('FetchLLMTransport', () => {
             retryable: true,
         });
     });
+
+    it('measures per-attempt TTFT excluding retry backoff sleep and ignores ping/usage frames (#19)', async () => {
+        const conn = makeConnection({
+            id: 'conn-ttft',
+            model: 'requested-alias',
+        });
+
+        // 1. Stream with retry backoff (80ms) + ping/usage frames before first content token (~40ms delay)
+        let streamAttempt = 0;
+        const streamTransport = new FetchLLMTransport({
+            fetchImpl: async () => {
+                streamAttempt += 1;
+                if (streamAttempt === 1) {
+                    return new Response('overloaded', { status: 503 });
+                }
+                const encoder = new TextEncoder();
+                const body = new ReadableStream<Uint8Array>({
+                    async start(controller) {
+                        // Ping comment and empty role-only delta arrive immediately — MUST NOT trigger TTFT
+                        controller.enqueue(encoder.encode(': keep-alive\n\n'));
+                        controller.enqueue(
+                            encoder.encode(
+                                'data: {"model":"actual-routed-model-v2","choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n',
+                            ),
+                        );
+                        await new Promise((r) => setTimeout(r, 35));
+                        // First content-bearing chunk arrives ~35ms after attempt 2 started
+                        controller.enqueue(
+                            encoder.encode(
+                                'data: {"model":"actual-routed-model-v2","choices":[{"index":0,"delta":{"content":"First"}}]}\n\n',
+                            ),
+                        );
+                        await new Promise((r) => setTimeout(r, 45));
+                        controller.enqueue(
+                            encoder.encode(
+                                'data: {"model":"actual-routed-model-v2","choices":[{"index":0,"delta":{"content":" second"},"finish_reason":"stop"}]}\n\n',
+                            ),
+                        );
+                        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                        controller.close();
+                    },
+                });
+                return new Response(body, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream' },
+                });
+            },
+            connections: { [conn.id]: conn },
+            retry: {
+                maxAttempts: 2,
+                initialDelayMs: 90,
+                maxDelayMs: 90,
+                backoffFactor: 1,
+                jitterRatio: 0,
+            },
+        });
+
+        const chunks: LLMStreamChunk[] = [];
+        for await (const chunk of streamTransport.stream({
+            connectionId: conn.id,
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [],
+        })) {
+            chunks.push(chunk);
+        }
+
+        expect(streamAttempt).toBe(2);
+        const firstText = chunks.find((c) => c.type === 'text_delta');
+        const doneChunk = chunks.find((c) => c.type === 'done');
+        expect(firstText?.responseModel).toBe('actual-routed-model-v2');
+        expect(doneChunk?.responseModel).toBe('actual-routed-model-v2');
+        expect(typeof firstText?.ttftMs).toBe('number');
+        expect(doneChunk?.ttftMs).toBe(firstText?.ttftMs);
+        // Must include the ~35ms pre-content wait, and MUST exclude the 90ms retry backoff sleep!
+        expect(firstText!.ttftMs!).toBeGreaterThanOrEqual(20);
+        expect(firstText!.ttftMs!).toBeLessThan(85);
+
+        // 2. Empty SSE stream falls back to recording ttftMs on `done`
+        const emptyStreamTransport = new FetchLLMTransport({
+            fetchImpl: async () =>
+                new Response(
+                    makeSSEStream([
+                        'data: {"model":"empty-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+                        'data: [DONE]\n\n',
+                    ]),
+                    {
+                        status: 200,
+                        headers: { 'Content-Type': 'text/event-stream' },
+                    },
+                ),
+            connections: { [conn.id]: conn },
+            retry: false,
+        });
+        const emptyChunks: LLMStreamChunk[] = [];
+        for await (const chunk of emptyStreamTransport.stream({
+            connectionId: conn.id,
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [],
+        })) {
+            emptyChunks.push(chunk);
+        }
+        const emptyDone = emptyChunks.find((c) => c.type === 'done');
+        expect(typeof emptyDone?.ttftMs).toBe('number');
+        expect(emptyDone?.responseModel).toBe('empty-model');
+
+        // 3. complete() excludes retry backoff sleep and attaches responseModel & ttftMs
+        let completeAttempt = 0;
+        const completeTransport = new FetchLLMTransport({
+            fetchImpl: async () => {
+                completeAttempt += 1;
+                if (completeAttempt === 1) {
+                    return new Response('retry me', { status: 502 });
+                }
+                await new Promise((r) => setTimeout(r, 25));
+                return new Response(
+                    JSON.stringify({
+                        model: 'gpt-4o-2025-08-06',
+                        choices: [{ message: { content: 'done' }, finish_reason: 'stop' }],
+                        usage: { prompt_tokens: 5, completion_tokens: 1 },
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                );
+            },
+            connections: { [conn.id]: conn },
+            retry: {
+                maxAttempts: 2,
+                initialDelayMs: 90,
+                maxDelayMs: 90,
+                backoffFactor: 1,
+                jitterRatio: 0,
+            },
+        });
+        const compRes = await completeTransport.complete({
+            connectionId: conn.id,
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [],
+        });
+        expect(completeAttempt).toBe(2);
+        expect(compRes.responseModel).toBe('gpt-4o-2025-08-06');
+        expect(typeof compRes.ttftMs).toBe('number');
+        expect(compRes.ttftMs!).toBeGreaterThanOrEqual(15);
+        expect(compRes.ttftMs!).toBeLessThan(85);
+    });
 });

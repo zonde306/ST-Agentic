@@ -422,4 +422,117 @@ describe('SSEParser', () => {
             expect((err as LLMTransportError).retryable).toBe(false);
         }
     });
+
+    it('extracts actual upstream responseModel across OpenAI, Anthropic, and Gemini in both SSE and JSON (#19)', () => {
+        // 1. OpenAI / OpenRouter SSE
+        const openaiParser = new SSEParser({ providerFormat: 'openai' });
+        const openaiChunks: LLMStreamChunk[] = [
+            ...openaiParser.feed(
+                'data: {"id":"chatcmpl-1","model":"anthropic/claude-3.7-sonnet:beta","choices":[{"index":0,"delta":{"content":"Hi"}}]}\n\n',
+            ),
+            ...openaiParser.feed(
+                'data: {"id":"chatcmpl-1","model":"anthropic/claude-3.7-sonnet:beta","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+            ),
+            ...openaiParser.feed('data: [DONE]\n\n'),
+            ...openaiParser.flush(),
+        ];
+        expect(openaiChunks[0].responseModel).toBe('anthropic/claude-3.7-sonnet:beta');
+        const openaiDone = openaiChunks.find((c) => c.type === 'done');
+        expect(openaiDone?.responseModel).toBe('anthropic/claude-3.7-sonnet:beta');
+        expect(openaiParser.getResult().responseModel).toBe('anthropic/claude-3.7-sonnet:beta');
+        expect(assembleStreamChunks(openaiChunks).responseModel).toBe(
+            'anthropic/claude-3.7-sonnet:beta',
+        );
+
+        // OpenAI JSON
+        const openaiJson = parseCompletionResponse(
+            {
+                model: 'deepseek-reasoner-0528',
+                choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 10, completion_tokens: 2 },
+            },
+            'openai',
+        );
+        expect(openaiJson.responseModel).toBe('deepseek-reasoner-0528');
+
+        // 2. Anthropic SSE (message_start -> message.model)
+        const anthropicParser = new SSEParser({ providerFormat: 'anthropic' });
+        const anthropicChunks: LLMStreamChunk[] = [
+            ...anthropicParser.feed(
+                'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_9","model":"claude-sonnet-4-20250514","role":"assistant","usage":{"input_tokens":10,"output_tokens":1}}}\n\n',
+            ),
+            ...anthropicParser.feed(
+                'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}\n\n',
+            ),
+            ...anthropicParser.feed(
+                'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+            ),
+            ...anthropicParser.flush(),
+        ];
+        expect(anthropicChunks[0].responseModel).toBe('claude-sonnet-4-20250514');
+        expect(anthropicChunks.find((c) => c.type === 'done')?.responseModel).toBe(
+            'claude-sonnet-4-20250514',
+        );
+        expect(anthropicParser.getResult().responseModel).toBe('claude-sonnet-4-20250514');
+        expect(assembleStreamChunks(anthropicChunks).responseModel).toBe(
+            'claude-sonnet-4-20250514',
+        );
+
+        // Anthropic JSON
+        const anthropicJson = parseCompletionResponse(
+            {
+                id: 'msg_9',
+                type: 'message',
+                model: 'claude-opus-4-20250514',
+                content: [{ type: 'text', text: 'Done' }],
+                stop_reason: 'end_turn',
+                usage: { input_tokens: 5, output_tokens: 2 },
+            },
+            'anthropic',
+        );
+        expect(anthropicJson.responseModel).toBe('claude-opus-4-20250514');
+
+        // 3. Gemini SSE (modelVersion, fallback to model)
+        const geminiParser = new SSEParser({ providerFormat: 'gemini' });
+        const geminiChunks: LLMStreamChunk[] = [
+            ...geminiParser.feed(
+                'data: {"modelVersion":"gemini-2.5-pro-preview-06-05","candidates":[{"content":{"parts":[{"text":"Answer"}]},"finishReason":"STOP"}]}\n\n',
+            ),
+            ...geminiParser.flush(),
+        ];
+        expect(geminiChunks[0].responseModel).toBe('gemini-2.5-pro-preview-06-05');
+        expect(geminiChunks.find((c) => c.type === 'done')?.responseModel).toBe(
+            'gemini-2.5-pro-preview-06-05',
+        );
+        expect(geminiParser.getResult().responseModel).toBe('gemini-2.5-pro-preview-06-05');
+
+        // Gemini JSON (single & array + fallback to .model)
+        const geminiJson = parseCompletionResponse(
+            {
+                modelVersion: 'gemini-2.5-flash-001',
+                candidates: [{ content: { parts: [{ text: 'hi' }] }, finishReason: 'STOP' }],
+            },
+            'gemini',
+        );
+        expect(geminiJson.responseModel).toBe('gemini-2.5-flash-001');
+
+        const geminiFallbackArray = parseCompletionResponse(
+            [
+                {
+                    model: 'gemini-2.0-flash-exp',
+                    candidates: [{ content: { parts: [{ text: 'part1' }] } }],
+                },
+            ],
+            'gemini',
+        );
+        expect(geminiFallbackArray.responseModel).toBe('gemini-2.0-flash-exp');
+
+        // assembleStreamChunks preserves ttftMs and responseModel
+        const assembledWithTtft = assembleStreamChunks([
+            { type: 'text_delta', textDelta: 'ok', ttftMs: 142, responseModel: 'routed-x' },
+            { type: 'done', finishReason: 'stop', ttftMs: 142, responseModel: 'routed-x' },
+        ]);
+        expect(assembledWithTtft.ttftMs).toBe(142);
+        expect(assembledWithTtft.responseModel).toBe('routed-x');
+    });
 });

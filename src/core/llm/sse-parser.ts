@@ -135,6 +135,29 @@ function asNumber(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+function extractResponseModel(
+    parsed: Record<string, unknown>,
+    protocol: 'openai' | 'anthropic' | 'gemini',
+): string | undefined {
+    if (protocol === 'anthropic') {
+        const msgModel = isRecord(parsed.message)
+            ? asNonEmptyString(parsed.message.model)?.trim()
+            : undefined;
+        if (msgModel) {
+            return msgModel;
+        }
+        return asNonEmptyString(parsed.model)?.trim() || undefined;
+    }
+    if (protocol === 'gemini') {
+        return (
+            asNonEmptyString(parsed.modelVersion)?.trim()
+            || asNonEmptyString(parsed.model)?.trim()
+            || undefined
+        );
+    }
+    return asNonEmptyString(parsed.model)?.trim() || undefined;
+}
+
 const PERMANENT_STREAM_ERROR_CODES = new Set([
     'invalid_api_key',
     'authentication_error',
@@ -1190,6 +1213,8 @@ export class SSEParser {
     };
     private hasUsage = false;
     private finishReason?: string;
+    private responseModel?: string;
+    private responseModelEmitted = false;
     private doneEmitted = false;
 
     constructor(options: SSEParserOptions = {}) {
@@ -1269,6 +1294,7 @@ export class SSEParser {
             emitted.push({
                 type: 'done',
                 ...(this.finishReason !== undefined ? { finishReason: this.finishReason } : {}),
+                ...(this.responseModel ? { responseModel: this.responseModel } : {}),
             });
         }
 
@@ -1295,6 +1321,7 @@ export class SSEParser {
                 : {}),
             usage: { ...this.usage },
             ...(this.finishReason !== undefined ? { finishReason: this.finishReason } : {}),
+            ...(this.responseModel ? { responseModel: this.responseModel } : {}),
         };
     }
 
@@ -1318,8 +1345,28 @@ export class SSEParser {
         };
         this.hasUsage = false;
         this.finishReason = undefined;
+        this.responseModel = undefined;
+        this.responseModelEmitted = false;
         this.doneEmitted = false;
         this.thinkSplitter.reset();
+    }
+
+    private recordResponseModel(model: string | undefined): void {
+        const trimmed = model?.trim();
+        if (trimmed) {
+            this.responseModel = trimmed;
+        }
+    }
+
+    private attachFirstSeenResponseModel(out: LLMStreamChunk[]): void {
+        if (!this.responseModel || this.responseModelEmitted || out.length === 0) {
+            return;
+        }
+        out[0] = {
+            ...out[0],
+            responseModel: this.responseModel,
+        };
+        this.responseModelEmitted = true;
     }
 
     private emitMedia(normalized: NormalizedMediaOutput | null, out: LLMStreamChunk[]): void {
@@ -1422,6 +1469,7 @@ export class SSEParser {
                 out.push({
                     type: 'done',
                     ...(this.finishReason !== undefined ? { finishReason: this.finishReason } : {}),
+                    ...(this.responseModel ? { responseModel: this.responseModel } : {}),
                 });
             }
             return out;
@@ -1453,6 +1501,7 @@ export class SSEParser {
             && !isRecord(parsed.promptFeedback)
         ) {
             this.processAnthropicEvent(sseEvent.event, parsed, out);
+            this.attachFirstSeenResponseModel(out);
             return out;
         }
 
@@ -1462,11 +1511,13 @@ export class SSEParser {
             || isRecord(parsed.promptFeedback)
         ) {
             this.processGeminiEvent(parsed, out);
+            this.attachFirstSeenResponseModel(out);
             return out;
         }
 
         if (Array.isArray(parsed.choices) || isRecord(parsed.usage)) {
             this.processOpenAIEvent(parsed, out);
+            this.attachFirstSeenResponseModel(out);
             return out;
         }
 
@@ -1474,6 +1525,7 @@ export class SSEParser {
     }
 
     private processOpenAIEvent(parsed: Record<string, unknown>, out: LLMStreamChunk[]): void {
+        this.recordResponseModel(extractResponseModel(parsed, 'openai'));
         const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
         const choice = choices.length > 0 && isRecord(choices[0]) ? choices[0] : undefined;
 
@@ -1802,6 +1854,7 @@ export class SSEParser {
         }
 
         if (type === 'message_start') {
+            this.recordResponseModel(extractResponseModel(parsed, 'anthropic'));
             const message = isRecord(parsed.message) ? parsed.message : undefined;
             if (isRecord(message?.usage)) {
                 this.usage = parseAnthropicUsage(message.usage, this.hasUsage ? this.usage : undefined);
@@ -1810,6 +1863,8 @@ export class SSEParser {
             }
             return;
         }
+
+        this.recordResponseModel(extractResponseModel(parsed, 'anthropic'));
 
         if (type === 'content_block_start') {
             const blockIndex = typeof parsed.index === 'number' ? parsed.index : 0;
@@ -1931,12 +1986,14 @@ export class SSEParser {
                 out.push({
                     type: 'done',
                     finishReason: this.finishReason ?? 'end_turn',
+                    ...(this.responseModel ? { responseModel: this.responseModel } : {}),
                 });
             }
         }
     }
 
     private processGeminiEvent(parsed: Record<string, unknown>, out: LLMStreamChunk[]): void {
+        this.recordResponseModel(extractResponseModel(parsed, 'gemini'));
         const candidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
         const candidate = candidates.length > 0 && isRecord(candidates[0]) ? candidates[0] : undefined;
 
@@ -2022,8 +2079,16 @@ export function assembleStreamChunks(chunks: Iterable<LLMStreamChunk>): LLMRespo
         cacheHitRate: 0,
     };
     let finishReason: string | undefined;
+    let responseModel: string | undefined;
+    let ttftMs: number | undefined;
 
     for (const chunk of chunks) {
+        if (typeof chunk.responseModel === 'string' && chunk.responseModel.trim()) {
+            responseModel = chunk.responseModel.trim();
+        }
+        if (typeof chunk.ttftMs === 'number' && Number.isFinite(chunk.ttftMs)) {
+            ttftMs = chunk.ttftMs;
+        }
         if (chunk.type === 'text_delta' && chunk.textDelta) {
             content += chunk.textDelta;
         } else if (chunk.type === 'reasoning_delta' && chunk.reasoningDelta) {
@@ -2068,6 +2133,8 @@ export function assembleStreamChunks(chunks: Iterable<LLMStreamChunk>): LLMRespo
         ...(media.length > 0 ? { media } : {}),
         usage,
         ...(finishReason !== undefined ? { finishReason } : {}),
+        ...(responseModel ? { responseModel } : {}),
+        ...(ttftMs !== undefined ? { ttftMs } : {}),
     };
 }
 
@@ -2084,6 +2151,7 @@ function foldGeminiResponseChunks(
     let usage = buildUsage(0, 0, 0, 0);
     let hasUsage = false;
     let finishReason: string | undefined;
+    let responseModel: string | undefined;
     const splitter = parseThinkTags ? new ThinkTagSplitter() : null;
     const serializedRaw = JSON.stringify(raw);
 
@@ -2095,6 +2163,11 @@ function foldGeminiResponseChunks(
         const errorMsg = extractStreamErrorMessage(chunk);
         if (errorMsg) {
             throw createStreamErrorFromPayload(chunk, errorMsg, { responseBody: serializedRaw });
+        }
+
+        const chunkModel = extractResponseModel(chunk, 'gemini');
+        if (chunkModel) {
+            responseModel = chunkModel;
         }
 
         const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : [];
@@ -2177,6 +2250,7 @@ function foldGeminiResponseChunks(
         ...(media.length > 0 ? { media } : {}),
         usage,
         ...(finishReason !== undefined ? { finishReason } : {}),
+        ...(responseModel ? { responseModel } : {}),
         raw,
     };
 }
@@ -2261,6 +2335,7 @@ export function parseCompletionResponse(
 
         const usage = isRecord(data.usage) ? parseAnthropicUsage(data.usage) : buildUsage(0, 0, 0, 0);
         const finishReason = asNonEmptyString(data.stop_reason);
+        const responseModel = extractResponseModel(data, 'anthropic');
 
         return {
             content,
@@ -2268,6 +2343,7 @@ export function parseCompletionResponse(
             toolCalls,
             usage,
             ...(finishReason !== undefined ? { finishReason } : {}),
+            ...(responseModel ? { responseModel } : {}),
             raw: data,
         };
     }
@@ -2416,6 +2492,7 @@ export function parseCompletionResponse(
 
     const usage = isRecord(data.usage) ? parseOpenAIUsage(data.usage) : buildUsage(0, 0, 0, 0);
     const finishReason = asNonEmptyString(firstChoice?.finish_reason);
+    const responseModel = extractResponseModel(data, 'openai');
 
     return {
         content,
@@ -2425,6 +2502,7 @@ export function parseCompletionResponse(
         ...(media.length > 0 ? { media } : {}),
         usage,
         ...(finishReason !== undefined ? { finishReason } : {}),
+        ...(responseModel ? { responseModel } : {}),
         raw: data,
     };
 }
