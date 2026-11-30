@@ -34,6 +34,7 @@ import {
     TextInput,
     ToggleSwitch,
     useContextMenuTrigger,
+    useIsMobileViewport,
 } from '@/ui/components';
 import {
     IconArrowDown,
@@ -69,6 +70,7 @@ import {
 
 interface PromptBlockListRowProps {
     block: PromptBlock;
+    draggable: boolean;
     isDragOver: boolean;
     onDragStart: (e: TargetedDragEvent<HTMLDivElement>) => void;
     onDragOver: (e: TargetedDragEvent<HTMLDivElement>) => void;
@@ -81,6 +83,7 @@ interface PromptBlockListRowProps {
 
 function PromptBlockListRow({
     block,
+    draggable,
     isDragOver,
     onDragStart,
     onDragOver,
@@ -95,13 +98,13 @@ function PromptBlockListRow({
     return (
         <div
             role="listitem"
-            draggable
+            draggable={draggable}
             data-prompt-block-id={block.id}
-            onDragStart={onDragStart}
-            onDragOver={onDragOver}
-            onDragLeave={onDragLeave}
-            onDrop={onDrop}
-            onDragEnd={onDragEnd}
+            onDragStart={draggable ? onDragStart : undefined}
+            onDragOver={draggable ? onDragOver : undefined}
+            onDragLeave={draggable ? onDragLeave : undefined}
+            onDrop={draggable ? onDrop : undefined}
+            onDragEnd={draggable ? onDragEnd : undefined}
             style={{
                 display: 'flex',
                 flexWrap: 'wrap',
@@ -391,9 +394,11 @@ export function parseImportedPromptBlocks(raw: unknown): ParsedPromptImport {
  * manages prompt blocks strictly inside ST-Agentic's `settings.presets[currentPresetId]`
  * without mutating SillyTavern's native preset.
  */
-export function PromptsView({ store: propStore }: ConsoleViewProps) {
+export function PromptsView({ store: propStore, isMobile: propIsMobile }: ConsoleViewProps) {
     const ctxStore = useAppStoreInstance();
+    const detectedMobile = useIsMobileViewport();
     const store = propStore ?? ctxStore;
+    const isMobile = propIsMobile ?? detectedMobile;
     const settings = useAppStore((s) => s.settings);
 
     const activePreset = useMemo(() => resolveActivePreset(settings), [settings]);
@@ -1171,6 +1176,7 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                                         <PromptBlockListRow
                                             key={block.id}
                                             block={block}
+                                            draggable={!isMobile}
                                             isDragOver={isDragOver}
                                             onDragStart={(e) => {
                                                 setDragIndex(index);
@@ -1220,18 +1226,10 @@ export function PromptsView({ store: propStore }: ConsoleViewProps) {
                                                 }}
                                             >
                                                 <span
+                                                    class="ag-drag-handle"
                                                     title="拖拽调整顺序"
                                                     aria-hidden="true"
-                                                    style={{
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        justifyContent: 'center',
-                                                        width: '24px',
-                                                        height: '40px',
-                                                        color: 'var(--muted-foreground)',
-                                                        cursor: 'grab',
-                                                        flexShrink: 0,
-                                                    }}
+                                                    hidden={isMobile}
                                                 >
                                                     <IconGrip size={15} />
                                                 </span>

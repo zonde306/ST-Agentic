@@ -6677,8 +6677,26 @@ textarea:focus-visible {
     flex-wrap: wrap;
 }
 
+.ag-drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 40px;
+    color: var(--muted-foreground);
+    cursor: grab;
+    flex-shrink: 0;
+}
+
+.ag-drag-handle[hidden] {
+    display: none;
+}
+
 /* Mobile First-Class Breakpoint (< 768px) */
 @media (max-width: 767px) {
+    .ag-drag-handle {
+        display: none !important;
+    }
     .ag-console {
         width: 100vw;
         max-width: 100vw;

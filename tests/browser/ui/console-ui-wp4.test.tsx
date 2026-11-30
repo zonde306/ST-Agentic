@@ -413,4 +413,71 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
         await settleLayout(4);
         expect(desktopShadow.querySelector('.ag-split-detail')?.textContent).toContain('变量管家');
     });
+
+    it('(#11) disables HTML5 drag and hides .ag-drag-handle on mobile PromptsView so 460ms long-press opens ContextMenu reliably', async () => {
+        // 1. Desktop (1280x800): draggable=true and drag handle visible
+        await page.viewport(1280, 800);
+        harness = createHarness({ initialTab: 'prompts' });
+        await settleLayout(5);
+
+        const desktopShadow = getShellElements().shadowRoot;
+        const desktopRow = desktopShadow.querySelector('[data-prompt-block-id]') as HTMLElement | null;
+        expect(desktopRow).toBeTruthy();
+        expect(desktopRow!.draggable).toBe(true);
+        const desktopHandle = desktopRow!.querySelector('.ag-drag-handle') as HTMLElement | null;
+        expect(desktopHandle).toBeTruthy();
+        expect(isElementVisible(desktopHandle)).toBe(true);
+
+        harness.cleanup();
+        harness = null;
+
+        // 2. Mobile (390x844): draggable=false, .ag-drag-handle hidden, 460ms long-press opens ContextMenu
+        await page.viewport(390, 844);
+        harness = createHarness({ initialTab: 'prompts' });
+        await settleLayout(5);
+
+        const { dialog, shadowRoot } = getShellElements();
+        const mobileRow = shadowRoot.querySelector('[data-prompt-block-id]') as HTMLElement | null;
+        expect(mobileRow).toBeTruthy();
+        expect(mobileRow!.draggable).toBe(false);
+        expect(mobileRow!.getAttribute('draggable')).toBe('false');
+        const mobileHandle = mobileRow!.querySelector('.ag-drag-handle') as HTMLElement | null;
+        expect(isElementVisible(mobileHandle)).toBe(false);
+
+        const rect = mobileRow!.getBoundingClientRect();
+        mobileRow!.dispatchEvent(
+            new PointerEvent('pointerdown', {
+                bubbles: true,
+                composed: true,
+                pointerType: 'touch',
+                pointerId: 1,
+                isPrimary: true,
+                clientX: rect.left + 80,
+                clientY: rect.top + 20,
+            }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 520));
+        await settleLayout(4);
+
+        const ctxMenu = shadowRoot.querySelector('.ag-ctx-menu') as HTMLElement | null;
+        expect(ctxMenu, 'mobile: 460ms long-press should open prompt block ContextMenu').toBeTruthy();
+        expect(ctxMenu!.textContent).toContain('编辑提示词');
+        expect(ctxMenu!.textContent).toContain('删除提示词');
+
+        mobileRow!.dispatchEvent(
+            new PointerEvent('pointerup', {
+                bubbles: true,
+                composed: true,
+                pointerType: 'touch',
+                pointerId: 1,
+                isPrimary: true,
+                clientX: rect.left + 80,
+                clientY: rect.top + 20,
+            }),
+        );
+        await settleLayout(3);
+
+        assertTouchTargetsAndInputs(shadowRoot, 'mobile:#11:ctx-menu');
+        assertNoHorizontalOverflow(dialog, shadowRoot, 'mobile:#11:ctx-menu');
+    });
 });
