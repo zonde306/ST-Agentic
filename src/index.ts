@@ -1,9 +1,7 @@
 import { AgentRunner } from '@/core/agents';
 import {
-    AssistantRunner,
-    AssistantSessionStore,
-    UndoStore,
-    createChatMetadataUndoAdapter,
+    type AssistantRunner,
+    createGlobalAssistantRuntime,
 } from '@/core/assistant';
 import { PROMPT_TRANSFORM_EVENTS, type ToolEventPayload, type ToolSideGenApi } from '@/core/bridge';
 import {
@@ -1561,7 +1559,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             if (agentId.startsWith('assistant:') && assistantRunner) {
                 const sessionId = agentId.slice('assistant:'.length);
                 await assistantRunner.compactSession(sessionId, { mode: 'full' });
-                trajectoryStore.saveToHost(bridge);
+                assistantRunner.sessionStore.persistTrajectories();
                 const session = assistantRunner.getSession(sessionId);
                 const updatedStatus = assistantRunner.getSessionTokenStatus(sessionId);
                 return {
@@ -2821,20 +2819,6 @@ jQuery(async () => {
             },
         };
 
-        const undoStore = new UndoStore({
-            persistence: createChatMetadataUndoAdapter(
-                () => bridge.getMetadata(),
-                () => bridge.saveChatDebounced(),
-            ),
-        });
-        await undoStore.load();
-
-        const assistantSessionStore = new AssistantSessionStore({
-            bridge,
-            trajectoryStore,
-            persistenceMode: 'metadata',
-        });
-
         const applyAssistantSettingsUpdate = async (
             updater: (prev: Settings) => Settings,
         ): Promise<Settings> => {
@@ -2848,14 +2832,11 @@ jQuery(async () => {
             return canonicalClone(currentSettings);
         };
 
-        const assistantRunner = new AssistantRunner({
+        const globalAssistant = createGlobalAssistantRuntime({
             bridge,
             transport,
             store,
             vfs,
-            trajectoryStore,
-            sessionStore: assistantSessionStore,
-            undoStore,
             traceLogger,
             settings: () => currentSettings,
             updateSettings: applyAssistantSettingsUpdate,
@@ -2882,6 +2863,11 @@ jQuery(async () => {
                 };
             },
         });
+        await globalAssistant.load();
+        const {
+            sessionStore: assistantSessionStore,
+            runner: assistantRunner,
+        } = globalAssistant;
 
         const agentRunner = new AgentRunner({
             bridge,
@@ -3113,10 +3099,10 @@ jQuery(async () => {
             dataStore: store,
         });
 
-        // Persist assistant trajectory updates whenever AssistantRunner notifies subscribers.
+        // Persist global assistant trajectory updates whenever AssistantRunner notifies subscribers.
         const unsubscribeAssistantPersist = assistantRunner.subscribe(() => {
-            if (trajectoryStore.listAgentIds().length > 0) {
-                trajectoryStore.saveToHost(bridge);
+            if (globalAssistant.trajectoryStore.listAgentIds().length > 0) {
+                assistantSessionStore.persistTrajectories();
             }
         });
 
@@ -3376,8 +3362,7 @@ jQuery(async () => {
             invalidateHeadIndex();
             hydrateTrajectoryStore(trajectoryStore, TrajectoryStore.loadFromHost(bridge));
             sideGenService.onChatChanged({ reloadTrajectory: false });
-            await undoStore.load();
-            await assistantRunner.sessionStore.load();
+            await globalAssistant.load();
             syncActiveTargetFromChat();
             appStore?.setTraces(traceLogger.listTraces());
             appStore?.setBackgroundTasks(barrierCoordinator.listTasks());
