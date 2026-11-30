@@ -54,6 +54,44 @@ import {
 type PhaseFilter = 'all' | PipelinePhase;
 type DetailViewTab = 'steps' | 'raw';
 
+type ToolStepWithTelemetry = ToolStepLog & {
+    roundIndex?: number;
+    ttftMs?: number;
+    responseModel?: string;
+};
+
+type AssistantRoundWithTelemetry = AssistantRoundLog & {
+    ttftMs?: number;
+    responseModel?: string;
+};
+
+type TraceWithTelemetry = AgentRunTrace & {
+    responseModel?: string;
+};
+
+function isFiniteDuration(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function resolveResponseModelMeta(
+    configuredModel: string,
+    responseModel?: string,
+): { model: string; tooltip: string; differs: boolean } | null {
+    const trimmed = responseModel?.trim();
+    if (!trimmed) {
+        return null;
+    }
+    const configured = configuredModel.trim();
+    const differs = Boolean(configured && trimmed !== configured);
+    return {
+        model: trimmed,
+        differs,
+        tooltip: differs
+            ? `配置: ${configuredModel} → 实际响应: ${trimmed}`
+            : `实际响应模型: ${trimmed}`,
+    };
+}
+
 const PHASE_OPTIONS: readonly { value: PhaseFilter; label: string }[] = [
     { value: 'all', label: '全部时机' },
     { value: 'before_turn', label: '1. 生成回复前' },
@@ -137,10 +175,12 @@ function stepMatchesSearch(step: ToolStepLog, lowerQuery: string): boolean {
     if (!lowerQuery) {
         return false;
     }
+    const stepWithTel = step as ToolStepWithTelemetry;
     return (
         step.toolName.toLowerCase().includes(lowerQuery)
         || step.result.toLowerCase().includes(lowerQuery)
         || (step.error?.toLowerCase().includes(lowerQuery) ?? false)
+        || (stepWithTel.responseModel?.toLowerCase().includes(lowerQuery) ?? false)
         || formatJsonBlock(step.args).toLowerCase().includes(lowerQuery)
     );
 }
@@ -307,11 +347,13 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
     if (!query) {
         return true;
     }
+    const traceWithTel = trace as TraceWithTelemetry;
     const q = query.toLowerCase();
     if (
         trace.agentName.toLowerCase().includes(q)
         || trace.agentProfileId.toLowerCase().includes(q)
         || trace.model.toLowerCase().includes(q)
+        || (traceWithTel.responseModel?.toLowerCase().includes(q) ?? false)
         || trace.runId.toLowerCase().includes(q)
         || (trace.triggerLabel?.toLowerCase().includes(q) ?? false)
         || (trace.lorebookNames?.some((name) => name.toLowerCase().includes(q)) ?? false)
@@ -323,7 +365,8 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
             (round) =>
                 (round.reasoning?.toLowerCase().includes(q) ?? false)
                 || (round.content?.toLowerCase().includes(q) ?? false)
-                || (round.finishTurnSummary?.toLowerCase().includes(q) ?? false),
+                || (round.finishTurnSummary?.toLowerCase().includes(q) ?? false)
+                || ((round as AssistantRoundWithTelemetry).responseModel?.toLowerCase().includes(q) ?? false),
         ) ?? false)
         || `#${trace.target.messageId}`.includes(q)
     ) {
@@ -333,6 +376,7 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
 }
 
 function buildTraceSnapshotPayload(trace: AgentRunTrace): Record<string, unknown> {
+    const traceWithTel = trace as TraceWithTelemetry;
     return {
         runId: trace.runId,
         target: trace.target,
@@ -344,6 +388,7 @@ function buildTraceSnapshotPayload(trace: AgentRunTrace): Record<string, unknown
         ...(trace.triggerSource ? { triggerSource: trace.triggerSource } : {}),
         ...(trace.lorebookNames?.length ? { lorebookNames: trace.lorebookNames } : {}),
         model: trace.model,
+        ...(traceWithTel.responseModel ? { responseModel: traceWithTel.responseModel } : {}),
         status: trace.status,
         durationMs: trace.durationMs,
         usage: trace.usage,
@@ -581,6 +626,8 @@ function LogStepBranchButton({
 interface LogStepCardHeaderProps {
     step: ToolStepLog;
     stepKey: string;
+    configuredModel: string;
+    fallbackRound?: AssistantRoundWithTelemetry;
     stepRunning: boolean;
     isExpanded: boolean;
     onToggle: () => void;
@@ -590,12 +637,24 @@ interface LogStepCardHeaderProps {
 function LogStepCardHeader({
     step,
     stepKey,
+    configuredModel,
+    fallbackRound,
     stepRunning,
     isExpanded,
     onToggle,
     getContextMenu,
 }: LogStepCardHeaderProps) {
     const ctxProps = useContextMenuTrigger(getContextMenu);
+    const stepWithTel = step as ToolStepWithTelemetry;
+    const actualModelMeta = resolveResponseModelMeta(
+        configuredModel,
+        stepWithTel.responseModel ?? fallbackRound?.responseModel,
+    );
+    const ttftMs = isFiniteDuration(stepWithTel.ttftMs)
+        ? stepWithTel.ttftMs
+        : isFiniteDuration(fallbackRound?.ttftMs)
+            ? fallbackRound.ttftMs
+            : undefined;
     return (
         <button
             type="button"
@@ -629,7 +688,36 @@ function LogStepCardHeader({
                     {step.toolCallId}
                 </span>
             </span>
-            <span class="ag-row-wrap" style={{ gap: '6px' }}>
+            <span class="ag-row-wrap" style={{ gap: '6px', minWidth: 0 }}>
+                {actualModelMeta ? (
+                    <span
+                        data-log-step-response-model={actualModelMeta.model}
+                        title={actualModelMeta.tooltip}
+                        style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
+                    >
+                        <Badge
+                            tone={actualModelMeta.differs ? 'warning' : 'neutral'}
+                            className="ag-mono"
+                            title={actualModelMeta.tooltip}
+                        >
+                            {actualModelMeta.model}
+                        </Badge>
+                    </span>
+                ) : null}
+                {ttftMs !== undefined ? (
+                    <span
+                        class="ag-mono"
+                        data-log-step-ttft={String(ttftMs)}
+                        title="首字延迟 (TTFT)"
+                        style={{
+                            fontSize: '11px',
+                            color: 'var(--muted-foreground)',
+                            whiteSpace: 'nowrap',
+                        }}
+                    >
+                        TTFT {formatDurationMs(ttftMs)}
+                    </span>
+                ) : null}
                 {stepRunning ? (
                     <Badge tone="primary">
                         <IconRefresh size={12} />
@@ -643,12 +731,14 @@ function LogStepCardHeader({
                 )}
                 <span
                     class="ag-mono"
+                    data-log-step-duration={String(step.durationMs)}
                     style={{
                         fontSize: '11px',
                         color: 'var(--muted-foreground)',
+                        whiteSpace: 'nowrap',
                     }}
                 >
-                    {stepRunning ? '进行中...' : formatDurationMs(step.durationMs)}
+                    {stepRunning ? '进行中...' : `执行 ${formatDurationMs(step.durationMs)}`}
                 </span>
             </span>
         </button>
@@ -1590,10 +1680,35 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             },
         ];
 
+        const traceWithTel = selectedTrace as TraceWithTelemetry;
+        const assistantRounds = (selectedTrace.assistantRounds ?? []) as AssistantRoundWithTelemetry[];
+        const roundByIndex = new Map<number, AssistantRoundWithTelemetry>();
+        for (const round of assistantRounds) {
+            roundByIndex.set(round.roundIndex, round);
+        }
+
+        const latestRoundModel = [...assistantRounds]
+            .reverse()
+            .find((r) => Boolean(r.responseModel?.trim()))
+            ?.responseModel;
+        const latestStepModel = [...(selectedTrace.toolSteps as ToolStepWithTelemetry[])]
+            .reverse()
+            .find((s) => Boolean(s.responseModel?.trim()))
+            ?.responseModel;
+        const headerModelMeta = resolveResponseModelMeta(
+            selectedTrace.model,
+            traceWithTel.responseModel ?? latestRoundModel ?? latestStepModel,
+        );
+        const headerTtftMs =
+            assistantRounds.find((r) => isFiniteDuration(r.ttftMs))?.ttftMs
+            ?? (selectedTrace.toolSteps as ToolStepWithTelemetry[]).find((s) =>
+                isFiniteDuration(s.ttftMs),
+            )?.ttftMs;
+
         const resolvedSummary = resolveTraceAssistantSummary(selectedTrace);
-        const roundsBeforeStep = new Map<number, AssistantRoundLog[]>();
-        const trailingRounds: AssistantRoundLog[] = [];
-        for (const round of selectedTrace.assistantRounds ?? []) {
+        const roundsBeforeStep = new Map<number, AssistantRoundWithTelemetry[]>();
+        const trailingRounds: AssistantRoundWithTelemetry[] = [];
+        for (const round of assistantRounds) {
             if (selectedTrace.toolSteps.length === 0 || round.beforeStepIndex >= selectedTrace.toolSteps.length) {
                 trailingRounds.push(round);
             } else {
@@ -1607,11 +1722,34 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             }
         }
 
-        const renderRoundInterlude = (round: AssistantRoundLog, keySuffix: string) => {
+        const finishRounds = assistantRounds.filter((r) => r.isFinishTurn);
+        const finalFinishRound: AssistantRoundWithTelemetry | null =
+            finishRounds.length > 0 ? finishRounds[finishRounds.length - 1] : null;
+        const finishTelemetryRound: AssistantRoundWithTelemetry | null =
+            finalFinishRound
+            ?? (resolvedSummary !== null && trailingRounds.length > 0
+                ? trailingRounds[trailingRounds.length - 1]
+                : null);
+        const finishModelMeta = resolveResponseModelMeta(
+            selectedTrace.model,
+            finishTelemetryRound?.responseModel ?? traceWithTel.responseModel,
+        );
+        const finishTtftMs = isFiniteDuration(finishTelemetryRound?.ttftMs)
+            ? finishTelemetryRound.ttftMs
+            : undefined;
+        const finishFallbackText = finalFinishRound?.finishTurnSummary?.trim() || null;
+        const shouldRenderFinishBlock = resolvedSummary !== null || finalFinishRound !== null;
+
+        const renderRoundInterlude = (round: AssistantRoundWithTelemetry, keySuffix: string) => {
             const { reasoning, content } = getRenderableRoundParts(round, selectedTrace);
             if (!reasoning && !content) {
                 return null;
             }
+            const roundModelMeta = resolveResponseModelMeta(
+                selectedTrace.model,
+                round.responseModel,
+            );
+            const roundTtftMs = isFiniteDuration(round.ttftMs) ? round.ttftMs : undefined;
             return (
                 <div
                     key={`${selectedTrace.runId}_round_${round.roundIndex}_${keySuffix}`}
@@ -1620,9 +1758,34 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     data-before-step-index={round.beforeStepIndex}
                 >
                     <div class="ag-round-interlude-header">
-                        <span class="ag-row" style={{ gap: '6px' }}>
+                        <span class="ag-row-wrap" style={{ gap: '6px', minWidth: 0 }}>
                             <Badge tone="neutral">第 {round.roundIndex + 1} 轮</Badge>
                             <span>AI 推理</span>
+                            {roundModelMeta ? (
+                                <span
+                                    data-log-round-response-model={roundModelMeta.model}
+                                    title={roundModelMeta.tooltip}
+                                    style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
+                                >
+                                    <Badge
+                                        tone={roundModelMeta.differs ? 'warning' : 'neutral'}
+                                        className="ag-mono"
+                                        title={roundModelMeta.tooltip}
+                                    >
+                                        {roundModelMeta.model}
+                                    </Badge>
+                                </span>
+                            ) : null}
+                            {roundTtftMs !== undefined ? (
+                                <span
+                                    class="ag-mono"
+                                    data-log-round-ttft={String(roundTtftMs)}
+                                    title="首字延迟 (TTFT)"
+                                    style={{ whiteSpace: 'nowrap' }}
+                                >
+                                    TTFT {formatDurationMs(roundTtftMs)}
+                                </span>
+                            ) : null}
                         </span>
                         {round.timestamp ? (
                             <span class="ag-mono">{formatTimestamp(round.timestamp)}</span>
@@ -1680,7 +1843,38 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                     <Badge tone="primary" title={selectedTrace.phase}>
                                         {getPlainPhaseLabel(selectedTrace.phase)}
                                     </Badge>
-                                    <span class="ag-mono">{selectedTrace.model}</span>
+                                    {headerModelMeta ? (
+                                        <span
+                                            data-log-header-response-model={headerModelMeta.model}
+                                            title={headerModelMeta.tooltip}
+                                            style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
+                                        >
+                                            <Badge
+                                                tone={headerModelMeta.differs ? 'warning' : 'neutral'}
+                                                className="ag-mono"
+                                                title={headerModelMeta.tooltip}
+                                            >
+                                                {headerModelMeta.model}
+                                            </Badge>
+                                        </span>
+                                    ) : (
+                                        <span class="ag-mono">{selectedTrace.model}</span>
+                                    )}
+                                    {headerTtftMs !== undefined ? (
+                                        <span
+                                            data-log-header-ttft={String(headerTtftMs)}
+                                            title="首字延迟 (TTFT)"
+                                            style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
+                                        >
+                                            <Badge
+                                                tone="neutral"
+                                                className="ag-mono"
+                                                title="首字延迟 (TTFT)"
+                                            >
+                                                TTFT {formatDurationMs(headerTtftMs)}
+                                            </Badge>
+                                        </span>
+                                    ) : null}
                                     {selectedTrace.triggerLabel ? (
                                         <Badge tone="neutral">{selectedTrace.triggerLabel}</Badge>
                                     ) : null}
@@ -2010,6 +2204,11 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                         const isExpanded = expandedStepKeys.has(refMapKey);
                                         const stepRunning = isStepRunning(step);
                                         const beforeRounds = roundsBeforeStep.get(arrayIndex) ?? [];
+                                        const stepRoundIdx = (step as ToolStepWithTelemetry).roundIndex;
+                                        const fallbackRound =
+                                            stepRoundIdx !== undefined
+                                                ? roundByIndex.get(stepRoundIdx)
+                                                : undefined;
                                         return (
                                             <Fragment key={refMapKey}>
                                                 {beforeRounds.map((round, roundIdx) =>
@@ -2039,6 +2238,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                     <LogStepCardHeader
                                                         step={step}
                                                         stepKey={stepKey}
+                                                        configuredModel={selectedTrace.model}
+                                                        fallbackRound={fallbackRound}
                                                         stepRunning={stepRunning}
                                                         isExpanded={isExpanded}
                                                         onToggle={() => toggleStepExpanded(refMapKey)}
@@ -2119,34 +2320,90 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                 </>
                             )}
 
-                            {resolvedSummary ? (
+                            {shouldRenderFinishBlock ? (
                                 <div class="ag-card" data-log-assistant-summary={selectedTrace.runId}>
                                     <div class="ag-card-header">
-                                        <span class="ag-card-title">AI 输出摘要</span>
-                                        <Button
-                                            size="sm"
-                                            variant="ghost"
-                                            icon={<IconCopy size={13} />}
-                                            onClick={() =>
-                                                void handleCopyPlainText(
-                                                    'AI 输出摘要',
-                                                    resolvedSummary,
-                                                )
-                                            }
-                                        >
-                                            复制正文
-                                        </Button>
+                                        <div class="ag-row-wrap" style={{ gap: '6px', minWidth: 0 }}>
+                                            <span class="ag-card-title">
+                                                {finalFinishRound
+                                                    ? resolvedSummary
+                                                        ? '结束回合 · AI 输出摘要'
+                                                        : '结束回合'
+                                                    : 'AI 输出摘要'}
+                                            </span>
+                                            {finishModelMeta ? (
+                                                <span
+                                                    data-log-finish-response-model={finishModelMeta.model}
+                                                    title={finishModelMeta.tooltip}
+                                                    style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
+                                                >
+                                                    <Badge
+                                                        tone={finishModelMeta.differs ? 'warning' : 'neutral'}
+                                                        className="ag-mono"
+                                                        title={finishModelMeta.tooltip}
+                                                    >
+                                                        {finishModelMeta.model}
+                                                    </Badge>
+                                                </span>
+                                            ) : null}
+                                            {finishTtftMs !== undefined ? (
+                                                <span
+                                                    data-log-finish-ttft={String(finishTtftMs)}
+                                                    title="结束回合首字延迟 (TTFT)"
+                                                    style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
+                                                >
+                                                    <Badge
+                                                        tone="neutral"
+                                                        className="ag-mono"
+                                                        title="结束回合首字延迟 (TTFT)"
+                                                    >
+                                                        TTFT {formatDurationMs(finishTtftMs)}
+                                                    </Badge>
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                        {resolvedSummary ? (
+                                            <Button
+                                                size="sm"
+                                                variant="ghost"
+                                                icon={<IconCopy size={13} />}
+                                                onClick={() =>
+                                                    void handleCopyPlainText(
+                                                        'AI 输出摘要',
+                                                        resolvedSummary,
+                                                    )
+                                                }
+                                            >
+                                                复制正文
+                                            </Button>
+                                        ) : null}
                                     </div>
                                     <div class="ag-card-body">
-                                        <pre
-                                            class="ag-pre"
-                                            style={{
-                                                whiteSpace: 'pre-wrap',
-                                                wordBreak: 'break-word',
-                                            }}
-                                        >
-                                            {resolvedSummary}
-                                        </pre>
+                                        {resolvedSummary ? (
+                                            <pre
+                                                class="ag-pre"
+                                                style={{
+                                                    whiteSpace: 'pre-wrap',
+                                                    wordBreak: 'break-word',
+                                                }}
+                                            >
+                                                {resolvedSummary}
+                                            </pre>
+                                        ) : finishFallbackText ? (
+                                            <pre
+                                                class="ag-pre"
+                                                style={{
+                                                    whiteSpace: 'pre-wrap',
+                                                    wordBreak: 'break-word',
+                                                }}
+                                            >
+                                                {finishFallbackText}
+                                            </pre>
+                                        ) : (
+                                            <div class="ag-field-hint">
+                                                本轮已正常结束（无额外正文摘要）。
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
                             ) : null}

@@ -1131,4 +1131,144 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
             assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#15:wi`);
         }
     });
+
+    it('(#19-UI) renders per-step, round-interlude, header, and finish-block TTFT and actual responseModel with diff tooltip across desktop and mobile', async () => {
+        const telemetryTrace = {
+            runId: 'run_telemetry_19',
+            target: { messageId: 19, swipeId: 0 },
+            phase: 'main_turn',
+            agentProfileId: 'main_agent',
+            agentName: '主控智能体',
+            model: 'claude-sonnet-4-alias',
+            responseModel: 'claude-sonnet-4-20250514',
+            status: 'completed',
+            startedAt: Date.now() - 4200,
+            finishedAt: Date.now(),
+            durationMs: 4200,
+            usage: { inputTokens: 2100, cachedTokens: 1600, outputTokens: 320, totalTokens: 2420 },
+            assistantRounds: [
+                {
+                    roundIndex: 0,
+                    beforeStepIndex: 0,
+                    reasoning: '先读取角色状态文件，确认当前好感与装备。',
+                    responseModel: 'claude-sonnet-4-20250514',
+                    ttftMs: 480,
+                    timestamp: Date.now() - 3800,
+                },
+                {
+                    roundIndex: 1,
+                    beforeStepIndex: 2,
+                    isFinishTurn: true,
+                    responseModel: 'claude-sonnet-4-20250514-final',
+                    ttftMs: 1250,
+                    timestamp: Date.now() - 100,
+                },
+            ],
+            toolSteps: [
+                {
+                    stepIndex: 0,
+                    roundIndex: 0,
+                    toolCallId: 'call_tel_0',
+                    toolName: 'read_file',
+                    args: { path: '/state.json' },
+                    result: '{"ok":true}',
+                    ok: true,
+                    durationMs: 65,
+                    ttftMs: 480,
+                    responseModel: 'claude-sonnet-4-20250514',
+                },
+                {
+                    stepIndex: 1,
+                    roundIndex: 0,
+                    toolCallId: 'call_tel_1',
+                    toolName: 'write_file',
+                    args: { path: '/notes.md', content: 'updated' },
+                    result: '{"written":true}',
+                    ok: true,
+                    durationMs: 42,
+                    // Exercises fallback from roundIndex -> assistantRounds[0]
+                },
+            ],
+            // Deliberately no assistantSummary to prove empty-summary isFinishTurn still renders finish block!
+        } as AgentRunTrace;
+
+        for (const vp of [
+            { label: 'desktop', width: 1280, height: 800, isMobile: false },
+            { label: 'mobile', width: 390, height: 844, isMobile: true },
+        ]) {
+            harness?.cleanup();
+            harness = null;
+            await page.viewport(vp.width, vp.height);
+
+            harness = createHarness({ initialTab: 'logs', initialTraces: [telemetryTrace] });
+            await settleLayout(5);
+            const { dialog, shadowRoot } = getShellElements();
+
+            if (vp.isMobile) {
+                const runBtn = shadowRoot.querySelector(
+                    '[data-log-run-item="run_telemetry_19"]',
+                ) as HTMLButtonElement;
+                runBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                await settleLayout(4);
+            }
+
+            // 1. Header Card actual responseModel + diff tooltip + TTFT
+            const headerModel = shadowRoot.querySelector('[data-log-header-response-model]') as HTMLElement | null;
+            expect(headerModel, `${vp.label}: header responseModel`).toBeTruthy();
+            expect(headerModel!.textContent).toContain('claude-sonnet-4-20250514');
+            expect(headerModel!.getAttribute('title')).toBe(
+                '配置: claude-sonnet-4-alias → 实际响应: claude-sonnet-4-20250514',
+            );
+            const headerTtft = shadowRoot.querySelector('[data-log-header-ttft]') as HTMLElement | null;
+            expect(headerTtft, `${vp.label}: header TTFT`).toBeTruthy();
+            expect(headerTtft!.textContent).toContain('TTFT 480 ms');
+
+            // 2. Round interlude responseModel + TTFT
+            const interlude = shadowRoot.querySelector('[data-log-round-interlude="0"]') as HTMLElement | null;
+            expect(interlude, `${vp.label}: round interlude`).toBeTruthy();
+            expect(interlude!.querySelector('[data-log-round-response-model]')?.getAttribute('title')).toBe(
+                '配置: claude-sonnet-4-alias → 实际响应: claude-sonnet-4-20250514',
+            );
+            expect(interlude!.querySelector('[data-log-round-ttft]')?.textContent).toContain('TTFT 480 ms');
+
+            // 3. LogStepCardHeaders (both direct & roundIndex fallback): responseModel + TTFT + 执行
+            const stepHeaders = Array.from(shadowRoot.querySelectorAll('[data-log-step-toggle]'));
+            expect(stepHeaders).toHaveLength(2);
+            for (const [idx, expectedExec] of [
+                [0, '执行 65 ms'],
+                [1, '执行 42 ms'],
+            ] as const) {
+                const hdr = stepHeaders[idx];
+                const modelBadge = hdr.querySelector('[data-log-step-response-model]') as HTMLElement | null;
+                expect(modelBadge, `${vp.label}: step ${idx} model badge`).toBeTruthy();
+                expect(modelBadge!.textContent).toContain('claude-sonnet-4-20250514');
+                expect(modelBadge!.getAttribute('title')).toBe(
+                    '配置: claude-sonnet-4-alias → 实际响应: claude-sonnet-4-20250514',
+                );
+                expect(hdr.querySelector('[data-log-step-ttft]')?.textContent).toContain('TTFT 480 ms');
+                expect(hdr.querySelector('[data-log-step-duration]')?.textContent).toContain(expectedExec);
+            }
+
+            // 4. Finish block card rendered even with empty summary when isFinishTurn round exists
+            const finishCard = shadowRoot.querySelector(
+                '[data-log-assistant-summary="run_telemetry_19"]',
+            ) as HTMLElement | null;
+            expect(finishCard, `${vp.label}: finish block card must render for isFinishTurn`).toBeTruthy();
+            expect(finishCard!.textContent).toContain('结束回合');
+            const finishModel = finishCard!.querySelector(
+                '[data-log-finish-response-model]',
+            ) as HTMLElement | null;
+            expect(finishModel, `${vp.label}: finish responseModel`).toBeTruthy();
+            expect(finishModel!.textContent).toContain('claude-sonnet-4-20250514-final');
+            expect(finishModel!.getAttribute('title')).toBe(
+                '配置: claude-sonnet-4-alias → 实际响应: claude-sonnet-4-20250514-final',
+            );
+            expect(finishCard!.querySelector('[data-log-finish-ttft]')?.textContent).toContain(
+                'TTFT 1.25 s',
+            );
+
+            assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#19-UI:logs`);
+            assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#19-UI:logs`);
+        }
+    });
 });
