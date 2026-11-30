@@ -25,6 +25,30 @@ interface MountedHarness {
     cleanup: () => void;
 }
 
+type ToolStepWithTelemetryFixture = AgentRunTrace['toolSteps'][number] & {
+    roundIndex?: number;
+    ttftMs?: number;
+    responseModel?: string;
+};
+
+type AssistantRoundWithTelemetryFixture = NonNullable<AgentRunTrace['assistantRounds']>[number] & {
+    ttftMs?: number;
+    responseModel?: string;
+};
+
+type TraceWithTelemetryFixture = Omit<AgentRunTrace, 'toolSteps' | 'assistantRounds'> & {
+    responseModel?: string;
+    resumeSegments?: Array<{
+        beforeStepIndex: number;
+        resumedAt: number;
+        reason: string;
+        rolledBackLastRound?: boolean;
+        rolledBackToolSummary?: string;
+    }>;
+    toolSteps: ToolStepWithTelemetryFixture[];
+    assistantRounds?: AssistantRoundWithTelemetryFixture[];
+};
+
 function nextAnimationFrame(): Promise<void> {
     return new Promise((resolve) => {
         requestAnimationFrame(() => resolve());
@@ -1133,17 +1157,19 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
     });
 
     it('(#19-UI) renders per-step, round-interlude, header, and finish-block TTFT and actual responseModel with diff tooltip across desktop and mobile', async () => {
-        const telemetryTrace = {
+        const now = Date.now();
+        const telemetryTrace: TraceWithTelemetryFixture = {
             runId: 'run_telemetry_19',
             target: { messageId: 19, swipeId: 0 },
             phase: 'main_turn',
             agentProfileId: 'main_agent',
             agentName: '主控智能体',
+            connectionId: 'conn_primary',
             model: 'claude-sonnet-4-alias',
             responseModel: 'claude-sonnet-4-20250514',
             status: 'completed',
-            startedAt: Date.now() - 4200,
-            finishedAt: Date.now(),
+            startedAt: now - 4200,
+            endedAt: now,
             durationMs: 4200,
             usage: { inputTokens: 2100, cachedTokens: 1600, outputTokens: 320, totalTokens: 2420 },
             assistantRounds: [
@@ -1153,7 +1179,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                     reasoning: '先读取角色状态文件，确认当前好感与装备。',
                     responseModel: 'claude-sonnet-4-20250514',
                     ttftMs: 480,
-                    timestamp: Date.now() - 3800,
+                    timestamp: now - 3800,
                 },
                 {
                     roundIndex: 1,
@@ -1161,7 +1187,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                     isFinishTurn: true,
                     responseModel: 'claude-sonnet-4-20250514-final',
                     ttftMs: 1250,
-                    timestamp: Date.now() - 100,
+                    timestamp: now - 100,
                 },
             ],
             toolSteps: [
@@ -1174,6 +1200,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                     result: '{"ok":true}',
                     ok: true,
                     durationMs: 65,
+                    startedAt: now - 3500,
                     ttftMs: 480,
                     responseModel: 'claude-sonnet-4-20250514',
                 },
@@ -1186,11 +1213,12 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                     result: '{"written":true}',
                     ok: true,
                     durationMs: 42,
+                    startedAt: now - 3200,
                     // Exercises fallback from roundIndex -> assistantRounds[0]
                 },
             ],
             // Deliberately no assistantSummary to prove empty-summary isFinishTurn still renders finish block!
-        } as AgentRunTrace;
+        };
 
         for (const vp of [
             { label: 'desktop', width: 1280, height: 800, isMobile: false },
@@ -1269,6 +1297,131 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
 
             assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#19-UI:logs`);
             assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#19-UI:logs`);
+        }
+    });
+
+    it('(#20-UI) renders inline continue-prior-chain dividers (normal & rollback) at beforeStepIndex and 续跑 N 次 badges in header & run item across desktop and mobile', async () => {
+        const now = Date.now();
+        const resumedTrace: TraceWithTelemetryFixture = {
+            runId: 'run_resumed_20',
+            target: { messageId: 20, swipeId: 0 },
+            phase: 'main_turn',
+            agentProfileId: 'main_agent',
+            agentName: '主控智能体',
+            connectionId: 'conn_primary',
+            model: 'claude-sonnet-4',
+            status: 'completed',
+            startedAt: now - 8000,
+            endedAt: now,
+            durationMs: 8000,
+            usage: { inputTokens: 3100, cachedTokens: 2500, outputTokens: 540, totalTokens: 3640 },
+            resumeSegments: [
+                {
+                    beforeStepIndex: 1,
+                    resumedAt: now - 5000,
+                    reason: 'network_error',
+                },
+                {
+                    beforeStepIndex: 2,
+                    resumedAt: now - 2000,
+                    reason: 'user_stop',
+                    rolledBackLastRound: true,
+                    rolledBackToolSummary: 'write_file(/draft.md)',
+                },
+            ],
+            toolSteps: [
+                {
+                    stepIndex: 0,
+                    toolCallId: 'call_res_0',
+                    toolName: 'read_file',
+                    args: { path: '/world.md' },
+                    result: '{"ok":true}',
+                    ok: true,
+                    durationMs: 40,
+                    startedAt: now - 7500,
+                },
+                {
+                    stepIndex: 1,
+                    toolCallId: 'call_res_1',
+                    toolName: 'grep_files',
+                    args: { query: '城门' },
+                    result: '{"hits":2}',
+                    ok: true,
+                    durationMs: 55,
+                    startedAt: now - 4500,
+                },
+            ],
+            assistantRounds: [
+                {
+                    roundIndex: 2,
+                    beforeStepIndex: 2,
+                    isFinishTurn: true,
+                    responseModel: 'claude-sonnet-4',
+                    ttftMs: 390,
+                    timestamp: now - 500,
+                },
+            ],
+            assistantSummary: '续跑完成，正文已收束。',
+        };
+
+        for (const vp of [
+            { label: 'desktop', width: 1280, height: 800, isMobile: false },
+            { label: 'mobile', width: 390, height: 844, isMobile: true },
+        ]) {
+            harness?.cleanup();
+            harness = null;
+            await page.viewport(vp.width, vp.height);
+
+            harness = createHarness({ initialTab: 'logs', initialTraces: [resumedTrace] });
+            await settleLayout(5);
+            const { dialog, shadowRoot } = getShellElements();
+
+            // 1. Run item in left list shows primary badge `续跑 2 次`
+            const runItem = shadowRoot.querySelector(
+                '[data-log-run-item="run_resumed_20"]',
+            ) as HTMLButtonElement | null;
+            expect(runItem, `${vp.label}: run item`).toBeTruthy();
+            const runResumeBadge = runItem!.querySelector(
+                '[data-log-run-resume-badge="2"]',
+            ) as HTMLElement | null;
+            expect(runResumeBadge, `${vp.label}: run item resume badge`).toBeTruthy();
+            expect(runResumeBadge!.textContent).toContain('续跑 2 次');
+            expect(runResumeBadge!.querySelector('.ag-badge-primary')).toBeTruthy();
+
+            if (vp.isMobile) {
+                runItem!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                await settleLayout(4);
+            }
+
+            // 2. Top Header Card shows primary badge `续跑 2 次`
+            const headerResumeBadge = shadowRoot.querySelector(
+                '[data-log-header-resume-badge="2"]',
+            ) as HTMLElement | null;
+            expect(headerResumeBadge, `${vp.label}: header resume badge`).toBeTruthy();
+            expect(headerResumeBadge!.textContent).toContain('续跑 2 次');
+            expect(headerResumeBadge!.querySelector('.ag-badge-primary')).toBeTruthy();
+
+            // 3. Inline resume dividers appear at exact positions in chronological DOM order
+            const timelineNodes = Array.from(
+                shadowRoot.querySelectorAll(
+                    '[data-log-step-card], [data-log-resume-divider], [data-log-assistant-summary]',
+                ),
+            );
+            expect(timelineNodes).toHaveLength(5);
+            expect(timelineNodes[0].getAttribute('data-log-step-index')).toBe('0');
+            expect(timelineNodes[1].getAttribute('data-log-resume-divider')).toBe('0');
+            expect(timelineNodes[1].getAttribute('data-rollback')).toBe('false');
+            expect(timelineNodes[1].textContent).toContain('↻ 从断点继续 · 已承接前序 1 步');
+            expect(timelineNodes[2].getAttribute('data-log-step-index')).toBe('1');
+            expect(timelineNodes[3].getAttribute('data-log-resume-divider')).toBe('1');
+            expect(timelineNodes[3].getAttribute('data-rollback')).toBe('true');
+            expect(timelineNodes[3].textContent).toContain(
+                '↺ 已回滚上一拍工具（write_file(/draft.md)）并从断点继续',
+            );
+            expect(timelineNodes[4].getAttribute('data-log-assistant-summary')).toBe('run_resumed_20');
+
+            assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#20-UI:logs`);
+            assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#20-UI:logs`);
         }
     });
 });

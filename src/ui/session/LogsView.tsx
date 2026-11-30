@@ -65,8 +65,17 @@ type AssistantRoundWithTelemetry = AssistantRoundLog & {
     responseModel?: string;
 };
 
+type TraceResumeSegmentLocal = {
+    beforeStepIndex: number;
+    resumedAt: number;
+    reason: string;
+    rolledBackLastRound?: boolean;
+    rolledBackToolSummary?: string;
+};
+
 type TraceWithTelemetry = AgentRunTrace & {
     responseModel?: string;
+    resumeSegments?: TraceResumeSegmentLocal[];
 };
 
 function isFiniteDuration(value: unknown): value is number {
@@ -361,6 +370,11 @@ export function matchesTraceSearch(trace: AgentRunTrace, query: string): boolean
         || (trace.outputPreview?.toLowerCase().includes(q) ?? false)
         || (trace.error?.toLowerCase().includes(q) ?? false)
         || (trace.retryEvents?.some((ev) => ev.reason.toLowerCase().includes(q)) ?? false)
+        || (traceWithTel.resumeSegments?.some(
+            (seg) =>
+                seg.reason.toLowerCase().includes(q)
+                || (seg.rolledBackToolSummary?.toLowerCase().includes(q) ?? false),
+        ) ?? false)
         || (trace.assistantRounds?.some(
             (round) =>
                 (round.reasoning?.toLowerCase().includes(q) ?? false)
@@ -402,6 +416,9 @@ function buildTraceSnapshotPayload(trace: AgentRunTrace): Record<string, unknown
         ...(trace.retryCount !== undefined ? { retryCount: trace.retryCount } : {}),
         ...(trace.roundMaxRetries !== undefined ? { roundMaxRetries: trace.roundMaxRetries } : {}),
         ...(trace.retryEvents?.length ? { retryEvents: trace.retryEvents } : {}),
+        ...(traceWithTel.resumeSegments?.length
+            ? { resumeSegments: traceWithTel.resumeSegments }
+            : {}),
         outputPreview: trace.outputPreview,
         error: trace.error,
         requestSnapshot: trace.requestSnapshot,
@@ -504,6 +521,18 @@ function LogRunItemButton({
                     ) : null}
                     {(trace.retryCount ?? 0) > 0 ? (
                         <Badge tone="warning">重试 {trace.retryCount} 次</Badge>
+                    ) : null}
+                    {((trace as TraceWithTelemetry).resumeSegments?.length ?? 0) > 0 ? (
+                        <span
+                            data-log-run-resume-badge={String(
+                                (trace as TraceWithTelemetry).resumeSegments!.length,
+                            )}
+                            style={{ display: 'inline-flex' }}
+                        >
+                            <Badge tone="primary">
+                                续跑 {(trace as TraceWithTelemetry).resumeSegments!.length} 次
+                            </Badge>
+                        </span>
                     ) : null}
                     <span class="ag-log-run-steps-hint">
                         <span title={trace.phase}>
@@ -1810,6 +1839,67 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             );
         };
 
+        const resumeSegments = traceWithTel.resumeSegments ?? [];
+        const resumeSegmentsBeforeStep = new Map<
+            number,
+            Array<{ seg: TraceResumeSegmentLocal; segIndex: number }>
+        >();
+        const trailingResumeSegments: Array<{
+            seg: TraceResumeSegmentLocal;
+            segIndex: number;
+        }> = [];
+        resumeSegments.forEach((seg, segIndex) => {
+            if (
+                selectedTrace.toolSteps.length === 0
+                || seg.beforeStepIndex >= selectedTrace.toolSteps.length
+            ) {
+                trailingResumeSegments.push({ seg, segIndex });
+            } else {
+                const bucketIndex = Math.max(0, seg.beforeStepIndex);
+                const list = resumeSegmentsBeforeStep.get(bucketIndex);
+                if (list) {
+                    list.push({ seg, segIndex });
+                } else {
+                    resumeSegmentsBeforeStep.set(bucketIndex, [{ seg, segIndex }]);
+                }
+            }
+        });
+
+        const renderResumeDivider = (seg: TraceResumeSegmentLocal, segIndex: number) => {
+            const isRollback = Boolean(seg.rolledBackLastRound);
+            const rollbackSummary = seg.rolledBackToolSummary?.trim();
+            const labelText = isRollback
+                ? rollbackSummary
+                    ? `↺ 已回滚上一拍工具（${rollbackSummary}）并从断点继续`
+                    : '↺ 已回滚上一拍工具并从断点继续'
+                : `↻ 从断点继续 · 已承接前序 ${seg.beforeStepIndex} 步`;
+            return (
+                <div
+                    key={`${selectedTrace.runId}_resume_${segIndex}_${seg.beforeStepIndex}`}
+                    class={
+                        isRollback
+                            ? 'ag-log-resume-divider ag-log-resume-divider-rollback'
+                            : 'ag-log-resume-divider'
+                    }
+                    role="separator"
+                    data-log-resume-divider={String(segIndex)}
+                    data-before-step-index={String(seg.beforeStepIndex)}
+                    data-rollback={isRollback ? 'true' : 'false'}
+                >
+                    <span class="ag-log-resume-divider-label">{labelText}</span>
+                    <span class="ag-log-resume-divider-meta">
+                        {isRollback && seg.beforeStepIndex > 0 ? (
+                            <Badge tone="neutral">已承接前序 {seg.beforeStepIndex} 步</Badge>
+                        ) : null}
+                        {seg.reason ? <Badge tone="neutral">{seg.reason}</Badge> : null}
+                        {seg.resumedAt ? (
+                            <span class="ag-mono">{formatTimestamp(seg.resumedAt)}</span>
+                        ) : null}
+                    </span>
+                </div>
+            );
+        };
+
         return (
             <div
                 ref={detailContentRef}
@@ -1839,6 +1929,16 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                         <Badge tone="warning">
                                             自动重试 {selectedTrace.retryCount} 次
                                         </Badge>
+                                    ) : null}
+                                    {resumeSegments.length > 0 ? (
+                                        <span
+                                            data-log-header-resume-badge={String(resumeSegments.length)}
+                                            style={{ display: 'inline-flex' }}
+                                        >
+                                            <Badge tone="primary">
+                                                续跑 {resumeSegments.length} 次
+                                            </Badge>
+                                        </span>
                                     ) : null}
                                     <Badge tone="primary" title={selectedTrace.phase}>
                                         {getPlainPhaseLabel(selectedTrace.phase)}
@@ -2140,6 +2240,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                 ? '运行中，正在等待模型响应或工具调用...'
                                                 : '本轮运行未调用工具（纯文本推理/输出）。'}
                                     </div>
+                                    {trailingResumeSegments.map(({ seg, segIndex }) =>
+                                        renderResumeDivider(seg, segIndex),
+                                    )}
                                     {trailingRounds.map((round, roundIdx) =>
                                         renderRoundInterlude(round, `tail_${roundIdx}`),
                                     )}
@@ -2203,6 +2306,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                         const isFocused = highlightedStepKey === stepKey;
                                         const isExpanded = expandedStepKeys.has(refMapKey);
                                         const stepRunning = isStepRunning(step);
+                                        const beforeResumeDividers =
+                                            resumeSegmentsBeforeStep.get(arrayIndex) ?? [];
                                         const beforeRounds = roundsBeforeStep.get(arrayIndex) ?? [];
                                         const stepRoundIdx = (step as ToolStepWithTelemetry).roundIndex;
                                         const fallbackRound =
@@ -2211,6 +2316,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                 : undefined;
                                         return (
                                             <Fragment key={refMapKey}>
+                                                {beforeResumeDividers.map(({ seg, segIndex }) =>
+                                                    renderResumeDivider(seg, segIndex),
+                                                )}
                                                 {beforeRounds.map((round, roundIdx) =>
                                                     renderRoundInterlude(
                                                         round,
@@ -2314,6 +2422,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                             </Fragment>
                                         );
                                     })}
+                                    {trailingResumeSegments.map(({ seg, segIndex }) =>
+                                        renderResumeDivider(seg, segIndex),
+                                    )}
                                     {trailingRounds.map((round, roundIdx) =>
                                         renderRoundInterlude(round, `after_${roundIdx}`),
                                     )}

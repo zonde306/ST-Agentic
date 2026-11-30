@@ -6579,6 +6579,54 @@ textarea:focus-visible {
     color: var(--muted-foreground);
 }
 
+/* Generation Logs — Continue Prior Chain Divider (#20-UI) */
+.ag-log-resume-divider {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 8px 12px;
+    border-radius: var(--radius-md);
+    border: 1px dashed color-mix(in srgb, var(--primary) 46%, var(--border));
+    background: color-mix(in srgb, var(--primary) 9%, var(--card));
+    color: var(--foreground);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.ag-log-resume-divider-rollback {
+    border-color: color-mix(in srgb, var(--warning) 52%, var(--border));
+    background: color-mix(in srgb, var(--warning) 10%, var(--card));
+}
+
+.ag-log-resume-divider-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-weight: 600;
+    color: var(--primary);
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+
+.ag-log-resume-divider-rollback .ag-log-resume-divider-label {
+    color: var(--warning);
+}
+
+.ag-log-resume-divider-meta {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--muted-foreground);
+}
+
 .ag-round-reasoning {
     display: flex;
     flex-direction: column;
