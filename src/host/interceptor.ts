@@ -30,6 +30,7 @@ const TAKEOVER_ACTIONS = new Set<GenerationAction>([
 ]);
 
 const PENDING_MAIN_GEN_FLIGHT_FALLBACK_MS = 15_000;
+const SWIPING_WATCHDOG_MS = 300;
 
 export type STGenerateInterceptor = (
     chatArg: unknown[],
@@ -40,6 +41,7 @@ export type STGenerateInterceptor = (
 
 export interface ResumeTakeoverOptions {
     rollbackLastToolRound?: boolean;
+    initialStepCount?: number;
 }
 
 export interface AgenticInterceptorOptions {
@@ -61,9 +63,12 @@ export interface AgenticInterceptorHandle {
 
 interface ActiveTakeoverSession {
     controller: AbortController;
+    action: GenerationAction;
+    targetMessageId?: number;
     renderer?: StreamRenderer;
     releaseGuard: () => void;
     released?: boolean;
+    userStopped?: boolean;
 }
 
 function normalizeTakeoverAction(rawType?: string): GenerationAction | null {
@@ -127,6 +132,86 @@ function eventTargetMatchesId(target: EventTarget | null, id: string): boolean {
         return Boolean(candidate.closest(`#${id}`));
     }
     return false;
+}
+
+function eventTargetMatchesStopButton(target: EventTarget | null): boolean {
+    if (!target || typeof target !== 'object') {
+        return false;
+    }
+    const candidate = target as {
+        id?: unknown;
+        classList?: { contains?: (cls: string) => boolean };
+        closest?: (selector: string) => unknown;
+    };
+    if (candidate.id === 'mes_stop' || candidate.classList?.contains?.('mes_stop')) {
+        return true;
+    }
+    if (typeof candidate.closest === 'function') {
+        return Boolean(candidate.closest('.mes_stop, #mes_stop'));
+    }
+    return false;
+}
+
+function clampChatSwipeBounds(messageId?: number): void {
+    if (!Array.isArray(chat) || chat.length === 0) {
+        return;
+    }
+    const idx =
+        typeof messageId === 'number'
+        && Number.isInteger(messageId)
+        && messageId >= 0
+        && messageId < chat.length
+            ? messageId
+            : chat.length - 1;
+    const msg = chat[idx] as Record<string, unknown> | undefined;
+    if (!msg || msg.is_user || msg.is_system) {
+        return;
+    }
+    if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
+        msg.swipes = [typeof msg.mes === 'string' ? msg.mes : ''];
+    }
+    const swipes = msg.swipes as unknown[];
+    if (!Array.isArray(msg.swipe_info)) {
+        msg.swipe_info = swipes.map(() => ({}));
+    } else {
+        const swipeInfo = msg.swipe_info as unknown[];
+        while (swipeInfo.length < swipes.length) {
+            swipeInfo.push({});
+        }
+    }
+    const rawSwipeId =
+        typeof msg.swipe_id === 'number' && Number.isFinite(msg.swipe_id)
+            ? Math.trunc(msg.swipe_id)
+            : 0;
+    const clamped = Math.max(0, Math.min(rawSwipeId, swipes.length - 1));
+    msg.swipe_id = clamped;
+    if (typeof swipes[clamped] === 'string' && typeof msg.mes !== 'string') {
+        msg.mes = swipes[clamped];
+    }
+}
+
+function clearStaleSendButtonDisplayNone(): void {
+    if (typeof document === 'undefined') {
+        return;
+    }
+    const selectors = ['#send_but', '#mes_continue', '#mes_impersonate'];
+    if (typeof document.querySelectorAll === 'function') {
+        const nodes = document.querySelectorAll(selectors.join(', '));
+        for (const el of Array.from(nodes)) {
+            (el as { classList?: { remove?: (cls: string) => void } })?.classList?.remove?.(
+                'displayNone',
+            );
+        }
+        return;
+    }
+    if (typeof document.querySelector === 'function') {
+        for (const sel of selectors) {
+            const el = document.querySelector(sel) as
+                | { classList?: { remove?: (cls: string) => void } }
+                | null;
+            el?.classList?.remove?.('displayNone');
+        }
+    }
 }
 
 function isLastChatMessageAssistant(): boolean {
@@ -221,10 +306,81 @@ export function createAgenticInterceptor(
     let pendingEmptySendTrigger = false;
     let pendingMainGenFlight = false;
     let pendingMainGenFlightTimer: ReturnType<typeof setTimeout> | null = null;
+    let preInterceptorAborted = false;
+    let swipingWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
 
     const isTakeoverSingleChat = (): boolean => {
         const settings = getSettings();
         return Boolean(settings && settings.runMode === 'takeover' && !selected_group);
+    };
+
+    const clearSwipingWatchdog = (): void => {
+        if (swipingWatchdogTimer !== null) {
+            clearTimeout(swipingWatchdogTimer);
+            swipingWatchdogTimer = null;
+        }
+    };
+
+    const scheduleSwipingWatchdog = (): void => {
+        clearSwipingWatchdog();
+        swipingWatchdogTimer = setTimeout(() => {
+            swipingWatchdogTimer = null;
+            if (activeSession !== null || pendingMainGenFlight) {
+                return;
+            }
+            if (typeof document !== 'undefined' && document.body?.dataset) {
+                if (document.body.dataset.swiping) {
+                    delete document.body.dataset.swiping;
+                    if (typeof showSwipeButtons === 'function') {
+                        showSwipeButtons();
+                    }
+                    if (isTakeoverSingleChat()) {
+                        clearStaleSendButtonDisplayNone();
+                    }
+                }
+                if (document.body.dataset.generating) {
+                    delete document.body.dataset.generating;
+                }
+                if (document.body.dataset.agenticTakeover) {
+                    delete document.body.dataset.agenticTakeover;
+                }
+            }
+        }, SWIPING_WATCHDOG_MS);
+        (swipingWatchdogTimer as { unref?: () => void }).unref?.();
+    };
+
+    const restoreHostGenerationUi = (restoreOptions?: {
+        isSwipeAbort?: boolean;
+        messageId?: number;
+    }): void => {
+        if (restoreOptions?.isSwipeAbort) {
+            clampChatSwipeBounds(restoreOptions.messageId);
+        }
+        if (typeof document !== 'undefined' && document.body?.dataset) {
+            delete document.body.dataset.agenticTakeover;
+            delete document.body.dataset.generating;
+        }
+        if (typeof setExternalAbortController === 'function') {
+            setExternalAbortController(undefined);
+        }
+        if (typeof activateSendButtons === 'function') {
+            activateSendButtons();
+        }
+        if (typeof showSwipeButtons === 'function') {
+            showSwipeButtons();
+        }
+        if (isTakeoverSingleChat()) {
+            clearStaleSendButtonDisplayNone();
+        }
+        if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+            const mesStop = document.querySelector('#mes_stop') as
+                | { style?: { display?: string } }
+                | null;
+            if (mesStop?.style && mesStop.style.display && mesStop.style.display !== 'none') {
+                mesStop.style.display = 'none';
+            }
+        }
+        scheduleSwipingWatchdog();
     };
 
     const clearPendingMainGenFlight = (): void => {
@@ -275,6 +431,7 @@ export function createAgenticInterceptor(
     };
 
     const lockHostGenerationUi = (session: ActiveTakeoverSession): void => {
+        clearSwipingWatchdog();
         if (typeof document !== 'undefined' && document.body?.dataset) {
             document.body.dataset.agenticTakeover = 'true';
             document.body.dataset.generating = 'true';
@@ -290,8 +447,53 @@ export function createAgenticInterceptor(
         }
     };
 
+    const handleUserStopSignal = (
+        reason = 'Stopped by user',
+        options?: { recoverStuckUi?: boolean },
+    ): boolean => {
+        const current = activeSession;
+        if (current) {
+            const alreadyStopped = Boolean(current.userStopped);
+            current.userStopped = true;
+            current.renderer?.cancelPendingFlush();
+            if (!current.controller.signal.aborted) {
+                current.controller.abort(reason);
+            }
+            if (!alreadyStopped) {
+                // Optimistically restore host UI in the same tick without waiting for async unwind.
+                restoreHostGenerationUi();
+            }
+            return true;
+        }
+
+        if (pendingMainGenFlight) {
+            preInterceptorAborted = true;
+            clearEmptySendTrigger();
+            restoreHostGenerationUi();
+            return true;
+        }
+
+        if (
+            options?.recoverStuckUi
+            && typeof document !== 'undefined'
+            && (
+                document.body?.dataset?.agenticTakeover === 'true'
+                || document.body?.dataset?.swiping === 'true'
+            )
+        ) {
+            restoreHostGenerationUi();
+            return true;
+        }
+
+        return false;
+    };
+
     const onDocumentPointerOrClickCapture = (event: Event): void => {
         const target = event.target;
+        if (event.type === 'click' && eventTargetMatchesStopButton(target)) {
+            handleUserStopSignal('Stopped by user', { recoverStuckUi: true });
+            return;
+        }
         if (
             eventTargetMatchesId(target, 'option_continue')
             || eventTargetMatchesId(target, 'mes_continue')
@@ -345,15 +547,8 @@ export function createAgenticInterceptor(
         document.addEventListener('keydown', onDocumentKeyDownCapture, true);
     }
 
-    const abortActiveTakeover = (reason = 'Generation stopped'): boolean => {
-        if (!activeSession) {
-            return false;
-        }
-        if (!activeSession.controller.signal.aborted) {
-            activeSession.controller.abort(reason);
-        }
-        return true;
-    };
+    const abortActiveTakeover = (reason = 'Generation stopped'): boolean =>
+        handleUserStopSignal(reason);
 
     const onGenerationStarted = (type: unknown, _genOptions?: unknown, dryRun?: unknown) => {
         if (dryRun === true || !isTakeoverSingleChat()) {
@@ -365,6 +560,9 @@ export function createAgenticInterceptor(
         }
         if (rawAction === 'regenerate' || rawAction === 'swipe') {
             clearEmptySendTrigger();
+        }
+        if (!activeSession) {
+            preInterceptorAborted = false;
         }
         // Slash commands entered in #send_textarea are intercepted by ST's processCommands() before
         // GENERATION_AFTER_COMMANDS and never enter Agentic_interceptor; wait for GENERATION_AFTER_COMMANDS
@@ -395,7 +593,7 @@ export function createAgenticInterceptor(
 
     const onGenerationEnded = () => {
         const current = activeSession;
-        if (!current || current.released || current.controller.signal.aborted) {
+        if (!current || current.released || current.userStopped || current.controller.signal.aborted) {
             clearPendingMainGenFlight();
             clearEmptySendTrigger();
             return;
@@ -408,6 +606,7 @@ export function createAgenticInterceptor(
             if (
                 activeSession === current
                 && !current.released
+                && !current.userStopped
                 && !current.controller.signal.aborted
             ) {
                 lockHostGenerationUi(current);
@@ -416,12 +615,12 @@ export function createAgenticInterceptor(
     };
 
     const onGenerationStopped = () => {
-        clearPendingMainGenFlight();
         clearEmptySendTrigger();
-        abortActiveTakeover('Stopped by user');
+        handleUserStopSignal('Stopped by user', { recoverStuckUi: true });
     };
 
     const onChatChanged = () => {
+        preInterceptorAborted = false;
         clearPendingMainGenFlight();
         clearEmptySendTrigger();
     };
@@ -434,8 +633,21 @@ export function createAgenticInterceptor(
         [hostEventsMap.GENERATION_STOPPED, onGenerationStopped],
         [hostEventsMap.CHAT_CHANGED, onChatChanged],
     ];
+    const maybeMakeFirst = (
+        eventSource as unknown as {
+            makeFirst?: (event: string, listener: (...args: unknown[]) => unknown) => void;
+        }
+    )?.makeFirst;
     for (const [eventName, listener] of eventRegistrations) {
-        if (eventName && typeof eventSource?.on === 'function') {
+        if (!eventName) {
+            continue;
+        }
+        if (
+            eventName === hostEventsMap.GENERATION_STOPPED
+            && typeof maybeMakeFirst === 'function'
+        ) {
+            maybeMakeFirst.call(eventSource, eventName, listener);
+        } else if (typeof eventSource?.on === 'function') {
             eventSource.on(eventName, listener);
         }
     }
@@ -512,21 +724,64 @@ export function createAgenticInterceptor(
         }
     };
 
+    const fireNonBlockingHostAbortHook = (target: MessageTarget, reason: string): void => {
+        void orchestrator
+            .dispatchHostEvent?.('turn_aborted', {
+                target: { ...target },
+                messageId: target.messageId,
+                swipeId: target.swipeId,
+                phase: 'main_turn',
+                reason,
+                error: reason,
+            })
+            ?.catch?.(() => {});
+    };
+
+    const resolveResumeInitialStepCount = (
+        target: MessageTarget,
+        opts?: ResumeTakeoverOptions,
+    ): number | undefined => {
+        if (
+            typeof opts?.initialStepCount === 'number'
+            && Number.isFinite(opts.initialStepCount)
+            && opts.initialStepCount >= 0
+        ) {
+            return Math.floor(opts.initialStepCount);
+        }
+        const cp = orchestrator.trajectoryStore?.getInterruptedCheckpoint?.(target) as
+            | {
+                  priorToolSteps?: unknown[];
+                  previousRoundSnapshot?: { toolStepsSnapshot?: unknown[] };
+              }
+            | undefined;
+        if (!cp) {
+            return undefined;
+        }
+        if (
+            opts?.rollbackLastToolRound
+            && Array.isArray(cp.previousRoundSnapshot?.toolStepsSnapshot)
+        ) {
+            return cp.previousRoundSnapshot.toolStepsSnapshot.length;
+        }
+        if (Array.isArray(cp.priorToolSteps)) {
+            return cp.priorToolSteps.length;
+        }
+        return undefined;
+    };
+
     const releaseSession = (session: ActiveTakeoverSession): void => {
         session.released = true;
         session.releaseGuard();
         if (activeSession === session) {
             activeSession = null;
         }
-        if (typeof setExternalAbortController === 'function') {
-            setExternalAbortController(undefined);
-        }
-        if (typeof activateSendButtons === 'function') {
-            activateSendButtons();
-        }
-        if (typeof showSwipeButtons === 'function') {
-            showSwipeButtons();
-        }
+        const isSwipeAbort =
+            session.action === 'swipe'
+            && (Boolean(session.userStopped) || session.controller.signal.aborted);
+        restoreHostGenerationUi({
+            isSwipeAbort,
+            messageId: session.renderer?.target.messageId ?? session.targetMessageId,
+        });
     };
 
     const resumeTakeoverTurn = async (
@@ -546,6 +801,8 @@ export function createAgenticInterceptor(
         const releaseGuard = createGenerationUiGuard();
         const session: ActiveTakeoverSession = {
             controller,
+            action: 'continue',
+            targetMessageId: target.messageId,
             releaseGuard,
         };
         activeSession = session;
@@ -554,12 +811,16 @@ export function createAgenticInterceptor(
         let renderer: StreamRenderer | undefined;
 
         try {
-            const activeRenderer = StreamRenderer.bindExisting(target, createRendererDeps());
+            const initialStepCount = resolveResumeInitialStepCount(target, resumeOptions);
+            const activeRenderer = StreamRenderer.bindExisting(target, createRendererDeps(), {
+                ...(initialStepCount !== undefined ? { initialStepCount } : {}),
+            });
             renderer = activeRenderer;
             session.renderer = activeRenderer;
 
             if (controller.signal.aborted) {
                 await activeRenderer.abort({ wasUserStop: true, reason: 'Stopped before resume' });
+                fireNonBlockingHostAbortHook(activeRenderer.target, 'Stopped before resume');
                 return;
             }
 
@@ -587,6 +848,7 @@ export function createAgenticInterceptor(
                     wasUserStop: true,
                     reason: 'Generation stopped',
                 });
+                fireNonBlockingHostAbortHook(activeRenderer.target, 'Generation stopped');
                 return;
             }
 
@@ -617,6 +879,8 @@ export function createAgenticInterceptor(
         const releaseGuard = createGenerationUiGuard();
         const session: ActiveTakeoverSession = {
             controller,
+            action: 'regenerate',
+            targetMessageId: target.messageId,
             releaseGuard,
         };
         activeSession = session;
@@ -655,6 +919,7 @@ export function createAgenticInterceptor(
 
             if (controller.signal.aborted) {
                 await activeRenderer.abort({ wasUserStop: true, reason: 'Stopped before retry' });
+                fireNonBlockingHostAbortHook(activeRenderer.target, 'Stopped before retry');
                 return;
             }
 
@@ -688,6 +953,7 @@ export function createAgenticInterceptor(
                     wasUserStop: true,
                     reason: 'Generation stopped',
                 });
+                fireNonBlockingHostAbortHook(activeRenderer.target, 'Generation stopped');
                 return;
             }
 
@@ -718,9 +984,11 @@ export function createAgenticInterceptor(
             const activeRenderer = StreamRenderer.beginPlaceholder(action, rendererDeps);
             renderer = activeRenderer;
             session.renderer = activeRenderer;
+            session.targetMessageId = activeRenderer.target.messageId;
 
             if (controller.signal.aborted) {
                 await activeRenderer.abort({ wasUserStop: true, reason: 'Stopped before start' });
+                fireNonBlockingHostAbortHook(activeRenderer.target, 'Stopped before start');
                 return;
             }
 
@@ -756,6 +1024,7 @@ export function createAgenticInterceptor(
                     wasUserStop: true,
                     reason: 'Generation stopped',
                 });
+                fireNonBlockingHostAbortHook(activeRenderer.target, 'Generation stopped');
                 return;
             }
 
@@ -791,7 +1060,29 @@ export function createAgenticInterceptor(
             return;
         }
 
+        const wasPreAborted = preInterceptorAborted;
+        preInterceptorAborted = false;
         clearPendingMainGenFlight();
+
+        if (wasPreAborted) {
+            clearEmptySendTrigger();
+            abort(true);
+            const tailMsgId = Array.isArray(chat) && chat.length > 0 ? chat.length - 1 : 0;
+            const tailSwipeRaw = (chat[tailMsgId] as { swipe_id?: unknown } | undefined)?.swipe_id;
+            const tailSwipeId =
+                typeof tailSwipeRaw === 'number' && Number.isInteger(tailSwipeRaw) && tailSwipeRaw >= 0
+                    ? tailSwipeRaw
+                    : 0;
+            restoreHostGenerationUi({
+                isSwipeAbort: rawAction === 'swipe',
+                messageId: Array.isArray(chat) && chat.length > 0 ? tailMsgId : undefined,
+            });
+            fireNonBlockingHostAbortHook(
+                { messageId: tailMsgId, swipeId: tailSwipeId },
+                'Stopped before interceptor',
+            );
+            return;
+        }
 
         const triggeredByEmptySend = consumeEmptySendTrigger();
         // Hard invariant: never run 'continue' when the tail message is a user message (always allocate
@@ -819,6 +1110,11 @@ export function createAgenticInterceptor(
         const releaseGuard = createGenerationUiGuard();
         const session: ActiveTakeoverSession = {
             controller,
+            action,
+            targetMessageId:
+                action === 'swipe' || action === 'continue'
+                    ? Math.max(0, chat.length - 1)
+                    : chat.length,
             releaseGuard,
         };
         activeSession = session;
@@ -846,6 +1142,8 @@ export function createAgenticInterceptor(
         resumeTakeoverTurn,
         retryTakeoverTurn,
         dispose() {
+            preInterceptorAborted = false;
+            clearSwipingWatchdog();
             clearPendingMainGenFlight();
             clearEmptySendTrigger();
             if (
@@ -858,6 +1156,7 @@ export function createAgenticInterceptor(
                 document.removeEventListener('keydown', onDocumentKeyDownCapture, true);
             }
             abortActiveTakeover('Interceptor disposed');
+            clearSwipingWatchdog();
             if (typeof eventSource?.removeListener === 'function') {
                 for (const [eventName, listener] of eventRegistrations) {
                     if (eventName) {

@@ -86,6 +86,8 @@ export interface StreamBindExistingOptions {
     action?: GenerationAction;
     /** Clear existing text/reasoning on the bound swipe slot before streaming/retrying. */
     resetContent?: boolean;
+    /** Prior tool step count carried over when resuming from an interrupted checkpoint. */
+    initialStepCount?: number;
 }
 
 const OUTPUT_MUTATION_TOOLS = new Set([
@@ -391,6 +393,7 @@ export class StreamRenderer {
         previousSwipeId?: number,
         previousChatSwipeMes?: string,
         previousChatSwipeInfo?: Record<string, unknown>,
+        initialStepCount = 0,
     ) {
         this.deps = deps;
         this.target = target;
@@ -400,6 +403,10 @@ export class StreamRenderer {
         this.previousSwipeId = previousSwipeId;
         this.previousChatSwipeMes = previousChatSwipeMes;
         this.previousChatSwipeInfo = previousChatSwipeInfo;
+        this.stepCount =
+            Number.isFinite(initialStepCount) && initialStepCount > 0
+                ? Math.floor(initialStepCount)
+                : 0;
 
         this.mountCapsule();
         this.attachEventListener();
@@ -621,6 +628,12 @@ export class StreamRenderer {
         options: StreamBindExistingOptions = {},
     ): StreamRenderer {
         const chatList = Array.isArray(chat) ? chat : [];
+        const initialStepCount =
+            typeof options.initialStepCount === 'number'
+            && Number.isFinite(options.initialStepCount)
+            && options.initialStepCount > 0
+                ? Math.floor(options.initialStepCount)
+                : 0;
 
         if (
             Number.isInteger(target.messageId)
@@ -676,6 +689,10 @@ export class StreamRenderer {
                 options.action ?? 'normal',
                 true,
                 '',
+                undefined,
+                undefined,
+                undefined,
+                initialStepCount,
             );
             renderer.renderToDom(placeholder, '', '', false, false);
             return renderer;
@@ -745,11 +762,20 @@ export class StreamRenderer {
             options.action ?? 'continue',
             false,
             existingContent,
+            undefined,
+            undefined,
+            undefined,
+            initialStepCount,
         );
         if (msg && activeSwipeId === target.swipeId && (options.resetContent || !existingContent)) {
             renderer.renderToDom(msg, '', '', false, false);
         }
         return renderer;
+    }
+
+    /** Immediately cancel any scheduled rAF streaming flush (used on optimistic user stop). */
+    cancelPendingFlush(): void {
+        this.cancelScheduledFlush();
     }
 
     /** Update `<agentic-capsule>` state during `before_turn` retrieval. */
@@ -1067,6 +1093,7 @@ export class StreamRenderer {
         this.finalized = true;
         this.cancelScheduledFlush();
 
+        const isUserStop = options.reason === 'user_stop';
         const msg = this.getChatMessage();
         if (msg) {
             this.ensureMesElementAttached(msg, { scroll: false });
@@ -1076,9 +1103,14 @@ export class StreamRenderer {
             );
             await this.persistCommittedOutput(msg, visibleText, reasoningText, {
                 showSwipeFallback: true,
+                nonBlockingSave: isUserStop,
             });
             if (visibleText.trim().length > 0) {
-                await emitMessageRenderedEvent(this.target.messageId, msg);
+                if (isUserStop) {
+                    void emitMessageRenderedEvent(this.target.messageId, msg).catch(() => {});
+                } else {
+                    await emitMessageRenderedEvent(this.target.messageId, msg);
+                }
             }
         }
 
@@ -1115,6 +1147,7 @@ export class StreamRenderer {
         this.finalized = true;
         this.cancelScheduledFlush();
 
+        const isUserStop = Boolean(options.wasUserStop);
         const partialRaw = this.hasOutputPreview ? this.outputPreviewText : this.currentRoundText;
         const hasPartialText = partialRaw.trim().length > 0;
         const msg = this.getChatMessage();
@@ -1130,14 +1163,18 @@ export class StreamRenderer {
                     combined,
                     this.explicitReasoningText,
                 );
-                await this.persistCommittedOutput(msg, visibleText, reasoningText);
+                await this.persistCommittedOutput(msg, visibleText, reasoningText, {
+                    nonBlockingSave: isUserStop,
+                });
             }
         } else if (hasPartialText && msg) {
             const { visibleText, reasoningText } = splitStreamingReasoning(
                 partialRaw,
                 this.explicitReasoningText,
             );
-            await this.persistCommittedOutput(msg, visibleText, reasoningText);
+            await this.persistCommittedOutput(msg, visibleText, reasoningText, {
+                nonBlockingSave: isUserStop,
+            });
         } else if (this.createdNewMessage) {
             if (Array.isArray(chat) && this.target.messageId === chat.length - 1) {
                 chat.pop();
@@ -1154,7 +1191,11 @@ export class StreamRenderer {
         } else if (this.action === 'swipe' && msg) {
             this.revertAbortedSwipe(msg);
             if (typeof updateSwipeCounter === 'function') {
-                await updateSwipeCounter(this.target.messageId);
+                if (isUserStop) {
+                    void Promise.resolve(updateSwipeCounter(this.target.messageId)).catch(() => {});
+                } else {
+                    await updateSwipeCounter(this.target.messageId);
+                }
             }
             if (typeof refreshSwipeButtons === 'function') {
                 refreshSwipeButtons(true);
@@ -1255,7 +1296,7 @@ export class StreamRenderer {
         capsule.setState({
             status: 'retrieving',
             currentStep: 'Starting turn',
-            stepCount: 0,
+            stepCount: this.stepCount,
             canResume: false,
             interruptedReason: undefined,
             retryAttempt: undefined,
@@ -1326,7 +1367,7 @@ export class StreamRenderer {
         msg: Record<string, unknown>,
         visibleText: string,
         reasoningText: string,
-        options?: { showSwipeFallback?: boolean },
+        options?: { showSwipeFallback?: boolean; nonBlockingSave?: boolean },
     ): Promise<void> {
         if (this.action === 'swipe') {
             msg.swipe_id = this.target.swipeId;
@@ -1342,7 +1383,11 @@ export class StreamRenderer {
         }
 
         if (typeof updateSwipeCounter === 'function') {
-            await updateSwipeCounter(this.target.messageId);
+            if (options?.nonBlockingSave) {
+                void Promise.resolve(updateSwipeCounter(this.target.messageId)).catch(() => {});
+            } else {
+                await updateSwipeCounter(this.target.messageId);
+            }
         }
         if (typeof refreshSwipeButtons === 'function') {
             refreshSwipeButtons(true);
@@ -1350,9 +1395,13 @@ export class StreamRenderer {
             showSwipeButtons();
         }
 
-        if (typeof saveChatConditional === 'function') {
+        if (options?.nonBlockingSave) {
+            if (typeof saveChatDebounced === 'function') {
+                saveChatDebounced();
+            }
+        } else if (typeof saveChatConditional === 'function') {
             await saveChatConditional();
-        } else {
+        } else if (typeof saveChatDebounced === 'function') {
             saveChatDebounced();
         }
     }
@@ -1594,27 +1643,36 @@ export class StreamRenderer {
     }
 
     private revertAbortedSwipe(msg: Record<string, unknown>): void {
-        const prevSwipeId = this.previousSwipeId ?? 0;
-        const swipes = Array.isArray(msg.swipes) ? (msg.swipes as string[]) : undefined;
+        const rawPrevSwipeId = this.previousSwipeId ?? 0;
+        const swipes = Array.isArray(msg.swipes)
+            ? (msg.swipes as string[])
+            : ((msg.swipes = [typeof msg.mes === 'string' ? msg.mes : '']) as string[]);
         const swipeInfo = Array.isArray(msg.swipe_info)
             ? (msg.swipe_info as Array<Record<string, unknown>>)
-            : undefined;
+            : ((msg.swipe_info = swipes.map(() => ({}))) as Array<Record<string, unknown>>);
 
-        if (swipes && this.target.swipeId === swipes.length - 1 && swipes.length > 1) {
+        if (this.target.swipeId === swipes.length - 1 && swipes.length > 1) {
             swipes.pop();
         }
-        if (swipeInfo && this.target.swipeId === swipeInfo.length - 1 && swipeInfo.length > 1) {
+        if (this.target.swipeId === swipeInfo.length - 1 && swipeInfo.length > 1) {
             swipeInfo.pop();
         }
+        if (swipes.length === 0) {
+            swipes.push(this.previousChatSwipeMes ?? (typeof msg.mes === 'string' ? msg.mes : ''));
+        }
+        while (swipeInfo.length < swipes.length) {
+            swipeInfo.push({});
+        }
 
+        const prevSwipeId = Math.max(0, Math.min(Math.trunc(rawPrevSwipeId), swipes.length - 1));
         msg.swipe_id = prevSwipeId;
         if (this.previousChatSwipeMes !== undefined) {
             msg.mes = this.previousChatSwipeMes;
-            if (swipes && prevSwipeId < swipes.length) {
-                swipes[prevSwipeId] = this.previousChatSwipeMes;
-            }
+            swipes[prevSwipeId] = this.previousChatSwipeMes;
+        } else if (typeof swipes[prevSwipeId] === 'string') {
+            msg.mes = swipes[prevSwipeId];
         }
-        if (this.previousChatSwipeInfo && swipeInfo && prevSwipeId < swipeInfo.length) {
+        if (this.previousChatSwipeInfo && prevSwipeId < swipeInfo.length) {
             swipeInfo[prevSwipeId] = this.previousChatSwipeInfo;
         }
 

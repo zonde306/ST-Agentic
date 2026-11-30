@@ -1871,9 +1871,27 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 if (!handle) {
                     throw new Error('Agentic interceptor is not initialized.');
                 }
-                const hasCheckpoint = Boolean(trajectoryStore.getInterruptedCheckpoint(target));
-                if (hasCheckpoint) {
-                    await handle.resumeTakeoverTurn(target, options);
+                const cp = trajectoryStore.getInterruptedCheckpoint(target) as
+                    | {
+                          priorToolSteps?: unknown[];
+                          previousRoundSnapshot?: { toolStepsSnapshot?: unknown[] };
+                      }
+                    | undefined;
+                if (cp) {
+                    const initialStepCount =
+                        options?.rollbackLastToolRound
+                        && Array.isArray(cp.previousRoundSnapshot?.toolStepsSnapshot)
+                            ? cp.previousRoundSnapshot.toolStepsSnapshot.length
+                            : Array.isArray(cp.priorToolSteps)
+                              ? cp.priorToolSteps.length
+                              : !options?.rollbackLastToolRound && trace.toolSteps.length > 0
+                                ? trace.toolSteps.length
+                                : undefined;
+                    const resumeOptions =
+                        initialStepCount !== undefined
+                            ? { ...(options ?? {}), initialStepCount }
+                            : options;
+                    await handle.resumeTakeoverTurn(target, resumeOptions);
                 } else {
                     await handle.retryTakeoverTurn(target);
                 }
@@ -1964,7 +1982,17 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             if (!handle) {
                 throw new Error('Agentic interceptor is not initialized.');
             }
-            await handle.resumeTakeoverTurn(target);
+            const cp = trajectoryStore.getInterruptedCheckpoint(target) as
+                | { priorToolSteps?: unknown[] }
+                | undefined;
+            const priorStepCount = Array.isArray(cp?.priorToolSteps)
+                ? cp.priorToolSteps.length
+                : undefined;
+            if (priorStepCount !== undefined && priorStepCount > 0) {
+                await handle.resumeTakeoverTurn(target, { initialStepCount: priorStepCount });
+            } else {
+                await handle.resumeTakeoverTurn(target);
+            }
         },
 
         async cancelBackgroundTask(taskId: string): Promise<void> {
@@ -3560,6 +3588,7 @@ jQuery(async () => {
             dispatchHostTriggerEvent('message_edited', messageId);
         });
         bindHostEvent(event_types.GENERATION_STOPPED, () => {
+            interceptorHandle.abortActiveTakeover('Stopped by user');
             rotateSideGenLifecycleAbort('generation_stopped');
             sideGenService.abortAll('generation_stopped');
             assistantRunner.abort();
