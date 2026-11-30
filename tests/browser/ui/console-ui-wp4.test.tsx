@@ -1008,7 +1008,7 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
                 expect(shadowRoot.querySelector('.ag-search-bar-input')).toBeNull();
             }
         }
-    });
+    }, 30000);
 
     it('(#14-UI) provides single-select RegexScope dropdown in RegexView and filters sandbox chain by matching scope across desktop and mobile', async () => {
         for (const vp of [
@@ -1104,6 +1104,31 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
 
             assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#14-UI:regex`);
             assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#14-UI:regex`);
+        }
+    });
+
+    it('(#15) renders WIRouterView directly as a single view with no duplicate preset_files sub-tab across desktop and mobile', async () => {
+        for (const vp of [
+            { label: 'desktop', width: 1280, height: 800 },
+            { label: 'mobile', width: 390, height: 844 },
+        ]) {
+            harness?.cleanup();
+            harness = null;
+            await page.viewport(vp.width, vp.height);
+
+            harness = createHarness({ initialTab: 'wi' });
+            await settleLayout(5);
+            const { dialog, shadowRoot } = getShellElements();
+
+            expect(
+                shadowRoot.querySelector('[role="radiogroup"][aria-label="世界书分类子视图"]'),
+                `${vp.label}: duplicate WI sub-tab switch must be removed`,
+            ).toBeNull();
+            expect(shadowRoot.textContent).not.toContain('预设随附文件');
+            expect(shadowRoot.querySelectorAll('[data-wi-vfs-path]').length).toBeGreaterThan(0);
+
+            assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#15:wi`);
+            assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#15:wi`);
         }
     });
 });

@@ -548,16 +548,11 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
             assertNoHorizontalOverflow(dialog, shadowRoot, `desktop:${tabId}`);
             assertInteractiveTargetsAndTypography(shadowRoot, `desktop:${tabId}`);
 
-            // Also verify WIRouterView's secondary sub-tab ('preset_files')
+            // #15: WIRouterView renders directly as a single view without duplicate preset_files sub-tab
             if (tabId === 'wi') {
-                const presetFilesRadio = shadowRoot.querySelector(
-                    '[role="radiogroup"][aria-label="世界书分类子视图"] [role="radio"]:nth-child(2)',
-                ) as HTMLButtonElement;
-                expect(presetFilesRadio).toBeTruthy();
-                presetFilesRadio.click();
-                await settleLayout(4);
-                assertNoHorizontalOverflow(dialog, shadowRoot, 'desktop:wi:preset_files');
-                assertInteractiveTargetsAndTypography(shadowRoot, 'desktop:wi:preset_files');
+                expect(
+                    shadowRoot.querySelector('[role="radiogroup"][aria-label="世界书分类子视图"]'),
+                ).toBeNull();
             }
         }
 
@@ -701,30 +696,9 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
             }
 
             if (tabId === 'wi') {
-                const presetFilesRadio = shadowRoot.querySelector(
-                    '[role="radiogroup"][aria-label="世界书分类子视图"] [role="radio"]:nth-child(2)',
-                ) as HTMLButtonElement;
-                expect(presetFilesRadio).toBeTruthy();
-                presetFilesRadio.click();
-                await settleLayout(4);
-
-                assertNoHorizontalOverflow(dialog, shadowRoot, 'mobile:wi:preset_files:list');
-                assertInteractiveTargetsAndTypography(shadowRoot, 'mobile:wi:preset_files:list');
-
-                const firstFileBtn = shadowRoot.querySelector('.ag-list-item') as HTMLButtonElement | null;
-                expect(firstFileBtn).toBeTruthy();
-                firstFileBtn!.click();
-                await settleLayout(4);
-
-                const backBtn = shadowRoot.querySelector('.ag-stack-back-btn') as HTMLButtonElement | null;
-                expect(backBtn).toBeTruthy();
-                expect(backBtn!.textContent).toContain('返回列表');
-                assertNoHorizontalOverflow(dialog, shadowRoot, 'mobile:wi:preset_files:detail');
-                assertInteractiveTargetsAndTypography(shadowRoot, 'mobile:wi:preset_files:detail');
-
-                backBtn!.click();
-                await settleLayout(5);
-                expect(shadowRoot.querySelector('.ag-stack-back-btn')).toBeNull();
+                expect(
+                    shadowRoot.querySelector('[role="radiogroup"][aria-label="世界书分类子视图"]'),
+                ).toBeNull();
             }
         }
 
