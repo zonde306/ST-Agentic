@@ -483,13 +483,13 @@ describe('Studio UI: custom JSON prompt blocks & strict tool loop controls', () 
 
             const { dialog, shadowRoot } = getShellElements();
 
-            // On mobile, push into main agent detail view
+            // On mobile, push into main agent detail view (#12: single click toggles sub-directory, dblclick opens detail)
             if (vp.label === 'mobile') {
                 const mainItem = Array.from(shadowRoot.querySelectorAll('.ag-list-item')).find(
                     (el) => el.textContent?.includes('主叙事 Agent'),
                 ) as HTMLButtonElement | undefined;
                 expect(mainItem, `${vp.label}: expected 主叙事 Agent list item`).toBeTruthy();
-                mainItem!.click();
+                mainItem!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
                 await settleLayout(4);
             }
 
@@ -519,7 +519,12 @@ describe('Studio UI: custom JSON prompt blocks & strict tool loop controls', () 
                     .strictToolLoop,
             ).toBe('off');
 
-            // 2. Switch first PromptBlockCard (prefix) to 'custom' -> triggers non-leading system warning
+            // 2. Expand all PromptBlockCards (#12: default collapsed), then switch first PromptBlockCard (prefix) to 'custom'
+            const expandAllBlocksBtn = findButtonByText(shadowRoot, '全部展开');
+            expect(expandAllBlocksBtn, `${vp.label}: expected 全部展开 button`).toBeTruthy();
+            expandAllBlocksBtn!.click();
+            await settleLayout(3);
+
             const roleSelects = Array.from(
                 shadowRoot.querySelectorAll('select[aria-label="积木角色"]'),
             ) as HTMLSelectElement[];

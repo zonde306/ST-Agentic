@@ -6386,6 +6386,120 @@ textarea:focus-visible {
     box-shadow: 0 0 0 2px var(--primary-soft);
 }
 
+.ag-collapsible-header-btn {
+    width: 100%;
+    min-width: 40px;
+    min-height: 44px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 10px 14px;
+    border: none;
+    background: transparent;
+    color: var(--foreground);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease);
+}
+
+.ag-collapsible-header-btn:hover {
+    background: var(--hover);
+}
+
+.ag-collapsible-header-btn[aria-expanded="true"] {
+    border-bottom: 1px solid var(--card-border);
+}
+
+.ag-collapse-chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--subtle-foreground);
+    transition: transform var(--dur) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.ag-collapse-chevron[data-open="true"] {
+    transform: rotate(90deg);
+    color: var(--foreground);
+}
+
+.ag-prompt-block-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+    min-width: 0;
+    overflow: hidden;
+    scroll-margin-top: 12px;
+    transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+
+.ag-prompt-block-card-disabled {
+    opacity: 0.68;
+}
+
+.ag-prompt-block-card-focused {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px var(--primary-soft);
+}
+
+.ag-prompt-block-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 8px;
+    padding: 6px 10px;
+    min-width: 0;
+}
+
+.ag-prompt-block-header[data-expanded="true"] {
+    border-bottom: 1px solid var(--card-border);
+}
+
+.ag-prompt-block-toggle {
+    flex: 1 1 180px;
+    min-width: 40px;
+    min-height: 40px;
+    max-width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: none;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--foreground);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease);
+}
+
+.ag-prompt-block-toggle:hover {
+    background: var(--hover);
+}
+
+.ag-prompt-block-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ag-prompt-block-body {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
 /* Generation Logs — Model Round Interludes (Reasoning / Intermediate Output) */
 .ag-round-interlude {
     display: flex;

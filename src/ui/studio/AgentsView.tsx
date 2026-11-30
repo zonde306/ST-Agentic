@@ -32,6 +32,7 @@ import {
     IconArrowDown,
     IconArrowUp,
     IconBot,
+    IconChevronRight,
     IconChevronsDown,
     IconChevronsUp,
     IconCode,
@@ -154,6 +155,40 @@ const BUILTIN_TOOL_DESCRIPTIONS: Record<string, string> = {
     attach_media: '为当前楼层附加图片、音频或视频',
 };
 
+const MOBILE_DOUBLE_TAP_WINDOW_MS = 320;
+
+function findDetailScrollContainer(el: HTMLElement | null): HTMLElement | null {
+    let fallbackOverflowContainer: HTMLElement | null = null;
+    let current = el;
+    while (current) {
+        if (typeof window !== 'undefined') {
+            const overflowY = window.getComputedStyle(current).overflowY;
+            if (overflowY === 'auto' || overflowY === 'scroll') {
+                if (!fallbackOverflowContainer) {
+                    fallbackOverflowContainer = current;
+                }
+                if (current.scrollHeight > current.clientHeight + 1) {
+                    return current;
+                }
+            }
+        }
+        current = current.parentElement;
+    }
+    return fallbackOverflowContainer;
+}
+
+function scrollContainerToTop(
+    container: HTMLElement,
+    top: number,
+    behavior: ScrollBehavior,
+): void {
+    if (typeof container.scrollTo === 'function') {
+        container.scrollTo({ top, behavior });
+    } else {
+        container.scrollTop = top;
+    }
+}
+
 interface PromptBlockCardProps {
     agentId: string;
     isMainAgent: boolean;
@@ -161,6 +196,10 @@ interface PromptBlockCardProps {
     block: PromptBlock;
     index: number;
     total: number;
+    isExpanded: boolean;
+    isFocused: boolean;
+    onToggleExpand: () => void;
+    cardRef?: (el: HTMLDivElement | null) => void;
     onUpdate: (patch: Partial<PromptBlock>) => void;
     onMove: (toIndex: number) => void;
     onDuplicate: () => void;
@@ -175,6 +214,10 @@ function PromptBlockCard({
     block,
     index,
     total,
+    isExpanded,
+    isFocused,
+    onToggleExpand,
+    cardRef,
     onUpdate,
     onMove,
     onDuplicate,
@@ -312,47 +355,52 @@ function PromptBlockCard({
         };
     });
 
+    const placementMeta = getPromptPlacementMeta(block.placement);
+
     return (
         <div
+            ref={cardRef}
             data-agent-prompt-block-id={block.id}
-            style={{
-                border: '1px solid var(--border)',
-                borderRadius: '10px',
-                background: 'var(--card)',
-                padding: '12px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-                opacity: block.enabled ? 1 : 0.68,
-                minWidth: 0,
-            }}
+            data-expanded={isExpanded ? 'true' : 'false'}
+            data-focused={isFocused ? 'true' : 'false'}
+            class={[
+                'ag-prompt-block-card',
+                !block.enabled ? 'ag-prompt-block-card-disabled' : '',
+                isFocused ? 'ag-prompt-block-card-focused' : '',
+            ]
+                .filter(Boolean)
+                .join(' ')}
             {...ctxProps}
         >
-            <div class="ag-row-wrap" style={{ justifyContent: 'space-between' }}>
-                <div class="ag-row-wrap" style={{ flex: '1 1 200px', minWidth: 0 }}>
-                    {(() => {
-                        const placementMeta = getPromptPlacementMeta(block.placement);
-                        return (
-                            <Badge tone={placementMeta.tone}>
-                                #{index + 1} · {placementMeta.label}
-                            </Badge>
-                        );
-                    })()}
+            <div
+                class="ag-prompt-block-header"
+                data-expanded={isExpanded ? 'true' : 'false'}
+            >
+                <button
+                    type="button"
+                    class="ag-prompt-block-toggle"
+                    aria-expanded={isExpanded}
+                    data-agent-prompt-block-toggle={block.id}
+                    onClick={onToggleExpand}
+                >
+                    <span
+                        class="ag-collapse-chevron"
+                        data-open={isExpanded ? 'true' : 'false'}
+                        aria-hidden="true"
+                    >
+                        <IconChevronRight size={14} />
+                    </span>
+                    <Badge tone={placementMeta.tone}>
+                        #{index + 1} · {placementMeta.label}
+                    </Badge>
                     <Badge
                         tone={block.role === 'custom' ? 'primary' : 'neutral'}
                         className="ag-mono"
                     >
                         {block.role}
                     </Badge>
-                    <div style={{ flex: '1 1 160px', minWidth: 0 }}>
-                        <TextInput
-                            ariaLabel={`积木 ${index + 1} 名称`}
-                            value={nameDraft.value}
-                            onInput={nameDraft.onInput}
-                            onChange={nameDraft.onChange}
-                        />
-                    </div>
-                </div>
+                    <span class="ag-prompt-block-title">{block.name}</span>
+                </button>
 
                 <div class="ag-row-wrap">
                     <ToggleSwitch
@@ -378,18 +426,6 @@ function PromptBlockCard({
                         icon={<IconArrowDown size={14} />}
                         onClick={() => onMove(index + 1)}
                     />
-                    <div style={{ width: '74px' }}>
-                        <TextInput
-                            type="number"
-                            min={1}
-                            max={Math.max(1, total)}
-                            step={1}
-                            ariaLabel={`积木 ${block.name} 序号`}
-                            value={orderDraft.value}
-                            onInput={orderDraft.onInput}
-                            onChange={orderDraft.onChange}
-                        />
-                    </div>
                     <Button
                         size="sm"
                         variant="danger"
@@ -401,112 +437,140 @@ function PromptBlockCard({
                 </div>
             </div>
 
-            <div class="ag-grid-2">
-                <FormField label="插入位置" hint="固定开头（Prefix）适合稳定设定；末尾（Tail）适合动态提醒">
-                    <SelectInput<PromptBlock['placement']>
-                        ariaLabel="积木位置"
-                        value={block.placement}
-                        options={PROMPT_PLACEMENT_OPTIONS}
-                        onChange={(placement) => onUpdate({ placement })}
-                    />
-                </FormField>
+            {isExpanded ? (
+                <div class="ag-prompt-block-body">
+                    <div class="ag-grid-2">
+                        <FormField label="积木名称">
+                            <TextInput
+                                ariaLabel={`积木 ${index + 1} 名称`}
+                                value={nameDraft.value}
+                                onInput={nameDraft.onInput}
+                                onChange={nameDraft.onChange}
+                            />
+                        </FormField>
 
-                <FormField label="消息角色">
-                    <SelectInput<PromptBlock['role']>
-                        ariaLabel="积木角色"
-                        value={block.role}
-                        options={PROMPT_ROLE_OPTIONS}
-                        onChange={(role) => {
-                            if (role !== 'custom' && contentText !== lastCommittedContentRef.current) {
-                                lastCommittedContentRef.current = contentText;
-                                onUpdate({ role, content: contentText });
-                            } else {
-                                onUpdate({ role });
-                            }
-                        }}
-                    />
-                </FormField>
-            </div>
-
-            <FormField label="生效场景筛选（可选）">
-                <PromptTriggerPicker
-                    value={block.triggers ?? []}
-                    onChange={(triggers) =>
-                        onUpdate({ triggers: triggers.length > 0 ? triggers : undefined })
-                    }
-                    placement={block.placement}
-                    isMainAgent={isMainAgent}
-                    presetTriggers={presetTriggers}
-                />
-            </FormField>
-
-            {block.role === 'custom' ? (
-                <div class="ag-row-wrap" role="toolbar" aria-label="自定义 JSON 快捷模板">
-                    <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => handleContentChange(CUSTOM_INIT_TOOL_CONTEXT_TEMPLATE)}
-                    >
-                        插入初始工具上下文模板
-                    </Button>
-                    <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => handleContentChange(CUSTOM_ASSISTANT_PREFILL_TEMPLATE)}
-                    >
-                        插入 Assistant Prefill 模板
-                    </Button>
-                </div>
-            ) : null}
-
-            <CodeEditor
-                label="积木指令正文"
-                languageHint={block.role === 'custom' ? 'json' : 'markdown'}
-                rows={4}
-                minHeight="110px"
-                placeholder={
-                    block.role === 'custom'
-                        ? '输入合法 JSON 消息对象 {...}、消息数组 [{...}] 或外层 EJS 控制流模板...'
-                        : undefined
-                }
-                value={contentText}
-                onChange={handleContentChange}
-            />
-
-            {block.role === 'custom' && customValidation && !customValidation.valid ? (
-                <div class="ag-banner ag-banner-error" role="alert">
-                    {customValidation.errors.join('；')}
-                </div>
-            ) : null}
-
-            {block.role === 'custom' && customValidation?.mode === 'ejs_template' ? (
-                <div class="ag-banner ag-banner-primary" role="status">
-                    {CUSTOM_EJS_INFO_HINT}
-                </div>
-            ) : null}
-
-            {block.role === 'custom' && customValidation && customValidation.valid ? (() => {
-                const filteredWarnings = customValidation.warnings.filter(
-                    (w) =>
-                        customValidation.mode !== 'ejs_template'
-                        || !w.includes('检测到外层 EJS 控制流'),
-                );
-                if (filteredWarnings.length === 0) {
-                    return null;
-                }
-                if (customValidation.mode === 'empty') {
-                    return (
-                        <div class="ag-field-hint" role="status">
-                            {filteredWarnings.join(' ')}
-                        </div>
-                    );
-                }
-                return (
-                    <div class="ag-banner ag-banner-warning" role="status">
-                        {filteredWarnings.join('；')}
+                        <FormField label="排列序号">
+                            <TextInput
+                                type="number"
+                                min={1}
+                                max={Math.max(1, total)}
+                                step={1}
+                                ariaLabel={`积木 ${block.name} 序号`}
+                                value={orderDraft.value}
+                                onInput={orderDraft.onInput}
+                                onChange={orderDraft.onChange}
+                            />
+                        </FormField>
                     </div>
-                );
-            })() : null}
+
+                    <div class="ag-grid-2">
+                        <FormField label="插入位置" hint="固定开头（Prefix）适合稳定设定；末尾（Tail）适合动态提醒">
+                            <SelectInput<PromptBlock['placement']>
+                                ariaLabel="积木位置"
+                                value={block.placement}
+                                options={PROMPT_PLACEMENT_OPTIONS}
+                                onChange={(placement) => onUpdate({ placement })}
+                            />
+                        </FormField>
+
+                        <FormField label="消息角色">
+                            <SelectInput<PromptBlock['role']>
+                                ariaLabel="积木角色"
+                                value={block.role}
+                                options={PROMPT_ROLE_OPTIONS}
+                                onChange={(role) => {
+                                    if (role !== 'custom' && contentText !== lastCommittedContentRef.current) {
+                                        lastCommittedContentRef.current = contentText;
+                                        onUpdate({ role, content: contentText });
+                                    } else {
+                                        onUpdate({ role });
+                                    }
+                                }}
+                            />
+                        </FormField>
+                    </div>
+
+                    <FormField label="生效场景筛选（可选）">
+                        <PromptTriggerPicker
+                            value={block.triggers ?? []}
+                            onChange={(triggers) =>
+                                onUpdate({ triggers: triggers.length > 0 ? triggers : undefined })
+                            }
+                            placement={block.placement}
+                            isMainAgent={isMainAgent}
+                            presetTriggers={presetTriggers}
+                        />
+                    </FormField>
+
+                    {block.role === 'custom' ? (
+                        <div class="ag-row-wrap" role="toolbar" aria-label="自定义 JSON 快捷模板">
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => handleContentChange(CUSTOM_INIT_TOOL_CONTEXT_TEMPLATE)}
+                            >
+                                插入初始工具上下文模板
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => handleContentChange(CUSTOM_ASSISTANT_PREFILL_TEMPLATE)}
+                            >
+                                插入 Assistant Prefill 模板
+                            </Button>
+                        </div>
+                    ) : null}
+
+                    <CodeEditor
+                        label="积木指令正文"
+                        languageHint={block.role === 'custom' ? 'json' : 'markdown'}
+                        rows={4}
+                        minHeight="110px"
+                        placeholder={
+                            block.role === 'custom'
+                                ? '输入合法 JSON 消息对象 {...}、消息数组 [{...}] 或外层 EJS 控制流模板...'
+                                : undefined
+                        }
+                        value={contentText}
+                        onChange={handleContentChange}
+                    />
+
+                    {block.role === 'custom' && customValidation && !customValidation.valid ? (
+                        <div class="ag-banner ag-banner-error" role="alert">
+                            {customValidation.errors.join('；')}
+                        </div>
+                    ) : null}
+
+                    {block.role === 'custom' && customValidation?.mode === 'ejs_template' ? (
+                        <div class="ag-banner ag-banner-primary" role="status">
+                            {CUSTOM_EJS_INFO_HINT}
+                        </div>
+                    ) : null}
+
+                    {block.role === 'custom' && customValidation && customValidation.valid ? (() => {
+                        const filteredWarnings = customValidation.warnings.filter(
+                            (w) =>
+                                customValidation.mode !== 'ejs_template'
+                                || !w.includes('检测到外层 EJS 控制流'),
+                        );
+                        if (filteredWarnings.length === 0) {
+                            return null;
+                        }
+                        if (customValidation.mode === 'empty') {
+                            return (
+                                <div class="ag-field-hint" role="status">
+                                    {filteredWarnings.join(' ')}
+                                </div>
+                            );
+                        }
+                        return (
+                            <div class="ag-banner ag-banner-warning" role="status">
+                                {filteredWarnings.join('；')}
+                            </div>
+                        );
+                    })() : null}
+                </div>
+            ) : null}
         </div>
     );
 }
@@ -645,8 +709,10 @@ interface AgentListItemProps {
     agent: AgentProfile;
     isMain: boolean;
     isSelected: boolean;
-    isMobile: boolean;
+    isBlocksExpanded: boolean;
+    hasBlocks: boolean;
     onSelect: () => void;
+    onDblClick: () => void;
     getContextMenu: () => ContextMenuDescriptor;
 }
 
@@ -654,8 +720,10 @@ function AgentListItem({
     agent,
     isMain,
     isSelected,
-    isMobile,
+    isBlocksExpanded,
+    hasBlocks,
     onSelect,
+    onDblClick,
     getContextMenu,
 }: AgentListItemProps) {
     const ctxProps = useContextMenuTrigger(getContextMenu);
@@ -663,12 +731,14 @@ function AgentListItem({
         <button
             type="button"
             data-agent-id={agent.id}
+            aria-expanded={hasBlocks ? isBlocksExpanded : undefined}
             class={
-                isSelected && !isMobile
+                isSelected
                     ? 'ag-list-item ag-list-item-active'
                     : 'ag-list-item'
             }
             onClick={onSelect}
+            onDblClick={onDblClick}
             {...ctxProps}
         >
             <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
@@ -689,8 +759,19 @@ function AgentListItem({
             </div>
             <div class="ag-list-item-meta">
                 <span class="ag-mono">{agent.id}</span>
-                <span>
-                    {agent.promptBlocks.length} 积木 · {agent.enabledTools.length} 工具
+                <span class="ag-log-run-steps-hint">
+                    <span>
+                        {agent.promptBlocks.length} 积木 · {agent.enabledTools.length} 工具
+                    </span>
+                    {hasBlocks ? (
+                        <span
+                            class="ag-log-steps-chevron"
+                            data-open={isBlocksExpanded ? 'true' : 'false'}
+                            aria-hidden="true"
+                        >
+                            <IconChevronRight size={12} />
+                        </span>
+                    ) : null}
                 </span>
             </div>
         </button>
@@ -718,8 +799,22 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
     const [selectedAgentId, setSelectedAgentId] = useState<string>(activePreset.mainAgentId);
     const [detailOpen, setDetailOpen] = useState(false);
+    const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
+    const [highlightedBlockId, setHighlightedBlockId] = useState<string | null>(null);
+    const [expandedBlockKeys, setExpandedBlockKeys] = useState<ReadonlySet<string>>(
+        () => new Set(),
+    );
+    const [blockScrollRequest, setBlockScrollRequest] = useState<{
+        agentId: string;
+        blockId: string | null;
+        nonce: number;
+    } | null>(null);
     const [extraToolName, setExtraToolName] = useState('');
     const lastDeepLinkRef = useRef<DeepLinkState | null>(null);
+    const lastMobileTapRef = useRef<{ agentId: string; at: number } | null>(null);
+    const detailScrollRef = useRef<HTMLDivElement | null>(null);
+    const blockCardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+    const lastHandledScrollNonceRef = useRef(0);
 
     useEffect(() => {
         if (!deepLink || deepLink === lastDeepLinkRef.current) {
@@ -742,6 +837,59 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
     const activeAgent: AgentProfile | undefined =
         activePreset.agents[selectedAgentId] ?? activePreset.agents[activePreset.mainAgentId] ?? agentList[0];
+
+    useEffect(() => {
+        if (
+            !blockScrollRequest
+            || blockScrollRequest.nonce === lastHandledScrollNonceRef.current
+        ) {
+            return;
+        }
+        if (!activeAgent || activeAgent.id !== blockScrollRequest.agentId) {
+            return;
+        }
+        if (isMobile && !detailOpen) {
+            return;
+        }
+
+        const rafId = requestAnimationFrame(() => {
+            const prefersReducedMotion =
+                typeof window !== 'undefined'
+                && typeof window.matchMedia === 'function'
+                && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+
+            if (blockScrollRequest.blockId === null) {
+                const container = findDetailScrollContainer(detailScrollRef.current);
+                if (container) {
+                    scrollContainerToTop(container, 0, behavior);
+                }
+                lastHandledScrollNonceRef.current = blockScrollRequest.nonce;
+                return;
+            }
+
+            const refKey = `${blockScrollRequest.agentId}::${blockScrollRequest.blockId}`;
+            const cardEl = blockCardRefs.current.get(refKey);
+            if (!cardEl) {
+                return;
+            }
+            const container = findDetailScrollContainer(cardEl.parentElement);
+            if (container) {
+                const containerRect = container.getBoundingClientRect();
+                const cardRect = cardEl.getBoundingClientRect();
+                const nextTop = Math.max(
+                    0,
+                    container.scrollTop + (cardRect.top - containerRect.top) - 12,
+                );
+                scrollContainerToTop(container, nextTop, behavior);
+            } else if (typeof cardEl.scrollIntoView === 'function') {
+                cardEl.scrollIntoView({ behavior, block: 'start', inline: 'nearest' });
+            }
+            lastHandledScrollNonceRef.current = blockScrollRequest.nonce;
+        });
+
+        return () => cancelAnimationFrame(rafId);
+    }, [activeAgent, blockScrollRequest, detailOpen, isMobile]);
 
     const mutatePreset = (updater: (preset: typeof activePreset) => typeof activePreset) => {
         void store.updateSettings((prev) => {
@@ -980,6 +1128,126 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
         mutateActiveAgent((ag) => ({ ...ag, enabledTools: nextTools }));
     };
 
+    const toggleBlockExpanded = (agentId: string, blockId: string) => {
+        const key = `${agentId}::${blockId}`;
+        setExpandedBlockKeys((prev) => {
+            const next = new Set(prev);
+            if (next.has(key)) {
+                next.delete(key);
+            } else {
+                next.add(key);
+            }
+            return next;
+        });
+    };
+
+    const handleExpandAllBlocks = (agent: AgentProfile) => {
+        setExpandedBlockKeys((prev) => {
+            const next = new Set(prev);
+            for (const block of agent.promptBlocks) {
+                next.add(`${agent.id}::${block.id}`);
+            }
+            return next;
+        });
+    };
+
+    const handleCollapseAllBlocks = (agent: AgentProfile) => {
+        const prefix = `${agent.id}::`;
+        setExpandedBlockKeys((prev) => {
+            const next = new Set(prev);
+            for (const key of Array.from(next)) {
+                if (key.startsWith(prefix)) {
+                    next.delete(key);
+                }
+            }
+            return next;
+        });
+    };
+
+    const openAgentDetailTop = (agentId: string) => {
+        setSelectedAgentId(agentId);
+        setHighlightedBlockId(null);
+        setDetailOpen(true);
+        setBlockScrollRequest((prev) => ({
+            agentId,
+            blockId: null,
+            nonce: (prev?.nonce ?? 0) + 1,
+        }));
+    };
+
+    const handleClickAgentItem = (agent: AgentProfile) => {
+        const hasBlocks = agent.promptBlocks.length > 0;
+        if (isMobile) {
+            const now = Date.now();
+            const lastTap = lastMobileTapRef.current;
+            if (
+                lastTap
+                && lastTap.agentId === agent.id
+                && now - lastTap.at <= MOBILE_DOUBLE_TAP_WINDOW_MS
+            ) {
+                lastMobileTapRef.current = null;
+                openAgentDetailTop(agent.id);
+                return;
+            }
+            lastMobileTapRef.current = { agentId: agent.id, at: now };
+            setSelectedAgentId(agent.id);
+            setHighlightedBlockId(null);
+            setExpandedAgentId((prev) => {
+                if (!hasBlocks) {
+                    return null;
+                }
+                return prev === agent.id ? null : agent.id;
+            });
+            return;
+        }
+        const wasSelected = activeAgent?.id === agent.id;
+        setSelectedAgentId(agent.id);
+        setHighlightedBlockId(null);
+        setExpandedAgentId((prev) => {
+            if (!hasBlocks) {
+                return null;
+            }
+            if (wasSelected && prev === agent.id) {
+                return null;
+            }
+            return agent.id;
+        });
+        setBlockScrollRequest((prev) => ({
+            agentId: agent.id,
+            blockId: null,
+            nonce: (prev?.nonce ?? 0) + 1,
+        }));
+    };
+
+    const handleDblClickAgentItem = (agent: AgentProfile) => {
+        if (!isMobile) {
+            return;
+        }
+        lastMobileTapRef.current = null;
+        openAgentDetailTop(agent.id);
+    };
+
+    const handleSelectAgentBlock = (agentId: string, blockId: string) => {
+        const key = `${agentId}::${blockId}`;
+        setExpandedBlockKeys((prev) => {
+            if (prev.has(key)) {
+                return prev;
+            }
+            const next = new Set(prev);
+            next.add(key);
+            return next;
+        });
+        setSelectedAgentId(agentId);
+        setExpandedAgentId(agentId);
+        setHighlightedBlockId(blockId);
+        setDetailOpen(true);
+        setBlockScrollRequest((prev) => ({
+            agentId,
+            blockId,
+            nonce: (prev?.nonce ?? 0) + 1,
+        }));
+    };
+
     const handleAddBlock = () => {
         if (!activeAgent) {
             return;
@@ -1001,6 +1269,18 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
             ...ag,
             promptBlocks: [...ag.promptBlocks, newBlock],
         }));
+        const expandKey = `${activeAgent.id}::${id}`;
+        setExpandedBlockKeys((prev) => {
+            const next = new Set(prev);
+            next.add(expandKey);
+            return next;
+        });
+        setHighlightedBlockId(id);
+        setBlockScrollRequest((prev) => ({
+            agentId: activeAgent.id,
+            blockId: id,
+            nonce: (prev?.nonce ?? 0) + 1,
+        }));
     };
 
     const masterPane = (
@@ -1019,148 +1299,203 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                 </Button>
             </div>
 
-            <div class="ag-list" style={{ padding: 0 }}>
+            <div class="ag-list" style={{ padding: 0, gap: '8px' }}>
                 {agentList.map((agent) => {
                     const isMain = agent.id === activePreset.mainAgentId;
                     const isSelected = activeAgent?.id === agent.id;
+                    const hasBlocks = agent.promptBlocks.length > 0;
+                    const isBlocksExpanded = hasBlocks && expandedAgentId === agent.id;
                     const nextMode: SessionMode =
                         agent.sessionMode === 'persistent' ? 'ephemeral' : 'persistent';
                     return (
-                        <AgentListItem
+                        <div
                             key={agent.id}
-                            agent={agent}
-                            isMain={isMain}
-                            isSelected={isSelected}
-                            isMobile={isMobile}
-                            onSelect={() => {
-                                setSelectedAgentId(agent.id);
-                                if (isMobile) {
-                                    setDetailOpen(true);
-                                }
-                            }}
-                            getContextMenu={() => ({
-                                ariaLabel: `智能体 ${agent.name} 操作菜单`,
-                                headerLabel: agent.name,
-                                items: [
-                                    {
-                                        id: 'edit',
-                                        label: '编辑智能体',
-                                        icon: <IconEdit size={15} />,
-                                        onSelect: () => {
-                                            setSelectedAgentId(agent.id);
-                                            if (isMobile) {
-                                                setDetailOpen(true);
-                                            }
+                            class="ag-log-run-group"
+                            data-agent-group-id={agent.id}
+                        >
+                            <AgentListItem
+                                agent={agent}
+                                isMain={isMain}
+                                isSelected={isSelected}
+                                isBlocksExpanded={isBlocksExpanded}
+                                hasBlocks={hasBlocks}
+                                onSelect={() => handleClickAgentItem(agent)}
+                                onDblClick={() => handleDblClickAgentItem(agent)}
+                                getContextMenu={() => ({
+                                    ariaLabel: `智能体 ${agent.name} 操作菜单`,
+                                    headerLabel: agent.name,
+                                    items: [
+                                        {
+                                            id: 'edit',
+                                            label: '编辑智能体',
+                                            icon: <IconEdit size={15} />,
+                                            onSelect: () => {
+                                                openAgentDetailTop(agent.id);
+                                            },
                                         },
-                                    },
-                                    {
-                                        id: 'set-main',
-                                        label: '设为主叙事智能体',
-                                        icon: <IconStar size={15} />,
-                                        checked: isMain,
-                                        disabled: isMain,
-                                        onSelect: () => {
-                                            mutatePreset((preset) => ({
-                                                ...preset,
-                                                mainAgentId: agent.id,
-                                            }));
-                                            store.pushToast(
-                                                `已将「${agent.name}」设为主智能体`,
-                                                'success',
-                                            );
+                                        {
+                                            id: 'set-main',
+                                            label: '设为主叙事智能体',
+                                            icon: <IconStar size={15} />,
+                                            checked: isMain,
+                                            disabled: isMain,
+                                            onSelect: () => {
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    mainAgentId: agent.id,
+                                                }));
+                                                store.pushToast(
+                                                    `已将「${agent.name}」设为主智能体`,
+                                                    'success',
+                                                );
+                                            },
                                         },
-                                    },
-                                    {
-                                        id: 'toggle-mode',
-                                        label:
-                                            agent.sessionMode === 'persistent'
-                                                ? '切换为单次调用 (Ephemeral)'
-                                                : '切换为连续记忆 (Persistent)',
-                                        icon: <IconBot size={15} />,
-                                        onSelect: () => {
-                                            mutatePreset((preset) => ({
-                                                ...preset,
-                                                agents: withUpdatedAgent(preset.agents, agent.id, (ag) => ({
-                                                    ...ag,
-                                                    sessionMode: nextMode,
-                                                    ...(nextMode === 'persistent' && !ag.watermark
-                                                        ? { watermark: { ...DEFAULT_WATERMARK } }
-                                                        : {}),
-                                                    ...(nextMode === 'ephemeral'
-                                                    && ag.ephemeralWindowSize === undefined
-                                                        ? { ephemeralWindowSize: 6 }
-                                                        : {}),
-                                                })),
-                                            }));
-                                            store.pushToast(
-                                                `已将「${agent.name}」设为 ${nextMode === 'persistent' ? '连续记忆' : '单次调用'}`,
-                                                'primary',
-                                            );
+                                        {
+                                            id: 'toggle-mode',
+                                            label:
+                                                agent.sessionMode === 'persistent'
+                                                    ? '切换为单次调用 (Ephemeral)'
+                                                    : '切换为连续记忆 (Persistent)',
+                                            icon: <IconBot size={15} />,
+                                            onSelect: () => {
+                                                mutatePreset((preset) => ({
+                                                    ...preset,
+                                                    agents: withUpdatedAgent(preset.agents, agent.id, (ag) => ({
+                                                        ...ag,
+                                                        sessionMode: nextMode,
+                                                        ...(nextMode === 'persistent' && !ag.watermark
+                                                            ? { watermark: { ...DEFAULT_WATERMARK } }
+                                                            : {}),
+                                                        ...(nextMode === 'ephemeral'
+                                                        && ag.ephemeralWindowSize === undefined
+                                                            ? { ephemeralWindowSize: 6 }
+                                                            : {}),
+                                                    })),
+                                                }));
+                                                store.pushToast(
+                                                    `已将「${agent.name}」设为 ${nextMode === 'persistent' ? '连续记忆' : '单次调用'}`,
+                                                    'primary',
+                                                );
+                                            },
                                         },
-                                    },
-                                    {
-                                        id: 'duplicate',
-                                        label: '复制智能体',
-                                        icon: <IconCopy size={15} />,
-                                        onSelect: () => duplicateAgent(agent),
-                                    },
-                                    ...(agent.sessionMode === 'persistent' &&
-                                    store.services.compactAgentContext
-                                        ? [
-                                              {
-                                                  id: 'compact',
-                                                  label: '立即归档旧历史',
-                                                  separatorBefore: true,
-                                                  icon: <IconLayers size={15} />,
-                                                  onSelect: () => {
-                                                      void store.services
-                                                          .compactAgentContext?.(agent.id)
-                                                          .then(() => {
-                                                              store.pushToast(
-                                                                  `已触发「${agent.name}」历史压缩`,
-                                                                  'success',
-                                                              );
-                                                          })
-                                                          .catch((err: unknown) => {
-                                                              store.pushToast(
-                                                                  `压缩失败：${err instanceof Error ? err.message : String(err)}`,
-                                                                  'error',
-                                                              );
-                                                          });
+                                        {
+                                            id: 'duplicate',
+                                            label: '复制智能体',
+                                            icon: <IconCopy size={15} />,
+                                            onSelect: () => duplicateAgent(agent),
+                                        },
+                                        ...(agent.sessionMode === 'persistent' &&
+                                        store.services.compactAgentContext
+                                            ? [
+                                                  {
+                                                      id: 'compact',
+                                                      label: '立即归档旧历史',
+                                                      separatorBefore: true,
+                                                      icon: <IconLayers size={15} />,
+                                                      onSelect: () => {
+                                                          void store.services
+                                                              .compactAgentContext?.(agent.id)
+                                                              .then(() => {
+                                                                  store.pushToast(
+                                                                      `已触发「${agent.name}」历史压缩`,
+                                                                      'success',
+                                                                  );
+                                                              })
+                                                              .catch((err: unknown) => {
+                                                                  store.pushToast(
+                                                                      `压缩失败：${err instanceof Error ? err.message : String(err)}`,
+                                                                      'error',
+                                                                  );
+                                                              });
+                                                      },
                                                   },
-                                              },
-                                          ]
-                                        : []),
-                                    {
-                                        id: 'view-logs',
-                                        label: '在运行日志中查看',
-                                        separatorBefore:
-                                            agent.sessionMode !== 'persistent' ||
-                                            !store.services.compactAgentContext,
-                                        icon: <IconTerminal size={15} />,
-                                        onSelect: () =>
-                                            store.openConsole('logs', { searchQuery: agent.name }),
-                                    },
-                                    {
-                                        id: 'delete',
-                                        label: '删除智能体',
-                                        separatorBefore: true,
-                                        danger: true,
-                                        disabled: isMain,
-                                        icon: <IconTrash size={15} />,
-                                        onSelect: () => deleteAgent(agent),
-                                    },
-                                ],
-                            })}
-                        />
+                                              ]
+                                            : []),
+                                        {
+                                            id: 'view-logs',
+                                            label: '在运行日志中查看',
+                                            separatorBefore:
+                                                agent.sessionMode !== 'persistent' ||
+                                                !store.services.compactAgentContext,
+                                            icon: <IconTerminal size={15} />,
+                                            onSelect: () =>
+                                                store.openConsole('logs', { searchQuery: agent.name }),
+                                        },
+                                        {
+                                            id: 'delete',
+                                            label: '删除智能体',
+                                            separatorBefore: true,
+                                            danger: true,
+                                            disabled: isMain,
+                                            icon: <IconTrash size={15} />,
+                                            onSelect: () => deleteAgent(agent),
+                                        },
+                                    ],
+                                })}
+                            />
+
+                            {isBlocksExpanded ? (
+                                <div
+                                    class="ag-log-step-branch"
+                                    data-agent-blocks-list={agent.id}
+                                >
+                                    {agent.promptBlocks.map((block, idx) => {
+                                        const placementMeta = getPromptPlacementMeta(block.placement);
+                                        const blockSelected =
+                                            isSelected && highlightedBlockId === block.id;
+                                        return (
+                                            <button
+                                                key={`${agent.id}_${block.id}`}
+                                                type="button"
+                                                class={
+                                                    blockSelected && !isMobile
+                                                        ? 'ag-log-step-item ag-log-step-item-active'
+                                                        : 'ag-log-step-item'
+                                                }
+                                                data-agent-block-btn={block.id}
+                                                data-agent-block-index={idx}
+                                                title={`#${idx + 1} ${block.name}`}
+                                                onClick={() =>
+                                                    handleSelectAgentBlock(agent.id, block.id)
+                                                }
+                                            >
+                                                <span class="ag-log-step-name">
+                                                    #{idx + 1} {block.name}
+                                                </span>
+                                                <span class="ag-log-step-meta">
+                                                    <Badge tone={placementMeta.tone}>
+                                                        {placementMeta.label}
+                                                    </Badge>
+                                                    {!block.enabled ? (
+                                                        <Badge tone="neutral">停用</Badge>
+                                                    ) : null}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            ) : null}
+                        </div>
                     );
                 })}
             </div>
         </div>
     );
 
+    const expandedBlocksForActiveCount = activeAgent
+        ? activeAgent.promptBlocks.reduce(
+              (acc, b) => acc + (expandedBlockKeys.has(`${activeAgent.id}::${b.id}`) ? 1 : 0),
+              0,
+          )
+        : 0;
+    const allActiveBlocksExpanded = Boolean(
+        activeAgent
+        && activeAgent.promptBlocks.length > 0
+        && expandedBlocksForActiveCount === activeAgent.promptBlocks.length,
+    );
+
     const detailPane = activeAgent ? (
-        <div class="ag-view-scroll ag-thin-scroll">
+        <div ref={detailScrollRef} class="ag-view-scroll ag-thin-scroll">
             <div class="ag-stack-v">
                 <Card
                     title={
@@ -1349,17 +1684,39 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                 {/* Prompt Blocks Editor */}
                 <Card
-                    title="提示词积木"
+                    title={`提示词积木 (${activeAgent.promptBlocks.length})`}
                     subtitle="支持固定开头（Prefix，保持缓存命中）或末尾提醒（Tail，仅本轮生效不写入历史）"
                     actions={
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            icon={<IconPlus size={14} />}
-                            onClick={handleAddBlock}
-                        >
-                            新增积木
-                        </Button>
+                        <div class="ag-row-wrap">
+                            {activeAgent.promptBlocks.length > 0 ? (
+                                <>
+                                    <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={allActiveBlocksExpanded}
+                                        onClick={() => handleExpandAllBlocks(activeAgent)}
+                                    >
+                                        全部展开
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={expandedBlocksForActiveCount === 0}
+                                        onClick={() => handleCollapseAllBlocks(activeAgent)}
+                                    >
+                                        全部折叠
+                                    </Button>
+                                </>
+                            ) : null}
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                icon={<IconPlus size={14} />}
+                                onClick={handleAddBlock}
+                            >
+                                新增积木
+                            </Button>
+                        </div>
                     }
                 >
                     {hasTrailingSystemInPrefix(activeAgent.promptBlocks) ? (
@@ -1378,65 +1735,88 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                         />
                     ) : (
                         <div class="ag-stack-v">
-                            {activeAgent.promptBlocks.map((block, index) => (
-                                <PromptBlockCard
-                                    key={block.id}
-                                    agentId={activeAgent.id}
-                                    isMainAgent={activeAgent.id === activePreset.mainAgentId}
-                                    presetTriggers={activePreset.triggers}
-                                    block={block}
-                                    index={index}
-                                    total={activeAgent.promptBlocks.length}
-                                    onUpdate={(patch) =>
-                                        mutateActiveAgent((ag) => ({
-                                            ...ag,
-                                            promptBlocks: ag.promptBlocks.map((b) => {
-                                                if (b.id !== block.id) {
-                                                    return b;
-                                                }
-                                                const next = { ...b, ...patch };
-                                                if (!next.triggers || next.triggers.length === 0) {
-                                                    delete next.triggers;
-                                                }
-                                                return next;
-                                            }),
-                                        }))
-                                    }
-                                    onMove={(toIndex) =>
-                                        mutateActiveAgent((ag) => ({
-                                            ...ag,
-                                            promptBlocks: moveArrayItem(ag.promptBlocks, index, toIndex),
-                                        }))
-                                    }
-                                    onDuplicate={() =>
-                                        mutateActiveAgent((ag) => {
+                            {activeAgent.promptBlocks.map((block, index) => {
+                                const blockRefKey = `${activeAgent.id}::${block.id}`;
+                                const isExpanded = expandedBlockKeys.has(blockRefKey);
+                                const isFocused = highlightedBlockId === block.id;
+                                return (
+                                    <PromptBlockCard
+                                        key={block.id}
+                                        agentId={activeAgent.id}
+                                        isMainAgent={activeAgent.id === activePreset.mainAgentId}
+                                        presetTriggers={activePreset.triggers}
+                                        block={block}
+                                        index={index}
+                                        total={activeAgent.promptBlocks.length}
+                                        isExpanded={isExpanded}
+                                        isFocused={isFocused}
+                                        onToggleExpand={() =>
+                                            toggleBlockExpanded(activeAgent.id, block.id)
+                                        }
+                                        cardRef={(el) => {
+                                            if (el) {
+                                                blockCardRefs.current.set(blockRefKey, el);
+                                            } else {
+                                                blockCardRefs.current.delete(blockRefKey);
+                                            }
+                                        }}
+                                        onUpdate={(patch) =>
+                                            mutateActiveAgent((ag) => ({
+                                                ...ag,
+                                                promptBlocks: ag.promptBlocks.map((b) => {
+                                                    if (b.id !== block.id) {
+                                                        return b;
+                                                    }
+                                                    const next = { ...b, ...patch };
+                                                    if (!next.triggers || next.triggers.length === 0) {
+                                                        delete next.triggers;
+                                                    }
+                                                    return next;
+                                                }),
+                                            }))
+                                        }
+                                        onMove={(toIndex) =>
+                                            mutateActiveAgent((ag) => ({
+                                                ...ag,
+                                                promptBlocks: moveArrayItem(ag.promptBlocks, index, toIndex),
+                                            }))
+                                        }
+                                        onDuplicate={() => {
                                             const copyId = allocateUniqueId(
                                                 `${block.id}_copy`,
-                                                ag.promptBlocks.map((b) => b.id),
+                                                activeAgent.promptBlocks.map((b) => b.id),
                                                 'block_copy',
                                             );
-                                            const copyBlock: PromptBlock = {
-                                                ...block,
-                                                id: copyId,
-                                                name: `${block.name} (副本)`,
-                                                ...(block.triggers
-                                                    ? { triggers: [...block.triggers] }
-                                                    : {}),
-                                            };
-                                            const next = [...ag.promptBlocks];
-                                            next.splice(index + 1, 0, copyBlock);
-                                            return { ...ag, promptBlocks: next };
-                                        })
-                                    }
-                                    onDelete={() =>
-                                        mutateActiveAgent((ag) => ({
-                                            ...ag,
-                                            promptBlocks: ag.promptBlocks.filter((b) => b.id !== block.id),
-                                        }))
-                                    }
-                                    onNotify={(msg, tone = 'primary') => store.pushToast(msg, tone)}
-                                />
-                            ))}
+                                            mutateActiveAgent((ag) => {
+                                                const copyBlock: PromptBlock = {
+                                                    ...block,
+                                                    id: copyId,
+                                                    name: `${block.name} (副本)`,
+                                                    ...(block.triggers
+                                                        ? { triggers: [...block.triggers] }
+                                                        : {}),
+                                                };
+                                                const next = [...ag.promptBlocks];
+                                                next.splice(index + 1, 0, copyBlock);
+                                                return { ...ag, promptBlocks: next };
+                                            });
+                                            setExpandedBlockKeys((prev) => {
+                                                const next = new Set(prev);
+                                                next.add(`${activeAgent.id}::${copyId}`);
+                                                return next;
+                                            });
+                                            setHighlightedBlockId(copyId);
+                                        }}
+                                        onDelete={() =>
+                                            mutateActiveAgent((ag) => ({
+                                                ...ag,
+                                                promptBlocks: ag.promptBlocks.filter((b) => b.id !== block.id),
+                                            }))
+                                        }
+                                        onNotify={(msg, tone = 'primary') => store.pushToast(msg, tone)}
+                                    />
+                                );
+                            })}
                         </div>
                     )}
                 </Card>

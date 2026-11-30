@@ -480,4 +480,201 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
         assertTouchTargetsAndInputs(shadowRoot, 'mobile:#11:ctx-menu');
         assertNoHorizontalOverflow(dialog, shadowRoot, 'mobile:#11:ctx-menu');
     });
+
+    it('(#12) defaults LogStepCards and PromptBlockCards to collapsed, supports expand/collapse all, and auto-expands on directory click across desktop and mobile', async () => {
+        // Part A: LogsView LogStepCard collapse/expand & directory auto-expand
+        const now = Date.now();
+        const logsTraces: AgentRunTrace[] = [
+            {
+                runId: 'run_collapse_1',
+                target: { messageId: 12, swipeId: 0 },
+                phase: 'main_turn',
+                agentProfileId: 'main',
+                agentName: 'Main Narrative',
+                connectionId: 'conn_1',
+                model: 'claude-sonnet',
+                status: 'completed',
+                startedAt: now - 5000,
+                endedAt: now - 1000,
+                durationMs: 4000,
+                usage: { inputTokens: 2000, cachedTokens: 1500, outputTokens: 200, cacheHitRate: 0.75 },
+                toolSteps: [
+                    {
+                        stepIndex: 0,
+                        toolCallId: 'call_c1',
+                        toolName: 'read_file',
+                        args: { path: '/lorebooks/a.md' },
+                        result: 'result_alpha',
+                        ok: true,
+                        durationMs: 12,
+                        startedAt: now - 4000,
+                    },
+                    {
+                        stepIndex: 1,
+                        toolCallId: 'call_c2',
+                        toolName: 'write_file',
+                        args: { path: '/output.md' },
+                        result: 'result_beta',
+                        ok: true,
+                        durationMs: 25,
+                        startedAt: now - 3000,
+                    },
+                ],
+            },
+        ];
+
+        await page.viewport(1280, 800);
+        harness = createHarness({ initialTab: 'logs', initialTraces: logsTraces });
+        await settleLayout(5);
+        let { dialog, shadowRoot } = getShellElements();
+
+        // All LogStepCards default to collapsed
+        const initialCards = Array.from(shadowRoot.querySelectorAll('[data-log-step-card]'));
+        expect(initialCards).toHaveLength(2);
+        expect(initialCards.every((el) => el.getAttribute('data-expanded') === 'false')).toBe(true);
+        expect(shadowRoot.textContent).not.toContain('result_alpha');
+
+        // Expand all -> both bodies visible; Collapse all -> hidden again
+        const expandAllLogsBtn = Array.from(shadowRoot.querySelectorAll('button')).find(
+            (b) => b.textContent?.trim() === '全部展开',
+        ) as HTMLButtonElement;
+        const collapseAllLogsBtn = Array.from(shadowRoot.querySelectorAll('button')).find(
+            (b) => b.textContent?.trim() === '全部折叠',
+        ) as HTMLButtonElement;
+        expect(expandAllLogsBtn).toBeTruthy();
+        expect(collapseAllLogsBtn).toBeTruthy();
+
+        expandAllLogsBtn.click();
+        await settleLayout(3);
+        expect(shadowRoot.textContent).toContain('result_alpha');
+        expect(shadowRoot.textContent).toContain('result_beta');
+
+        collapseAllLogsBtn.click();
+        await settleLayout(3);
+        expect(shadowRoot.textContent).not.toContain('result_alpha');
+
+        // Expand left directory & click step #2 -> auto-expands step #2 card!
+        const runBtn = shadowRoot.querySelector('[data-log-run-item="run_collapse_1"]') as HTMLButtonElement;
+        runBtn.click();
+        await settleLayout(3);
+        const step2DirBtn = shadowRoot.querySelector(
+            '[data-log-steps-list="run_collapse_1"] [data-log-step-index="1"]',
+        ) as HTMLButtonElement;
+        step2DirBtn.click();
+        await settleLayout(4);
+        const step2Card = shadowRoot.querySelector('[data-log-step-card][data-log-step-index="1"]') as HTMLElement;
+        expect(step2Card.getAttribute('data-expanded')).toBe('true');
+        expect(step2Card.textContent).toContain('result_beta');
+        expect(
+            shadowRoot.querySelector('[data-log-step-card][data-log-step-index="0"]')?.getAttribute('data-expanded'),
+        ).toBe('false');
+
+        assertTouchTargetsAndInputs(shadowRoot, 'desktop:#12:logs');
+        assertNoHorizontalOverflow(dialog, shadowRoot, 'desktop:#12:logs');
+
+        harness.cleanup();
+        harness = null;
+
+        // Part B: AgentsView PromptBlockCard collapse/expand, new block auto-expand & left sub-directory jump
+        for (const vp of [
+            { label: 'desktop', width: 1280, height: 800, isMobile: false },
+            { label: 'mobile', width: 390, height: 844, isMobile: true },
+        ]) {
+            harness?.cleanup();
+            harness = null;
+            await page.viewport(vp.width, vp.height);
+            harness = createHarness({ initialTab: 'agents' });
+            await settleLayout(5);
+            ({ dialog, shadowRoot } = getShellElements());
+
+            const mainAgentBtn = shadowRoot.querySelector('[data-agent-id="main"]') as HTMLButtonElement;
+            expect(mainAgentBtn, `${vp.label}: expected main agent item`).toBeTruthy();
+
+            if (vp.isMobile) {
+                // Single click toggles sub-directory without opening detail
+                mainAgentBtn.click();
+                await settleLayout(4);
+                expect(shadowRoot.querySelector('.ag-stack-back-btn')).toBeNull();
+                expect(mainAgentBtn.getAttribute('aria-expanded')).toBe('true');
+                expect(shadowRoot.querySelector('[data-agent-blocks-list="main"]')).toBeTruthy();
+
+                // Click 2nd prompt block in sub-directory -> pushes detail stack & auto-expands block #2
+                const block2DirBtn = shadowRoot.querySelector(
+                    '[data-agent-blocks-list="main"] [data-agent-block-index="1"]',
+                ) as HTMLButtonElement;
+                expect(block2DirBtn).toBeTruthy();
+                block2DirBtn.click();
+                await settleLayout(4);
+
+                expect(shadowRoot.querySelector('.ag-stack-back-btn')).toBeTruthy();
+                const cards = Array.from(shadowRoot.querySelectorAll('[data-agent-prompt-block-id]'));
+                expect(cards[0].getAttribute('data-expanded')).toBe('false');
+                expect(cards[1].getAttribute('data-expanded')).toBe('true');
+                expect(cards[1].getAttribute('data-focused')).toBe('true');
+
+                // Go back and verify dblclick opens detail top with blocks still collapsed/preserved
+                (shadowRoot.querySelector('.ag-stack-back-btn') as HTMLButtonElement).click();
+                await settleLayout(4);
+                (shadowRoot.querySelector('[data-agent-id="main"]') as HTMLButtonElement).dispatchEvent(
+                    new MouseEvent('dblclick', { bubbles: true, composed: true }),
+                );
+                await settleLayout(4);
+                expect(shadowRoot.querySelector('.ag-stack-back-btn')).toBeTruthy();
+            } else {
+                // All PromptBlockCards start collapsed on desktop
+                const cards = Array.from(shadowRoot.querySelectorAll('[data-agent-prompt-block-id]'));
+                expect(cards.length).toBeGreaterThanOrEqual(2);
+                expect(cards.every((c) => c.getAttribute('data-expanded') === 'false')).toBe(true);
+                expect(shadowRoot.querySelector('select[aria-label="积木角色"]')).toBeNull();
+
+                // Expand left sub-directory & click block #2 -> auto-expands block #2
+                mainAgentBtn.click();
+                await settleLayout(4);
+                const block2DirBtn = shadowRoot.querySelector(
+                    '[data-agent-blocks-list="main"] [data-agent-block-index="1"]',
+                ) as HTMLButtonElement;
+                expect(block2DirBtn).toBeTruthy();
+                block2DirBtn.click();
+                await settleLayout(4);
+                const updatedCards = Array.from(shadowRoot.querySelectorAll('[data-agent-prompt-block-id]'));
+                expect(updatedCards[0].getAttribute('data-expanded')).toBe('false');
+                expect(updatedCards[1].getAttribute('data-expanded')).toBe('true');
+            }
+
+            // Expand all -> Collapse all -> Add new block auto-expands
+            const expandAllBtn = Array.from(shadowRoot.querySelectorAll('button')).find(
+                (b) => b.textContent?.trim() === '全部展开',
+            ) as HTMLButtonElement;
+            const collapseAllBtn = Array.from(shadowRoot.querySelectorAll('button')).find(
+                (b) => b.textContent?.trim() === '全部折叠',
+            ) as HTMLButtonElement;
+            const addBlockBtn = Array.from(shadowRoot.querySelectorAll('button')).find(
+                (b) => b.textContent?.includes('新增积木'),
+            ) as HTMLButtonElement;
+
+            expandAllBtn.click();
+            await settleLayout(3);
+            expect(
+                Array.from(shadowRoot.querySelectorAll('[data-agent-prompt-block-id]')).every(
+                    (c) => c.getAttribute('data-expanded') === 'true',
+                ),
+            ).toBe(true);
+
+            collapseAllBtn.click();
+            await settleLayout(3);
+            expect(
+                Array.from(shadowRoot.querySelectorAll('[data-agent-prompt-block-id]')).every(
+                    (c) => c.getAttribute('data-expanded') === 'false',
+                ),
+            ).toBe(true);
+
+            addBlockBtn.click();
+            await settleLayout(4);
+            const afterAddCards = Array.from(shadowRoot.querySelectorAll('[data-agent-prompt-block-id]'));
+            expect(afterAddCards[afterAddCards.length - 1].getAttribute('data-expanded')).toBe('true');
+
+            assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:#12:agents`);
+            assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:#12:agents`);
+        }
+    });
 });

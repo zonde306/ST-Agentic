@@ -580,15 +580,39 @@ function LogStepBranchButton({
 
 interface LogStepCardHeaderProps {
     step: ToolStepLog;
+    stepKey: string;
     stepRunning: boolean;
+    isExpanded: boolean;
+    onToggle: () => void;
     getContextMenu: () => ContextMenuDescriptor;
 }
 
-function LogStepCardHeader({ step, stepRunning, getContextMenu }: LogStepCardHeaderProps) {
+function LogStepCardHeader({
+    step,
+    stepKey,
+    stepRunning,
+    isExpanded,
+    onToggle,
+    getContextMenu,
+}: LogStepCardHeaderProps) {
     const ctxProps = useContextMenuTrigger(getContextMenu);
     return (
-        <div class="ag-card-header" {...ctxProps}>
-            <div class="ag-row-wrap">
+        <button
+            type="button"
+            class="ag-collapsible-header-btn ag-log-step-header-btn"
+            aria-expanded={isExpanded}
+            data-log-step-toggle={stepKey}
+            onClick={onToggle}
+            {...ctxProps}
+        >
+            <span class="ag-row-wrap" style={{ minWidth: 0 }}>
+                <span
+                    class="ag-collapse-chevron"
+                    data-open={isExpanded ? 'true' : 'false'}
+                    aria-hidden="true"
+                >
+                    <IconChevronRight size={14} />
+                </span>
                 <Badge tone={stepRunning ? 'primary' : step.ok ? 'success' : 'error'}>
                     步骤 #{step.stepIndex + 1}
                 </Badge>
@@ -604,8 +628,8 @@ function LogStepCardHeader({ step, stepRunning, getContextMenu }: LogStepCardHea
                 >
                     {step.toolCallId}
                 </span>
-            </div>
-            <div class="ag-row">
+            </span>
+            <span class="ag-row-wrap" style={{ gap: '6px' }}>
                 {stepRunning ? (
                     <Badge tone="primary">
                         <IconRefresh size={12} />
@@ -626,8 +650,8 @@ function LogStepCardHeader({ step, stepRunning, getContextMenu }: LogStepCardHea
                 >
                     {stepRunning ? '进行中...' : formatDurationMs(step.durationMs)}
                 </span>
-            </div>
-        </div>
+            </span>
+        </button>
     );
 }
 
@@ -645,6 +669,9 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
     );
     const [highlightedStepKey, setHighlightedStepKey] = useState<string | null>(null);
     const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
+    const [expandedStepKeys, setExpandedStepKeys] = useState<ReadonlySet<string>>(
+        () => new Set(),
+    );
     const [scrollRequest, setScrollRequest] = useState<{
         runId: string;
         stepKey: string | null;
@@ -838,7 +865,51 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
         openRunDetailTop(trace);
     };
 
+    const toggleStepExpanded = (refMapKey: string) => {
+        setExpandedStepKeys((prev) => {
+            const next = new Set(prev);
+            if (next.has(refMapKey)) {
+                next.delete(refMapKey);
+            } else {
+                next.add(refMapKey);
+            }
+            return next;
+        });
+    };
+
+    const handleExpandAllSteps = (trace: AgentRunTrace) => {
+        setExpandedStepKeys((prev) => {
+            const next = new Set(prev);
+            trace.toolSteps.forEach((step, idx) => {
+                next.add(`${trace.runId}::${getStepDomKey(step, idx)}`);
+            });
+            return next;
+        });
+    };
+
+    const handleCollapseAllSteps = (trace: AgentRunTrace) => {
+        const prefix = `${trace.runId}::`;
+        setExpandedStepKeys((prev) => {
+            const next = new Set(prev);
+            for (const key of Array.from(next)) {
+                if (key.startsWith(prefix)) {
+                    next.delete(key);
+                }
+            }
+            return next;
+        });
+    };
+
     const handleSelectStep = (runId: string, stepKey: string) => {
+        const refMapKey = `${runId}::${stepKey}`;
+        setExpandedStepKeys((prev) => {
+            if (prev.has(refMapKey)) {
+                return prev;
+            }
+            const next = new Set(prev);
+            next.add(refMapKey);
+            return next;
+        });
         setSelectedRunId(runId);
         setExpandedRunId(runId);
         setHighlightedStepKey(stepKey);
@@ -1881,10 +1952,62 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                 </>
                             ) : (
                                 <>
+                                    {(() => {
+                                        const expandedForTraceCount = selectedTrace.toolSteps.reduce(
+                                            (acc, step, idx) =>
+                                                acc
+                                                + (expandedStepKeys.has(
+                                                    `${selectedTrace.runId}::${getStepDomKey(step, idx)}`,
+                                                )
+                                                    ? 1
+                                                    : 0),
+                                            0,
+                                        );
+                                        const allStepsExpanded =
+                                            selectedTrace.toolSteps.length > 0
+                                            && expandedForTraceCount === selectedTrace.toolSteps.length;
+                                        return (
+                                            <div
+                                                class="ag-row-wrap"
+                                                style={{
+                                                    justifyContent: 'space-between',
+                                                    gap: '8px',
+                                                }}
+                                                data-log-steps-toolbar={selectedTrace.runId}
+                                            >
+                                                <span class="ag-field-label">
+                                                    工具调用步骤 ({selectedTrace.toolSteps.length})
+                                                </span>
+                                                <div class="ag-row" style={{ gap: '6px' }}>
+                                                    <Button
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        disabled={allStepsExpanded}
+                                                        onClick={() =>
+                                                            handleExpandAllSteps(selectedTrace)
+                                                        }
+                                                    >
+                                                        全部展开
+                                                    </Button>
+                                                    <Button
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        disabled={expandedForTraceCount === 0}
+                                                        onClick={() =>
+                                                            handleCollapseAllSteps(selectedTrace)
+                                                        }
+                                                    >
+                                                        全部折叠
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
                                     {selectedTrace.toolSteps.map((step: ToolStepLog, arrayIndex: number) => {
                                         const stepKey = getStepDomKey(step, arrayIndex);
                                         const refMapKey = `${selectedTrace.runId}::${stepKey}`;
                                         const isFocused = highlightedStepKey === stepKey;
+                                        const isExpanded = expandedStepKeys.has(refMapKey);
                                         const stepRunning = isStepRunning(step);
                                         const beforeRounds = roundsBeforeStep.get(arrayIndex) ?? [];
                                         return (
@@ -1911,75 +2034,81 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                     data-log-step-card={stepKey}
                                                     data-log-step-index={step.stepIndex}
                                                     data-focused={isFocused ? 'true' : 'false'}
+                                                    data-expanded={isExpanded ? 'true' : 'false'}
                                                 >
                                                     <LogStepCardHeader
                                                         step={step}
+                                                        stepKey={stepKey}
                                                         stepRunning={stepRunning}
+                                                        isExpanded={isExpanded}
+                                                        onToggle={() => toggleStepExpanded(refMapKey)}
                                                         getContextMenu={() =>
                                                             buildStepContextMenu(selectedTrace, step)
                                                         }
                                                     />
-                                                    <div class="ag-card-body ag-stack-v" style={{ gap: '8px' }}>
-                                                        <div>
-                                                            <div
-                                                                class="ag-row"
-                                                                style={{
-                                                                    justifyContent: 'space-between',
-                                                                    marginBottom: '4px',
-                                                                }}
-                                                            >
-                                                                <span class="ag-field-label" title="args">传入参数</span>
-                                                                <Button
-                                                                    size="sm"
-                                                                    variant="ghost"
-                                                                    icon={<IconCopy size={13} />}
-                                                                    onClick={() =>
-                                                                        void handleCopyPayload(
-                                                                            `${step.toolName} 参数`,
-                                                                            step.args,
-                                                                        )
-                                                                    }
+                                                    {isExpanded ? (
+                                                        <div class="ag-card-body ag-stack-v" style={{ gap: '8px' }}>
+                                                            <div>
+                                                                <div
+                                                                    class="ag-row"
+                                                                    style={{
+                                                                        justifyContent: 'space-between',
+                                                                        marginBottom: '4px',
+                                                                    }}
                                                                 >
-                                                                    复制参数
-                                                                </Button>
+                                                                    <span class="ag-field-label" title="args">传入参数</span>
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="ghost"
+                                                                        icon={<IconCopy size={13} />}
+                                                                        onClick={() =>
+                                                                            void handleCopyPayload(
+                                                                                `${step.toolName} 参数`,
+                                                                                step.args,
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        复制参数
+                                                                    </Button>
+                                                                </div>
+                                                                <pre class="ag-pre">{formatJsonBlock(step.args)}</pre>
                                                             </div>
-                                                            <pre class="ag-pre">{formatJsonBlock(step.args)}</pre>
-                                                        </div>
 
-                                                        <div>
-                                                            <div
-                                                                class="ag-row"
-                                                                style={{
-                                                                    justifyContent: 'space-between',
-                                                                    marginBottom: '4px',
-                                                                }}
-                                                            >
-                                                                <span class="ag-field-label" title="result">返回结果</span>
-                                                                <Button
-                                                                    size="sm"
-                                                                    variant="ghost"
-                                                                    icon={<IconCopy size={13} />}
-                                                                    onClick={() =>
-                                                                        void handleCopyPayload(
-                                                                            `${step.toolName} 返回结果`,
-                                                                            step.result,
-                                                                        )
-                                                                    }
+                                                            <div>
+                                                                <div
+                                                                    class="ag-row"
+                                                                    style={{
+                                                                        justifyContent: 'space-between',
+                                                                        marginBottom: '4px',
+                                                                    }}
                                                                 >
-                                                                    复制返回
-                                                                </Button>
+                                                                    <span class="ag-field-label" title="result">返回结果</span>
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="ghost"
+                                                                        icon={<IconCopy size={13} />}
+                                                                        onClick={() =>
+                                                                            void handleCopyPayload(
+                                                                                `${step.toolName} 返回结果`,
+                                                                                step.result,
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        复制返回
+                                                                    </Button>
+                                                                </div>
+                                                                <pre class="ag-pre">
+                                                                    {step.result || (stepRunning ? '工具执行中，等待返回结果...' : '(空)')}
+                                                                </pre>
                                                             </div>
-                                                            <pre class="ag-pre">
-                                                                {step.result || (stepRunning ? '工具执行中，等待返回结果...' : '(空)')}
-                                                            </pre>
-                                                        </div>
 
-                                                        {step.error ? (
-                                                            <div class="ag-banner ag-banner-error ag-mono">
-                                                                错误：{step.error}
-                                                            </div>
-                                                        ) : null}
-                                                    </div>
+                                                            {step.error ? (
+                                                                <div class="ag-banner ag-banner-error ag-mono">
+                                                                    错误：{step.error}
+                                                                </div>
+                                                            ) : null}
+                                                        </div>
+                                                    ) : null}
                                                 </div>
                                             </Fragment>
                                         );

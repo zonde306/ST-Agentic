@@ -654,8 +654,8 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
 
                 const firstItem = shadowRoot.querySelector('.ag-list-item') as HTMLButtonElement | null;
                 expect(firstItem, `mobile:${tabId}: expected clickable master list item`).toBeTruthy();
-                if (tabId === 'logs') {
-                    // #2: on mobile, single click toggles tool-step directory; dblclick opens detail top
+                if (tabId === 'logs' || tabId === 'agents') {
+                    // #2 & #12: on mobile, single click toggles sub-directory; dblclick opens detail top
                     firstItem!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
                 } else {
                     firstItem!.click();
@@ -2175,11 +2175,20 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
         });
         await settleLayout(5);
 
-        const stepCard = shadowRoot.querySelector('[data-log-step-index="0"]') as HTMLElement | null;
+        const stepCard = shadowRoot.querySelector('[data-log-step-card][data-log-step-index="0"]') as HTMLElement | null;
         expect(stepCard).toBeTruthy();
+        // #12: LogStepCards default to collapsed, showing compact header first
+        expect(stepCard!.getAttribute('data-expanded')).toBe('false');
         expect(stepCard!.textContent).toContain('comfyui_generate');
         expect(stepCard!.textContent).toContain('执行中');
         expect(stepCard!.textContent).toContain('进行中...');
+
+        // Expand step #0 header to inspect real-time args & waiting placeholder
+        const step0Toggle = stepCard!.querySelector('[data-log-step-toggle]') as HTMLButtonElement | null;
+        expect(step0Toggle).toBeTruthy();
+        step0Toggle!.click();
+        await settleLayout(3);
+        expect(stepCard!.getAttribute('data-expanded')).toBe('true');
         expect(stepCard!.textContent).toContain('工具执行中，等待返回结果...');
         expect(stepCard!.textContent).toContain('cyber_alley');
 
