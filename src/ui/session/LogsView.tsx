@@ -380,7 +380,6 @@ function extractPathFromStepArgs(args: ToolStepLog['args']): string | null {
 interface LogRunItemButtonProps {
     trace: AgentRunTrace;
     isSelected: boolean;
-    isMobile: boolean;
     isSuperseded: boolean;
     isStepsExpanded: boolean;
     hasSteps: boolean;
@@ -389,13 +388,13 @@ interface LogRunItemButtonProps {
     hitRate: number;
     statusMeta: ReturnType<typeof getRunStatusMeta>;
     onClick: () => void;
+    onDblClick: () => void;
     getContextMenu: () => ContextMenuDescriptor;
 }
 
 function LogRunItemButton({
     trace,
     isSelected,
-    isMobile,
     isSuperseded,
     isStepsExpanded,
     hasSteps,
@@ -404,6 +403,7 @@ function LogRunItemButton({
     hitRate,
     statusMeta,
     onClick,
+    onDblClick,
     getContextMenu,
 }: LogRunItemButtonProps) {
     const ctxProps = useContextMenuTrigger(getContextMenu);
@@ -411,7 +411,7 @@ function LogRunItemButton({
         <button
             type="button"
             class={[
-                isSelected && !isMobile
+                isSelected
                     ? 'ag-list-item ag-list-item-active'
                     : 'ag-list-item',
                 isSuperseded ? 'ag-log-run-superseded' : '',
@@ -422,6 +422,7 @@ function LogRunItemButton({
             data-log-run-item={trace.runId}
             data-log-superseded={isSuperseded ? 'true' : undefined}
             onClick={onClick}
+            onDblClick={onDblClick}
             {...ctxProps}
         >
             <div
@@ -659,6 +660,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
     const lastDeepLinkSigRef = useRef<string>('');
     const didAutoLoadRef = useRef(false);
     const lastHandledScrollNonceRef = useRef(0);
+    const lastMobileTapRef = useRef<{ runId: string; at: number } | null>(null);
     const detailContentRef = useRef<HTMLDivElement | null>(null);
     const stepCardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -770,9 +772,45 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
 
     const supersededRunIds = useMemo(() => computeSupersededRunIds(traces), [traces]);
 
+    const MOBILE_DOUBLE_TAP_WINDOW_MS = 320;
+
+    const openRunDetailTop = (trace: AgentRunTrace) => {
+        setSelectedRunId(trace.runId);
+        setHighlightedStepKey(null);
+        setDetailOpen(true);
+        setScrollRequest((prev) => ({
+            runId: trace.runId,
+            stepKey: null,
+            nonce: (prev?.nonce ?? 0) + 1,
+        }));
+    };
+
     const handleClickRunItem = (trace: AgentRunTrace) => {
-        const wasSelected = selectedTrace?.runId === trace.runId;
         const hasSteps = trace.toolSteps.length > 0;
+        if (isMobile) {
+            const now = Date.now();
+            const lastTap = lastMobileTapRef.current;
+            if (
+                lastTap
+                && lastTap.runId === trace.runId
+                && now - lastTap.at <= MOBILE_DOUBLE_TAP_WINDOW_MS
+            ) {
+                lastMobileTapRef.current = null;
+                openRunDetailTop(trace);
+                return;
+            }
+            lastMobileTapRef.current = { runId: trace.runId, at: now };
+            setSelectedRunId(trace.runId);
+            setHighlightedStepKey(null);
+            setExpandedRunId((prev) => {
+                if (!hasSteps) {
+                    return null;
+                }
+                return prev === trace.runId ? null : trace.runId;
+            });
+            return;
+        }
+        const wasSelected = selectedTrace?.runId === trace.runId;
         setSelectedRunId(trace.runId);
         setHighlightedStepKey(null);
         setExpandedRunId((prev) => {
@@ -790,6 +828,14 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             stepKey: null,
             nonce: (prev?.nonce ?? 0) + 1,
         }));
+    };
+
+    const handleDblClickRunItem = (trace: AgentRunTrace) => {
+        if (!isMobile) {
+            return;
+        }
+        lastMobileTapRef.current = null;
+        openRunDetailTop(trace);
     };
 
     const handleSelectStep = (runId: string, stepKey: string) => {
@@ -1380,7 +1426,6 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                 <LogRunItemButton
                                     trace={trace}
                                     isSelected={isSelected}
-                                    isMobile={isMobile}
                                     isSuperseded={isSuperseded}
                                     isStepsExpanded={isStepsExpanded}
                                     hasSteps={hasSteps}
@@ -1389,6 +1434,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                     hitRate={hitRate}
                                     statusMeta={statusMeta}
                                     onClick={() => handleClickRunItem(trace)}
+                                    onDblClick={() => handleDblClickRunItem(trace)}
                                     getContextMenu={() => buildRunContextMenu(trace)}
                                 />
 

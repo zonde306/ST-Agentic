@@ -654,7 +654,12 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
 
                 const firstItem = shadowRoot.querySelector('.ag-list-item') as HTMLButtonElement | null;
                 expect(firstItem, `mobile:${tabId}: expected clickable master list item`).toBeTruthy();
-                firstItem!.click();
+                if (tabId === 'logs') {
+                    // #2: on mobile, single click toggles tool-step directory; dblclick opens detail top
+                    firstItem!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                } else {
+                    firstItem!.click();
+                }
                 await settleLayout(4);
 
                 // Pushed detail view with [← 返回列表]
@@ -1480,24 +1485,13 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
         expect(mobileManyRunBtn!.getAttribute('aria-expanded')).toBe('false');
         expect(mobileShadow.querySelector('[data-log-steps-list="run_many"]')).toBeNull();
 
-        // Tap run_many -> expands run_many and pushes into detail view
+        // Single tap run_many -> ONLY expands tool-step sub-directory & highlights selection, does NOT open detail
         mobileManyRunBtn!.click();
         await settleLayout(4);
 
-        const backBtnToMaster = mobileShadow.querySelector('.ag-stack-back-btn') as HTMLButtonElement | null;
-        expect(backBtnToMaster).toBeTruthy();
-        expect(isElementVisible(backBtnToMaster!)).toBe(true);
-
-        // Return to master list -> run_many is expanded with 12 step buttons
-        backBtnToMaster!.click();
-        await settleLayout(4);
         expect(mobileShadow.querySelector('.ag-stack-back-btn')).toBeNull();
-
-        const mobileRunBtnAfterBack = mobileShadow.querySelector(
-            '[data-log-run-item="run_many"]',
-        ) as HTMLButtonElement | null;
-        expect(mobileRunBtnAfterBack).toBeTruthy();
-        expect(mobileRunBtnAfterBack!.getAttribute('aria-expanded')).toBe('true');
+        expect(mobileManyRunBtn!.getAttribute('aria-expanded')).toBe('true');
+        expect(mobileManyRunBtn!.classList.contains('ag-list-item-active')).toBe(true);
 
         const mobileStepsList = mobileShadow.querySelector(
             '[data-log-steps-list="run_many"]',
@@ -1508,8 +1502,26 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
         assertNoHorizontalOverflow(mobileDialog, mobileShadow, 'mobile:logs:expanded');
         assertInteractiveTargetsAndTypography(mobileShadow, 'mobile:logs:expanded');
 
+        // Double click run_many -> opens detail pane at top
+        mobileManyRunBtn!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        await settleLayout(4);
+
+        const backBtnToMaster = mobileShadow.querySelector('.ag-stack-back-btn') as HTMLButtonElement | null;
+        expect(backBtnToMaster).toBeTruthy();
+        expect(isElementVisible(backBtnToMaster!)).toBe(true);
+
+        // Return to master list -> run_many stays expanded with 12 step buttons
+        backBtnToMaster!.click();
+        await settleLayout(4);
+        expect(mobileShadow.querySelector('.ag-stack-back-btn')).toBeNull();
+
+        const mobileStepsListAfterBack = mobileShadow.querySelector(
+            '[data-log-steps-list="run_many"]',
+        ) as HTMLDivElement | null;
+        expect(mobileStepsListAfterBack).toBeTruthy();
+
         // Tap step #10 -> pushes into detail view & scrolls .ag-stack-body to step #10
-        const mobileStep10Btn = mobileStepsList!.querySelector(
+        const mobileStep10Btn = mobileStepsListAfterBack!.querySelector(
             '[data-log-step-index="9"]',
         ) as HTMLButtonElement;
         expect(mobileStep10Btn).toBeTruthy();
@@ -1746,7 +1758,11 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
             expect(failedItem, `${vp.label}: expected failed run item`).toBeTruthy();
             expect(failedItem!.textContent).toContain('重试 2 次');
 
-            failedItem!.click();
+            if (vp.isMobile) {
+                failedItem!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            } else {
+                failedItem!.click();
+            }
             await settleLayout(5);
 
             const retryHistoryCard = shadowRoot.querySelector(
@@ -2036,7 +2052,14 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
             expect(getUnrecoveredItem()!.textContent).not.toContain('已重跑');
 
             // Select superseded old error -> shows 已重跑 in detail and secondary SplitActionButton
-            getOldItem()!.click();
+            const openLogDetail = (btn: HTMLButtonElement) => {
+                if (vp.isMobile) {
+                    btn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                } else {
+                    btn.click();
+                }
+            };
+            openLogDetail(getOldItem()!);
             await settleLayout(5);
             const oldRecoveryBtn = shadowRoot.querySelector(
                 '.ag-log-recovery-btn .ag-split-btn-main',
@@ -2047,7 +2070,7 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
 
             // Select newer completed trace -> simple button says "重跑此触发器" (secondary)
             await returnToListIfMobile();
-            getNewItem()!.click();
+            openLogDetail(getNewItem()!);
             await settleLayout(5);
             const newRerunBtn = shadowRoot.querySelector(
                 'button.ag-log-rerun-btn',
@@ -2058,7 +2081,7 @@ describe('Shadow DOM Isolation, Keyboard Guardrail & Dual-Viewport UI Contract',
 
             // Select unrecovered error trace -> SplitActionButton main button is primary
             await returnToListIfMobile();
-            getUnrecoveredItem()!.click();
+            openLogDetail(getUnrecoveredItem()!);
             await settleLayout(5);
             const unrecoveredBtn = shadowRoot.querySelector(
                 '.ag-log-recovery-btn .ag-split-btn-main',

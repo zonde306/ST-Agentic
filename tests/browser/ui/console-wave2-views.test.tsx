@@ -357,7 +357,11 @@ describe('Console UI Wave 2 Views (LogsView, PromptsView, CacheStorageView, Pipe
                     `[data-log-run-item="${runId}"]`,
                 ) as HTMLButtonElement | null;
                 expect(btn, `${vp.label}: expected run item ${runId}`).toBeTruthy();
-                btn!.click();
+                if (vp.isMobile) {
+                    btn!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                } else {
+                    btn!.click();
+                }
                 await settleLayout(5);
             };
 

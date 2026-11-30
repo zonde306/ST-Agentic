@@ -276,4 +276,141 @@ describe('Console UI WP-4 (#1, #2, #11, #12, #13, #14-UI, #15, #19-UI, #20-UI)',
         assertTouchTargetsAndInputs(shadowRoot, 'mobile:#1');
         assertNoHorizontalOverflow(dialog, shadowRoot, 'mobile:#1');
     });
+
+    it('(#2) supports mobile LogsView single-click sub-directory toggle, 320ms double-tap and dblclick detail open, while keeping desktop single-click', async () => {
+        const now = Date.now();
+        const traces: AgentRunTrace[] = [
+            {
+                runId: 'run_mobile_a',
+                target: { messageId: 10, swipeId: 0 },
+                phase: 'main_turn',
+                agentProfileId: 'main',
+                agentName: '主叙事 Agent',
+                connectionId: 'conn_1',
+                model: 'claude-sonnet',
+                status: 'completed',
+                startedAt: now - 4000,
+                endedAt: now - 1000,
+                durationMs: 3000,
+                usage: { inputTokens: 1200, cachedTokens: 600, outputTokens: 200, cacheHitRate: 0.5 },
+                toolSteps: [
+                    {
+                        stepIndex: 0,
+                        toolCallId: 'call_a1',
+                        toolName: 'read_file',
+                        args: { path: '/lorebooks/a.md' },
+                        result: 'ok_a',
+                        ok: true,
+                        durationMs: 12,
+                        startedAt: now - 3500,
+                    },
+                    {
+                        stepIndex: 1,
+                        toolCallId: 'call_a2',
+                        toolName: 'search_files',
+                        args: { query: '银莲花' },
+                        result: 'ok_b',
+                        ok: true,
+                        durationMs: 18,
+                        startedAt: now - 3000,
+                    },
+                ],
+            },
+            {
+                runId: 'run_mobile_b',
+                target: { messageId: 9, swipeId: 0 },
+                phase: 'after_turn',
+                agentProfileId: 'ag_vars',
+                agentName: '变量管家',
+                connectionId: 'conn_1',
+                model: 'gemini-flash',
+                status: 'completed',
+                startedAt: now - 9000,
+                endedAt: now - 8000,
+                durationMs: 1000,
+                usage: { inputTokens: 400, cachedTokens: 200, outputTokens: 50, cacheHitRate: 0.5 },
+                toolSteps: [],
+            },
+        ];
+
+        // 1. Mobile (390x844)
+        await page.viewport(390, 844);
+        harness = createHarness({ initialTab: 'logs', initialTraces: traces });
+        await settleLayout(5);
+
+        const { dialog, shadowRoot } = getShellElements();
+        const runABtn = shadowRoot.querySelector('[data-log-run-item="run_mobile_a"]') as HTMLButtonElement;
+        const runBBtn = shadowRoot.querySelector('[data-log-run-item="run_mobile_b"]') as HTMLButtonElement;
+        expect(runABtn).toBeTruthy();
+        expect(runBBtn).toBeTruthy();
+
+        // Single click run A -> expands tool steps, highlights run A, does NOT open detail pane
+        runABtn.click();
+        await settleLayout(4);
+        expect(shadowRoot.querySelector('.ag-stack-back-btn')).toBeNull();
+        expect(runABtn.getAttribute('aria-expanded')).toBe('true');
+        expect(runABtn.classList.contains('ag-list-item-active')).toBe(true);
+        expect(shadowRoot.querySelector('[data-log-steps-list="run_mobile_a"]')).toBeTruthy();
+
+        // Wait > 320ms and single click run A again -> collapses sub-directory, STILL does NOT open detail
+        await new Promise((resolve) => setTimeout(resolve, 360));
+        runABtn.click();
+        await settleLayout(4);
+        expect(shadowRoot.querySelector('.ag-stack-back-btn')).toBeNull();
+        expect(runABtn.getAttribute('aria-expanded')).toBe('false');
+        expect(shadowRoot.querySelector('[data-log-steps-list="run_mobile_a"]')).toBeNull();
+
+        // Wait > 320ms, then two fast taps within 320ms (simulated touch double-tap without dblclick) -> opens detail
+        await new Promise((resolve) => setTimeout(resolve, 360));
+        runABtn.click();
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        runABtn.click();
+        await settleLayout(4);
+        const backBtn1 = shadowRoot.querySelector('.ag-stack-back-btn') as HTMLButtonElement | null;
+        expect(backBtn1).toBeTruthy();
+        assertTouchTargetsAndInputs(shadowRoot, 'mobile:#2:dbltap-detail');
+        assertNoHorizontalOverflow(dialog, shadowRoot, 'mobile:#2:dbltap-detail');
+
+        // Go back, test synthetic dblclick on run B (0 steps) -> opens detail top
+        backBtn1!.click();
+        await settleLayout(4);
+        const runBBtn2 = shadowRoot.querySelector('[data-log-run-item="run_mobile_b"]') as HTMLButtonElement;
+        runBBtn2.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        await settleLayout(4);
+        const backBtn2 = shadowRoot.querySelector('.ag-stack-back-btn') as HTMLButtonElement | null;
+        expect(backBtn2).toBeTruthy();
+        expect(shadowRoot.textContent).toContain('变量管家');
+
+        // Go back, single tap run A to expand and click sub-step #2 -> opens detail directly
+        backBtn2!.click();
+        await settleLayout(4);
+        await new Promise((resolve) => setTimeout(resolve, 360));
+        const runABtn3 = shadowRoot.querySelector('[data-log-run-item="run_mobile_a"]') as HTMLButtonElement;
+        if (runABtn3.getAttribute('aria-expanded') !== 'true') {
+            runABtn3.click();
+            await settleLayout(4);
+        }
+        const step2Btn = shadowRoot.querySelector(
+            '[data-log-steps-list="run_mobile_a"] [data-log-step-index="1"]',
+        ) as HTMLButtonElement;
+        expect(step2Btn).toBeTruthy();
+        step2Btn.click();
+        await settleLayout(4);
+        expect(shadowRoot.querySelector('.ag-stack-back-btn')).toBeTruthy();
+        expect(
+            shadowRoot.querySelector('[data-log-step-card][data-log-step-index="1"]')?.getAttribute('data-focused'),
+        ).toBe('true');
+
+        // 2. Desktop (1280x800) preserves single-click selection & detail sync
+        harness.cleanup();
+        harness = null;
+        await page.viewport(1280, 800);
+        harness = createHarness({ initialTab: 'logs', initialTraces: traces });
+        await settleLayout(5);
+        const desktopShadow = getShellElements().shadowRoot;
+        const desktopRunB = desktopShadow.querySelector('[data-log-run-item="run_mobile_b"]') as HTMLButtonElement;
+        desktopRunB.click();
+        await settleLayout(4);
+        expect(desktopShadow.querySelector('.ag-split-detail')?.textContent).toContain('变量管家');
+    });
 });
