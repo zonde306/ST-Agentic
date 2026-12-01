@@ -26,13 +26,20 @@ import {
     VARIABLES_DOC_KEY,
     worldInfoKey,
 } from '@/core/store';
+import { isAbortError } from '@/core/tools';
 import {
     groupTriggersForExecution,
     mergeDerivedAgentProfiles,
     PipelineOrchestrator,
     type TriggerExecutionUnit,
 } from '@/core/triggers';
-import type { MessageTarget, Settings, TriggerRule } from '@/core/types';
+import type {
+    GenerationStage,
+    MessageTarget,
+    Settings,
+    TriggerRule,
+    WaitingBarrierTaskInfo,
+} from '@/core/types';
 import { normalizeVfsPath } from '@/core/utils';
 import {
     GLOBAL_VFS_EXTENSION_KEY,
@@ -46,6 +53,7 @@ import {
     placeAgenticCapsule,
     registerAgenticCapsuleElement,
 } from '@/ui/capsule';
+import { t } from '@/ui/i18n';
 import type { AppStore } from '@/ui/store';
 
 import {
@@ -489,6 +497,12 @@ async function runCompanionBeforeTurnUnits(
     target: MessageTarget,
     signal: AbortSignal,
     pendingUserInput = '',
+    onStageChanged?: (info: {
+        stage: GenerationStage;
+        stageDetail?: string;
+        round?: number;
+        waitingTasks?: WaitingBarrierTaskInfo[];
+    }) => void,
 ): Promise<string> {
     const scanText = buildScanTail(8, pendingUserInput);
     const turnNumber = target.messageId + 1;
@@ -499,6 +513,7 @@ async function runCompanionBeforeTurnUnits(
             userText: scanText,
             turnNumber,
             signal,
+            onStageChanged,
         });
         return result.brief;
     }
@@ -1120,9 +1135,139 @@ export function setupCompanionHooks(options: CompanionHooksOptions): CompanionHo
         };
         pendingCompanionTurn = turn;
 
+        let liveCompanionCapsule: AgenticCapsuleElement | null = null;
+        let liveCompanionCapsuleWasCreated = false;
+        let liveCompanionCapsuleBorrowedAnchor = false;
+
+        const resolveCompanionStatusCapsule = (): AgenticCapsuleElement | null => {
+            if (liveCompanionCapsule && liveCompanionCapsule.isConnected !== false) {
+                return liveCompanionCapsule;
+            }
+            if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
+                return null;
+            }
+            let anchorId = target.messageId;
+            let mesElement = document.querySelector<HTMLElement>(`#chat .mes[mesid="${anchorId}"]`);
+            if (!mesElement && Array.isArray(chat) && chat.length > 0) {
+                for (let idx = chat.length - 1; idx >= 0; idx -= 1) {
+                    const candidate = chat[idx] as { is_user?: unknown; is_system?: unknown } | undefined;
+                    if (!candidate || candidate.is_user || candidate.is_system) {
+                        continue;
+                    }
+                    const el = document.querySelector<HTMLElement>(`#chat .mes[mesid="${idx}"]`);
+                    if (el) {
+                        anchorId = idx;
+                        mesElement = el;
+                        liveCompanionCapsuleBorrowedAnchor = true;
+                        break;
+                    }
+                }
+            }
+            if (!mesElement) {
+                return null;
+            }
+            const hadExisting = Boolean(mesElement.querySelector('agentic-capsule'));
+            const anchorTarget: MessageTarget =
+                anchorId === target.messageId
+                    ? target
+                    : {
+                        messageId: anchorId,
+                        swipeId:
+                            typeof (chat[anchorId] as { swipe_id?: unknown } | undefined)?.swipe_id === 'number'
+                                ? ((chat[anchorId] as { swipe_id: number }).swipe_id)
+                                : 0,
+                    };
+            liveCompanionCapsule = mountCompanionCapsule(anchorId, anchorTarget, settings, getAppStore);
+            liveCompanionCapsuleWasCreated = Boolean(liveCompanionCapsule && !hadExisting);
+            return liveCompanionCapsule;
+        };
+
+        const restoreCompanionStatusCapsule = (): void => {
+            const cap = liveCompanionCapsule;
+            liveCompanionCapsule = null;
+            if (!cap) {
+                return;
+            }
+            if (typeof cap.refreshFromStore === 'function') {
+                cap.refreshFromStore();
+            }
+            if (liveCompanionCapsuleBorrowedAnchor && liveCompanionCapsuleWasCreated) {
+                const state = typeof cap.getState === 'function' ? cap.getState() : undefined;
+                if (
+                    !state
+                    || (state.status !== 'background-running'
+                        && state.status !== 'error'
+                        && state.status !== 'interrupted')
+                ) {
+                    cap.disconnectStore?.();
+                    cap.remove?.();
+                }
+            } else if (
+                typeof cap.getState === 'function'
+                && (cap.getState().status === 'waiting' || cap.getState().status === 'retrieving')
+            ) {
+                cap.setState({
+                    status: 'idle',
+                    stage: undefined,
+                    stageDetail: undefined,
+                    stageLabel: undefined,
+                    waitingTasks: [],
+                    onBypassWaiting: undefined,
+                    currentStep: '',
+                });
+            }
+        };
+
+        const invokeBypass = (): void => {
+            if (typeof orchestrator.bypassTurnBarriers === 'function') {
+                orchestrator.bypassTurnBarriers();
+            } else {
+                getAppStore?.()?.bypassTurnBarriers();
+            }
+        };
+
         try {
             await orchestrator.barrierCoordinator.awaitTurnBarriers({
                 signal: controller.signal,
+                onWaiting: (tasks) => {
+                    const waitingTasks: WaitingBarrierTaskInfo[] = tasks.map((item) => ({
+                        taskId: item.taskId,
+                        label: item.label,
+                        phase: item.phase,
+                    }));
+                    orchestrator.traceLogger?.emit({
+                        kind: 'waiting_barrier',
+                        target: { ...target },
+                        timestamp: Date.now(),
+                        stage: 'waiting_barrier',
+                        waitingTasks,
+                    });
+                    const cap = tasks.length > 0 ? resolveCompanionStatusCapsule() : liveCompanionCapsule;
+                    if (!cap) {
+                        return;
+                    }
+                    if (waitingTasks.length > 0) {
+                        cap.setState({
+                            status: 'waiting',
+                            stage: 'waiting_barrier',
+                            stageLabel: undefined,
+                            waitingTasks,
+                            onBypassWaiting: invokeBypass,
+                            currentStep: '',
+                            summary: '',
+                        });
+                    } else if (typeof cap.getState === 'function' && cap.getState().status === 'waiting') {
+                        cap.setState({
+                            status: 'retrieving',
+                            stage: 'preparing',
+                            stageLabel: undefined,
+                            waitingTasks: [],
+                            onBypassWaiting: undefined,
+                            currentStep: '',
+                            summary: '',
+                        });
+                    }
+                },
             });
             if (controller.signal.aborted) {
                 return;
@@ -1136,6 +1281,39 @@ export function setupCompanionHooks(options: CompanionHooksOptions): CompanionHo
                     target,
                     controller.signal,
                     pendingUserInput,
+                    ({ stage, stageDetail, waitingTasks }) => {
+                        const cap = resolveCompanionStatusCapsule();
+                        if (!cap) {
+                            return;
+                        }
+                        if (stage === 'waiting_barrier') {
+                            cap.setState({
+                                status: 'waiting',
+                                stage: 'waiting_barrier',
+                                stageLabel: undefined,
+                                waitingTasks: waitingTasks ?? [],
+                                onBypassWaiting: invokeBypass,
+                                currentStep: '',
+                                summary: '',
+                            });
+                            return;
+                        }
+                        cap.setState({
+                            status:
+                                stage === 'retrying'
+                                    ? 'retrying'
+                                    : stage === 'thinking' || stage === 'streaming'
+                                        ? 'streaming'
+                                        : 'retrieving',
+                            stage,
+                            stageDetail,
+                            stageLabel: undefined,
+                            waitingTasks: [],
+                            onBypassWaiting: undefined,
+                            currentStep: stageDetail ?? '',
+                            summary: '',
+                        });
+                    },
                 ),
                 buildCompanionSideBridgeContent(orchestrator, sideTailRadar, target, {
                     pendingInput: pendingUserInput,
@@ -1172,6 +1350,7 @@ export function setupCompanionHooks(options: CompanionHooksOptions): CompanionHo
                 console.warn('[ST-Agentic] Companion before_turn hook failed:', error);
             }
         } finally {
+            restoreCompanionStatusCapsule();
             if (pendingCompanionTurn === turn && !controller.signal.aborted) {
                 turn.beforeTurnCompleted = true;
                 startGenerationFailureMonitor(turn);
@@ -1342,28 +1521,63 @@ export function setupCompanionHooks(options: CompanionHooksOptions): CompanionHo
             });
             if (handles.length > 0) {
                 const capsule = mountCompanionCapsule(messageId, target, settings, getAppStore);
+                const firstLabel = (handles[0] as { label?: string } | undefined)?.label?.trim();
                 capsule?.setState({
                     status: 'background-running',
-                    currentStep: `${handles.length} background task${handles.length === 1 ? '' : 's'}`,
+                    stage: undefined,
+                    stageLabel: undefined,
+                    waitingTasks: [],
+                    onBypassWaiting: undefined,
+                    currentStep:
+                        handles.length === 1 && firstLabel
+                            ? t('正在处理后台任务 · {label}', { label: firstLabel })
+                            : t('正在处理 {count} 个后台任务', { count: handles.length }),
                     errorMessage: '',
                 });
                 void Promise.allSettled(handles.map((h) => h.promise)).then((results) => {
-                    const rejected = results.find((r) => r.status === 'rejected');
-                    if (rejected && rejected.status === 'rejected') {
+                    const nonAbortRejected = results.find(
+                        (r): r is PromiseRejectedResult =>
+                            r.status === 'rejected' && !isAbortError(r.reason),
+                    );
+                    if (nonAbortRejected) {
                         capsule?.setState({
                             status: 'error',
-                            errorMessage: String(rejected.reason ?? 'Background task failed'),
+                            stage: undefined,
+                            stageLabel: undefined,
+                            errorMessage:
+                                nonAbortRejected.reason instanceof Error
+                                    ? nonAbortRejected.reason.message
+                                    : String(nonAbortRejected.reason ?? t('后台任务执行失败')),
                             currentStep: '',
                         });
-                    } else {
-                        capsule?.setState({
-                            status: 'done',
-                            currentStep: '',
-                        });
+                        if (typeof capsule?.refreshFromStore === 'function') {
+                            capsule.refreshFromStore();
+                        }
+                    } else if (capsule) {
+                        const hasFulfilled = results.some((r) => r.status === 'fulfilled');
+                        const curStatus =
+                            typeof capsule.getState === 'function'
+                                ? capsule.getState().status
+                                : undefined;
+                        if (curStatus !== 'error') {
+                            capsule.setState({
+                                status: hasFulfilled ? 'done' : 'idle',
+                                stage: undefined,
+                                stageLabel: undefined,
+                                currentStep: '',
+                                errorMessage: '',
+                            });
+                        }
+                        if (typeof capsule.refreshFromStore === 'function') {
+                            capsule.refreshFromStore();
+                        }
                     }
                 });
             }
         } catch (error) {
+            if (isAbortError(error)) {
+                return;
+            }
             const capsule = mountCompanionCapsule(messageId, target, settings, getAppStore);
             capsule?.setState({
                 status: 'error',

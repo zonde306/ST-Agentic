@@ -606,7 +606,7 @@ export function migrateFromCustomGeneration(raw: unknown): LegacyMigrationResult
         runMode,
         themeMode: 'dark',
         capsulePosition: 'bottom',
-        capsulePersistMode: 'keep',
+        capsulePersistMode: 'auto_hide',
         connections: Object.keys(connections).length > 0 ? connections : undefined,
         currentConnectionId,
         presets: Object.keys(presets).length > 0 ? presets : undefined,

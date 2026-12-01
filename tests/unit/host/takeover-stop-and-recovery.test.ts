@@ -753,7 +753,7 @@ describe('Instant native Stop, pre-interceptor latch, swipe watchdog, and resume
         expect(setStateSpy).toHaveBeenCalledWith(expect.objectContaining({ stepCount: 4 }));
         renderer.onToolStart('read_file');
         expect(setStateSpy).toHaveBeenLastCalledWith(
-            expect.objectContaining({ stepCount: 5, currentStep: 'Tool: read_file' }),
+            expect.objectContaining({ stepCount: 5, currentStep: '正在执行工具 · read_file' }),
         );
         await renderer.abort({ wasUserStop: true });
 
@@ -818,7 +818,7 @@ describe('Instant native Stop, pre-interceptor latch, swipe watchdog, and resume
             // Derived from cp.priorToolSteps (3) -> first resumed tool is step 4
             await handle.resumeTakeoverTurn({ messageId: 1, swipeId: 0 });
             expect(setStateSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ stepCount: 4, currentStep: 'Tool: edit_file' }),
+                expect.objectContaining({ stepCount: 4, currentStep: '正在执行工具 · edit_file' }),
             );
 
             // Rollback resume derives from previousRoundSnapshot.toolStepsSnapshot (1) -> first tool is step 2
@@ -828,7 +828,7 @@ describe('Instant native Stop, pre-interceptor latch, swipe watchdog, and resume
                 { rollbackLastToolRound: true },
             );
             expect(setStateSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ stepCount: 2, currentStep: 'Tool: edit_file' }),
+                expect.objectContaining({ stepCount: 2, currentStep: '正在执行工具 · edit_file' }),
             );
         } finally {
             handle.dispose();

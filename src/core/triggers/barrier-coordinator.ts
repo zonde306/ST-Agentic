@@ -52,6 +52,14 @@ export interface BarrierCoordinatorOptions {
     maxRetainedTasks?: number;
 }
 
+export interface AwaitTurnBarriersOptions {
+    signal?: AbortSignal;
+    /** Optional one-shot bypass signal that resolves waiting immediately without aborting background tasks. */
+    bypassSignal?: AbortSignal;
+    /** Invoked immediately when blocking `'turn'` tasks exist, when the active set changes, and with `[]` once unblocked. */
+    onWaiting?: (tasks: BackgroundTaskStatus[]) => void;
+}
+
 interface InternalTaskRecord {
     status: BackgroundTaskStatus;
     controller: AbortController;
@@ -177,6 +185,8 @@ export class BarrierCoordinator {
     private readonly maxRetainedTasks: number;
     private readonly tasks = new Map<string, InternalTaskRecord>();
     private readonly activeTurnTasks = new Map<string, Promise<unknown>>();
+    private readonly activeTurnWaiterBypassFns = new Set<() => void>();
+    private readonly turnTasksChangedListeners = new Set<() => void>();
     private readonly selfQueueTails = new Map<string, Promise<void>>();
     private taskSequence = 0;
 
@@ -321,7 +331,9 @@ export class BarrierCoordinator {
                 throw error;
             } finally {
                 externalSignal?.removeEventListener('abort', onExternalAbort);
-                this.activeTurnTasks.delete(taskId);
+                if (this.activeTurnTasks.delete(taskId)) {
+                    this.notifyTurnTasksChanged();
+                }
                 if (descriptor.barrier === 'self') {
                     for (const key of queueKeys) {
                         if (this.selfQueueTails.get(key) === queueTailPromise) {
@@ -354,13 +366,134 @@ export class BarrierCoordinator {
     }
 
     /**
-     * Block before entering the next turn's `before_turn` until all pending/running
-     * `'turn'`-barrier tasks settle. NEVER blocks on `'self'` or `'none'` tasks.
+     * List currently queued/running `barrier === 'turn'` tasks (optionally filtered to `target`),
+     * including human-readable `label` and `currentStep`.
      */
-    async awaitTurnBarriers(options: { signal?: AbortSignal } = {}): Promise<void> {
-        while (this.activeTurnTasks.size > 0) {
-            const batch = Array.from(this.activeTurnTasks.values());
-            await waitWithAbort(Promise.allSettled(batch), options.signal);
+    listBlockingTurnTasks(target?: MessageTarget): BackgroundTaskStatus[] {
+        const items: BackgroundTaskStatus[] = [];
+        for (const taskId of this.activeTurnTasks.keys()) {
+            const record = this.tasks.get(taskId);
+            if (!record || !isActiveState(record.status.state) || record.status.barrier !== 'turn') {
+                continue;
+            }
+            if (
+                target
+                && (record.status.target.messageId !== target.messageId
+                    || record.status.target.swipeId !== target.swipeId)
+            ) {
+                continue;
+            }
+            items.push(cloneStatus(record.status));
+        }
+        return items;
+    }
+
+    /**
+     * Release all currently waiting `awaitTurnBarriers()` callers in one shot
+     * without cancelling or aborting the underlying background tasks.
+     */
+    bypassActiveTurnWaiters(): boolean {
+        if (this.activeTurnWaiterBypassFns.size === 0) {
+            return false;
+        }
+        const fns = Array.from(this.activeTurnWaiterBypassFns);
+        this.activeTurnWaiterBypassFns.clear();
+        for (const fn of fns) {
+            fn();
+        }
+        return true;
+    }
+
+    /**
+     * Block before entering the next turn's `before_turn` until all pending/running
+     * `'turn'`-barrier tasks settle, or until `bypassSignal` / `bypassActiveTurnWaiters()`
+     * triggers a one-shot bypass (without cancelling background tasks). NEVER blocks on `'self'` or `'none'` tasks.
+     */
+    async awaitTurnBarriers(options: AwaitTurnBarriersOptions = {}): Promise<void> {
+        if (options.signal?.aborted) {
+            throw options.signal.reason instanceof Error && isAbortError(options.signal.reason)
+                ? options.signal.reason
+                : createAbortError('Barrier wait aborted');
+        }
+        if (options.bypassSignal?.aborted || this.activeTurnTasks.size === 0) {
+            return;
+        }
+
+        let bypassed = false;
+        let resolveBypass!: () => void;
+        const bypassPromise = new Promise<'bypass'>((resolve) => {
+            resolveBypass = () => {
+                if (!bypassed) {
+                    bypassed = true;
+                    resolve('bypass');
+                }
+            };
+        });
+
+        const onBypassSignal = () => resolveBypass();
+        options.bypassSignal?.addEventListener('abort', onBypassSignal, { once: true });
+        this.activeTurnWaiterBypassFns.add(resolveBypass);
+
+        let emittedWaiting = false;
+        let lastSignature = '';
+        const notifyWaiting = (tasks: BackgroundTaskStatus[]) => {
+            if (!options.onWaiting) {
+                return;
+            }
+            const sig = tasks.map((t) => `${t.taskId}:${t.state}:${t.currentStep ?? ''}`).join('|');
+            if (emittedWaiting && sig === lastSignature) {
+                return;
+            }
+            lastSignature = sig;
+            emittedWaiting = true;
+            options.onWaiting(tasks);
+        };
+
+        try {
+            while (this.activeTurnTasks.size > 0 && !bypassed) {
+                if (options.signal?.aborted) {
+                    throw options.signal.reason instanceof Error && isAbortError(options.signal.reason)
+                        ? options.signal.reason
+                        : createAbortError('Barrier wait aborted');
+                }
+                const blockingTasks = this.listBlockingTurnTasks();
+                if (blockingTasks.length === 0) {
+                    break;
+                }
+                notifyWaiting(blockingTasks);
+
+                const batch = Array.from(this.activeTurnTasks.values());
+                let onChangedListener: (() => void) | undefined;
+                const changedPromise = new Promise<'changed'>((resolve) => {
+                    onChangedListener = () => resolve('changed');
+                    this.turnTasksChangedListeners.add(onChangedListener);
+                });
+                const anySettled = Promise.race(
+                    batch.map((p) => p.then(() => 'settled' as const, () => 'settled' as const)),
+                );
+
+                let outcome: 'settled' | 'changed' | 'bypass';
+                try {
+                    outcome = await waitWithAbort(
+                        Promise.race([anySettled, changedPromise, bypassPromise]),
+                        options.signal,
+                    );
+                } finally {
+                    if (onChangedListener) {
+                        this.turnTasksChangedListeners.delete(onChangedListener);
+                    }
+                }
+
+                if (outcome === 'bypass') {
+                    break;
+                }
+            }
+        } finally {
+            this.activeTurnWaiterBypassFns.delete(resolveBypass);
+            options.bypassSignal?.removeEventListener('abort', onBypassSignal);
+            if (emittedWaiting && options.onWaiting) {
+                options.onWaiting([]);
+            }
         }
     }
 
@@ -487,11 +620,24 @@ export class BarrierCoordinator {
             return false;
         }
         this.finalizeRecord(record, 'aborted', reason);
-        this.activeTurnTasks.delete(record.status.taskId);
+        if (this.activeTurnTasks.delete(record.status.taskId)) {
+            this.notifyTurnTasksChanged();
+        }
         if (!record.controller.signal.aborted) {
             record.controller.abort(createAbortError(reason));
         }
         return true;
+    }
+
+    private notifyTurnTasksChanged(): void {
+        if (this.turnTasksChangedListeners.size === 0) {
+            return;
+        }
+        const listeners = Array.from(this.turnTasksChangedListeners);
+        this.turnTasksChangedListeners.clear();
+        for (const fn of listeners) {
+            fn();
+        }
     }
 
     private finalizeRecord(

@@ -1,6 +1,6 @@
 import { render } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { MessageTarget, RunMode } from '@/core/types';
+import type { CapsulePersistMode, CapsulePosition, MessageTarget, RunMode } from '@/core/types';
 import { subscribeLocale, t, useI18n } from '@/ui/i18n';
 import {
     type AppStore,
@@ -121,6 +121,14 @@ export function ExtensionsSettingsCard({
     const runMode = useWidgetStoreSlice(store, (s) => s.runMode);
     const currentPresetId = useWidgetStoreSlice(store, (s) => s.settings.currentPresetId);
     const presets = useWidgetStoreSlice(store, (s) => s.settings.presets);
+    const capsulePersistMode = useWidgetStoreSlice(
+        store,
+        (s) => s.settings.capsulePersistMode ?? 'auto_hide',
+    );
+    const capsulePosition = useWidgetStoreSlice(
+        store,
+        (s) => s.settings.capsulePosition ?? 'bottom',
+    );
 
     const presetList = useMemo(() => Object.values(presets), [presets]);
     const runModeMetaMap = useMemo(() => getRunModeMeta(), [locale]);
@@ -194,6 +202,46 @@ export function ExtensionsSettingsCard({
                                     {preset.name}
                                 </option>
                             ))}
+                        </select>
+
+                        <label for="agentic_ext_capsule_persist_select">{t('底部指示条显示')}</label>
+                        <select
+                            id="agentic_ext_capsule_persist_select"
+                            class="text_pole ag-ext-select"
+                            data-agentic-capsule-persist-select="true"
+                            value={capsulePersistMode}
+                            onChange={(event) => {
+                                const nextMode: CapsulePersistMode =
+                                    event.currentTarget.value === 'keep' ? 'keep' : 'auto_hide';
+                                void store.updateSettings((prev) => ({
+                                    ...prev,
+                                    capsulePersistMode: nextMode,
+                                }));
+                            }}
+                        >
+                            <option value="auto_hide">
+                                {t('空闲自动隐藏（默认，报错保留直到重试成功）')}
+                            </option>
+                            <option value="keep">{t('始终保留显示')}</option>
+                        </select>
+
+                        <label for="agentic_ext_capsule_position_select">{t('底部指示条位置')}</label>
+                        <select
+                            id="agentic_ext_capsule_position_select"
+                            class="text_pole ag-ext-select"
+                            data-agentic-capsule-position-select="true"
+                            value={capsulePosition}
+                            onChange={(event) => {
+                                const nextPosition: CapsulePosition =
+                                    event.currentTarget.value === 'top' ? 'top' : 'bottom';
+                                void store.updateSettings((prev) => ({
+                                    ...prev,
+                                    capsulePosition: nextPosition,
+                                }));
+                            }}
+                        >
+                            <option value="bottom">{t('消息底部（默认）')}</option>
+                            <option value="top">{t('消息顶部')}</option>
                         </select>
 
                         <div

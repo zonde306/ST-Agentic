@@ -585,7 +585,7 @@ describe('ST-Agentic 3-locale Chromium UI verification (#21)', () => {
                 sidebarRegex: '正则清洗',
                 headerModeOff: '关闭',
                 headerImport: '导入',
-                capsuleMain: '已暂停',
+                capsuleMain: '已手动停止，可继续生成',
                 capsuleResume: '↻ 恢复',
             },
             {
@@ -595,7 +595,7 @@ describe('ST-Agentic 3-locale Chromium UI verification (#21)', () => {
                 sidebarRegex: '正則清洗',
                 headerModeOff: '關閉',
                 headerImport: '匯入',
-                capsuleMain: '已暫停',
+                capsuleMain: '已手動停止，可繼續生成',
                 capsuleResume: '↻ 恢復',
             },
             {
@@ -605,7 +605,7 @@ describe('ST-Agentic 3-locale Chromium UI verification (#21)', () => {
                 sidebarRegex: 'Regex Rules',
                 headerModeOff: 'Off',
                 headerImport: 'Import',
-                capsuleMain: 'Paused',
+                capsuleMain: 'Stopped by user, resumable',
                 capsuleResume: '↻ Resume',
             },
         ];

@@ -492,6 +492,20 @@ function extractTextOnlyFromContent(content: string | CanonicalContentPart[]): s
         .join('\n');
 }
 
+function stripPrefacesFromContent(content: string, prefaces: readonly string[]): string {
+    let remaining = content;
+    for (const preface of prefaces) {
+        if (!preface) {
+            continue;
+        }
+        const pos = remaining.indexOf(preface);
+        if (pos >= 0) {
+            remaining = remaining.slice(0, pos) + remaining.slice(pos + preface.length);
+        }
+    }
+    return remaining.trim();
+}
+
 function synthesizeTurnMessages(
     uiTurn: UiTurnGroup,
     regexRules?: readonly RegexRule[],
@@ -1159,6 +1173,9 @@ export class AssistantSessionStore {
     private readonly now: () => number;
     private readonly idGenerator: () => string;
     private persistChain: Promise<void> = Promise.resolve();
+    private hasLoaded = false;
+    private lastQueuedSessionsJson: string | null = null;
+    private lastQueuedTrajectoriesJson: string | null = null;
     private seq = 0;
 
     constructor(options: AssistantSessionStoreOptions = {}) {
@@ -1218,19 +1235,7 @@ export class AssistantSessionStore {
 
     /** Schedule global persistence of `assistant:*` trajectories when in `'extension_data'` mode. */
     public persistTrajectories(): void {
-        if (!this.bridge || this.persistenceMode !== 'extension_data') {
-            return;
-        }
-        const bridge = this.bridge;
-        const trajKey = this.trajectoryStorageKey;
-        const trajSnapshot = this.serializeAssistantTrajectories();
-        this.persistChain = this.persistChain
-            .catch(() => {
-                // Keep persistence chain healthy
-            })
-            .then(async () => {
-                await bridge.saveExtensionData(trajKey, trajSnapshot);
-            });
+        this.queueExtensionPersist({ trajectories: true });
     }
 
     /**
@@ -1287,6 +1292,9 @@ export class AssistantSessionStore {
             const trajSnapshot = this.serializeAssistantTrajectories();
             await this.bridge.saveExtensionData(this.storageKey, sessionsSnapshot);
             await this.bridge.saveExtensionData(this.trajectoryStorageKey, trajSnapshot);
+            this.lastQueuedSessionsJson = canonicalStringify(sessionsSnapshot);
+            this.lastQueuedTrajectoriesJson = canonicalStringify(trajSnapshot);
+            await this.bridge.flushExtensionData?.();
         }
 
         delete meta[this.storageKey];
@@ -1305,10 +1313,12 @@ export class AssistantSessionStore {
     /** Load persisted sessions (and global `assistant:*` trajectories) from configured storage. */
     public async load(): Promise<AssistantSession[]> {
         if (!this.bridge || this.persistenceMode === 'memory') {
+            this.hasLoaded = true;
             return this.listSessions();
         }
         if (this.persistenceMode === 'metadata') {
             this.hydrateFromMetadata();
+            this.hasLoaded = true;
             return this.listSessions();
         }
 
@@ -1358,13 +1368,54 @@ export class AssistantSessionStore {
         }
 
         this.hydrateAssistantTrajectoriesFromSerialized(loadedTraj);
-        if (prunedIds.length > 0) {
+        const healedCount = this.healTrailingEmptyAssistantMessages();
+
+        if (prunedIds.length > 0 || healedCount > 0) {
             for (const prunedId of prunedIds) {
                 this.trajectoryStore.clearThread(toAssistantThreadId(prunedId));
             }
-            this.persist({ includeTrajectories: true });
+            this.lastQueuedSessionsJson = null;
+            if (prunedIds.length > 0) {
+                this.lastQueuedTrajectoriesJson = null;
+            } else {
+                this.lastQueuedTrajectoriesJson = canonicalStringify(
+                    this.serializeAssistantTrajectories(),
+                );
+            }
+            this.persist({ includeTrajectories: prunedIds.length > 0 });
             await this.persistChain;
+            await this.bridge.flushExtensionData?.();
+        } else {
+            this.lastQueuedSessionsJson = canonicalStringify(this.listSessions());
+            this.lastQueuedTrajectoriesJson = canonicalStringify(
+                this.serializeAssistantTrajectories(),
+            );
         }
+
+        await this.migrateLegacyMetadataSessions();
+        this.hasLoaded = true;
+        return this.listSessions();
+    }
+
+    /**
+     * Synchronize sessions after SillyTavern switches chats (`CHAT_CHANGED`).
+     * In `'extension_data'` mode, when sessions are already loaded in memory, avoids clearing
+     * fresher in-memory global sessions; instead awaits pending global persistence and runs
+     * legacy `chat_metadata` migration for the newly opened chat.
+     */
+    public async syncAfterChatChanged(): Promise<AssistantSession[]> {
+        if (!this.bridge || this.persistenceMode === 'memory') {
+            return this.listSessions();
+        }
+        if (this.persistenceMode === 'metadata') {
+            this.hydrateFromMetadata();
+            this.hasLoaded = true;
+            return this.listSessions();
+        }
+        if (!this.hasLoaded && this.sessions.size === 0) {
+            return await this.load();
+        }
+        await this.persistChain;
         await this.migrateLegacyMetadataSessions();
         return this.listSessions();
     }
@@ -1372,7 +1423,10 @@ export class AssistantSessionStore {
     /** Wait for any queued async persistence operations to complete and flush durable saves. */
     public async flush(): Promise<void> {
         if (this.bridge && this.persistenceMode === 'extension_data') {
-            this.persist({ includeTrajectories: true });
+            this.queueExtensionPersist({ sessions: true, trajectories: true });
+            await this.persistChain;
+            await this.bridge.flushExtensionData?.();
+            return;
         }
         await this.persistChain;
         if (this.bridge && this.persistenceMode === 'metadata') {
@@ -2751,33 +2805,265 @@ export class AssistantSessionStore {
         this.trajectoryStore.replaceFrom(TrajectoryStore.deserialize(merged));
     }
 
+    /**
+     * Self-heal trailing assistant messages whose final reply was lost before persisting
+     * `agentic_assistant_sessions`, while the committed `TrajectoryStore` thread already
+     * recorded the completed turn and final plain assistant reply.
+     */
+    private healTrailingEmptyAssistantMessages(): number {
+        const activeRegexRules = this.getRegexRules?.();
+        let healedCount = 0;
+
+        for (const session of this.sessions.values()) {
+            if (session.messages.length === 0) {
+                continue;
+            }
+            const lastIdx = session.messages.length - 1;
+            const msg = session.messages[lastIdx];
+            if (
+                msg.role !== 'assistant'
+                || Boolean(msg.interrupted)
+                || (msg.toolCalls?.length ?? 0) === 0
+                || (msg.approvalIds?.length ?? 0) > 0
+                || (msg.media?.length ?? 0) > 0
+                || session.interruptedCheckpoint?.messageId === msg.id
+            ) {
+                continue;
+            }
+
+            const prefaces = (msg.activity ?? [])
+                .map((step) => step.preface ?? '')
+                .filter(Boolean);
+            const remainingAfterPrefaces = stripPrefacesFromContent(msg.content ?? '', prefaces);
+            if (remainingAfterPrefaces.length > 0) {
+                continue;
+            }
+
+            const uiTurns = groupUiMessagesIntoTurns(session.messages);
+            const trailingUiTurn = uiTurns[uiTurns.length - 1];
+            if (
+                !trailingUiTurn
+                || !trailingUiTurn.user
+                || trailingUiTurn.assistants[trailingUiTurn.assistants.length - 1]?.id !== msg.id
+            ) {
+                continue;
+            }
+
+            const threadId = toAssistantThreadId(session.id);
+            const layer1 = this.trajectoryStore.getMessages(threadId);
+            if (layer1.length === 0) {
+                continue;
+            }
+            const headerCount = this.trajectoryStore.getCompactionHeaderCount(threadId);
+            const { turns: trajTurns } = groupLayer1Turns(
+                layer1,
+                headerCount > 0 ? headerCount : undefined,
+            );
+            if (trajTurns.length === 0) {
+                continue;
+            }
+            if (headerCount === 0 && trajTurns.length < uiTurns.length) {
+                continue;
+            }
+
+            const lastTrajTurn = trajTurns[trajTurns.length - 1];
+            const firstTrajUserOffset = lastTrajTurn.messages.findIndex((m) => m.role === 'user');
+            if (firstTrajUserOffset < 0) {
+                continue;
+            }
+            const firstTrajUser = lastTrajTurn.messages[firstTrajUserOffset];
+            const transformStates = this.trajectoryStore.getTransformStates(threadId);
+            const lastTurnStartIdx = layer1.length - lastTrajTurn.messages.length;
+            const trajUserRawContent =
+                transformStates[lastTurnStartIdx + firstTrajUserOffset]?.rawContent;
+
+            const rawUserContent = buildAssistantUserContent(
+                trailingUiTurn.user.content,
+                trailingUiTurn.user.attachments,
+            );
+            const ingestedUserContent = applyWorkbenchRegexToCanonicalContent(
+                rawUserContent,
+                activeRegexRules,
+                'ingest',
+                'user',
+            );
+            const rawUserCanonical = canonicalStringify(rawUserContent);
+            const ingestedUserCanonical = canonicalStringify(ingestedUserContent);
+            const rawUserPlain = contentToPlainText(rawUserContent).trim();
+            const ingestedUserPlain = contentToPlainText(ingestedUserContent).trim();
+            const trajUserCandidates: Array<string | CanonicalContentPart[]> = [
+                firstTrajUser.content,
+                ...(trajUserRawContent !== undefined ? [trajUserRawContent] : []),
+            ];
+            const userMatches = trajUserCandidates.some((candidate) => {
+                const candidateCanonical = canonicalStringify(candidate);
+                if (
+                    candidateCanonical === rawUserCanonical
+                    || candidateCanonical === ingestedUserCanonical
+                ) {
+                    return true;
+                }
+                const candidatePlain = contentToPlainText(candidate).trim();
+                return (
+                    candidatePlain.length > 0
+                    && (candidatePlain === rawUserPlain
+                        || candidatePlain === ingestedUserPlain
+                        || candidatePlain === trailingUiTurn.user!.content.trim())
+                );
+            });
+            if (!userMatches) {
+                continue;
+            }
+
+            const trajToolCallIds = new Set<string>();
+            for (const tm of lastTrajTurn.messages) {
+                if (tm.role === 'assistant' && tm.toolCalls?.length) {
+                    for (const tc of tm.toolCalls) {
+                        if (tc.id) {
+                            trajToolCallIds.add(tc.id);
+                        }
+                    }
+                }
+            }
+            if (trajToolCallIds.size > 0) {
+                const hasToolOverlap = (msg.toolCalls ?? []).some((tc) =>
+                    trajToolCallIds.has(tc.id),
+                );
+                if (!hasToolOverlap) {
+                    continue;
+                }
+            }
+
+            const lastTrajMsg = lastTrajTurn.messages[lastTrajTurn.messages.length - 1];
+            if (
+                !lastTrajMsg
+                || lastTrajMsg.role !== 'assistant'
+                || (lastTrajMsg.toolCalls && lastTrajMsg.toolCalls.length > 0)
+            ) {
+                continue;
+            }
+
+            const committedText = extractTextOnlyFromContent(lastTrajMsg.content);
+            if (!committedText.trim()) {
+                continue;
+            }
+
+            const existingContent = msg.content ?? '';
+            let restoredContent: string;
+            if (existingContent.trim().length > 0) {
+                restoredContent = committedText.startsWith(existingContent)
+                    ? committedText
+                    : `${existingContent}${committedText}`;
+            } else if (prefaces.length > 0) {
+                const prefacePrefix = prefaces.join('');
+                restoredContent = committedText.startsWith(prefacePrefix)
+                    ? committedText
+                    : `${prefacePrefix}${committedText}`;
+            } else {
+                restoredContent = committedText;
+            }
+
+            session.messages[lastIdx] = {
+                ...msg,
+                content: restoredContent,
+            };
+            session.updatedAt = this.now();
+            healedCount += 1;
+        }
+
+        return healedCount;
+    }
+
+    private queueExtensionPersist(options: { sessions?: boolean; trajectories?: boolean }): void {
+        if (!this.bridge || this.persistenceMode !== 'extension_data') {
+            return;
+        }
+        const bridge = this.bridge;
+        const key = this.storageKey;
+        const trajKey = this.trajectoryStorageKey;
+
+        let sessionsSnapshot: AssistantSession[] | null = null;
+        let sessionsJson: string | null = null;
+        if (options.sessions) {
+            sessionsSnapshot = this.listSessions();
+            sessionsJson = canonicalStringify(sessionsSnapshot);
+            if (sessionsJson === this.lastQueuedSessionsJson) {
+                sessionsSnapshot = null;
+                sessionsJson = null;
+            }
+        }
+
+        let trajSnapshot: SerializedTrajectoryStore | null = null;
+        let trajJson: string | null = null;
+        if (options.trajectories) {
+            trajSnapshot = this.serializeAssistantTrajectories();
+            trajJson = canonicalStringify(trajSnapshot);
+            if (trajJson === this.lastQueuedTrajectoriesJson) {
+                trajSnapshot = null;
+                trajJson = null;
+            }
+        }
+
+        if (!sessionsSnapshot && !trajSnapshot) {
+            return;
+        }
+
+        if (sessionsJson !== null) {
+            this.lastQueuedSessionsJson = sessionsJson;
+        }
+        if (trajJson !== null) {
+            this.lastQueuedTrajectoriesJson = trajJson;
+        }
+
+        const expectedSessionsJson = sessionsJson;
+        const expectedTrajJson = trajJson;
+        const sessionsToWrite = sessionsSnapshot;
+        const trajToWrite = trajSnapshot;
+
+        this.persistChain = this.persistChain
+            .catch(() => {
+                // Keep persistence chain healthy
+            })
+            .then(async () => {
+                if (sessionsToWrite) {
+                    try {
+                        await bridge.saveExtensionData(key, sessionsToWrite);
+                    } catch (err) {
+                        if (this.lastQueuedSessionsJson === expectedSessionsJson) {
+                            this.lastQueuedSessionsJson = null;
+                        }
+                        throw err;
+                    }
+                }
+                if (trajToWrite) {
+                    try {
+                        await bridge.saveExtensionData(trajKey, trajToWrite);
+                    } catch (err) {
+                        if (this.lastQueuedTrajectoriesJson === expectedTrajJson) {
+                            this.lastQueuedTrajectoriesJson = null;
+                        }
+                        throw err;
+                    }
+                }
+            });
+    }
+
     private persist(options?: { includeTrajectories?: boolean }): void {
         if (!this.bridge || this.persistenceMode === 'memory') {
             return;
         }
-        const snapshot = this.listSessions();
         if (this.persistenceMode === 'metadata') {
+            const snapshot = this.listSessions();
             const meta = this.bridge.getMetadata();
             meta[this.storageKey] = snapshot;
             this.bridge.saveChatDebounced();
             return;
         }
 
-        const bridge = this.bridge;
-        const key = this.storageKey;
-        const includeTrajectories = Boolean(options?.includeTrajectories);
-        const trajKey = this.trajectoryStorageKey;
-        const trajSnapshot = includeTrajectories ? this.serializeAssistantTrajectories() : null;
-        this.persistChain = this.persistChain
-            .catch(() => {
-                // Keep persistence chain healthy
-            })
-            .then(async () => {
-                await bridge.saveExtensionData(key, snapshot);
-                if (trajSnapshot) {
-                    await bridge.saveExtensionData(trajKey, trajSnapshot);
-                }
-            });
+        this.queueExtensionPersist({
+            sessions: true,
+            trajectories: Boolean(options?.includeTrajectories),
+        });
     }
 }
 

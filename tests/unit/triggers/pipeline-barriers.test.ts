@@ -1616,7 +1616,7 @@ describe('PipelineOrchestrator & 3-Tier BarrierCoordinator', () => {
                 world: 'MixedBook',
                 uid: 13,
                 comment: '灰港事件板',
-                content: '@@replace\n@@group sync_pack\n更新灰港事件板记录。',
+                content: '@@replace barrier=turn\n@@group sync_pack\n更新灰港事件板记录。',
                 keys: [],
                 keysecondary: [],
                 constant: true,

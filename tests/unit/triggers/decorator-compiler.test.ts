@@ -504,7 +504,7 @@ describe('DecoratorCompiler & Trigger Grouping', () => {
                 uid: 206,
                 comment: '同步档案',
                 order: 40,
-                content: '@@replace\n@@group sync_pack\n同步更新档案文本。',
+                content: '@@replace barrier=turn\n@@group sync_pack\n同步更新档案文本。',
             }),
         ]);
 

@@ -491,18 +491,18 @@ describe('ST-Agentic 3-locale i18n runtime (#21)', () => {
                 stepCount: 2,
                 cacheHitRate: 0.925,
             });
-            expect(capAny._summaryMainEl?.textContent).toBe('已暂停');
-            expect(capAny._summaryMetaEl?.textContent).toBe('可恢复');
+            expect(capAny._summaryMainEl?.textContent).toBe('已手动停止，可继续生成');
+            expect(capAny._summaryMetaEl?.textContent).toBe('');
             expect(capAny._resumePillEl?.textContent).toBe('↻ 恢复');
 
             setLocale('en');
-            expect(capAny._summaryMainEl?.textContent).toBe('Paused');
-            expect(capAny._summaryMetaEl?.textContent).toBe('Recoverable');
+            expect(capAny._summaryMainEl?.textContent).toBe('Stopped by user, resumable');
+            expect(capAny._summaryMetaEl?.textContent).toBe('');
             expect(capAny._resumePillEl?.textContent).toBe('↻ Resume');
 
             setLocale('zh-TW');
-            expect(capAny._summaryMainEl?.textContent).toBe('已暫停');
-            expect(capAny._summaryMetaEl?.textContent).toBe('可恢復');
+            expect(capAny._summaryMainEl?.textContent).toBe('已手動停止，可繼續生成');
+            expect(capAny._summaryMetaEl?.textContent).toBe('');
             expect(capAny._resumePillEl?.textContent).toBe('↻ 恢復');
 
             // Also verify streaming step + cache hit badge formatting in English

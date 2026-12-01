@@ -787,7 +787,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
     const [refreshing, setRefreshing] = useState(false);
     const [rerunningRunId, setRerunningRunId] = useState<string | null>(null);
     const [continuingRunId, setContinuingRunId] = useState<string | null>(null);
-    const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+    const [stoppingRunIds, setStoppingRunIds] = useState<ReadonlySet<string>>(() => new Set());
 
     const lastDeepLinkSigRef = useRef<string>('');
     const didAutoLoadRef = useRef(false);
@@ -1116,13 +1116,26 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
     };
 
     const handleStopTrace = async (trace: AgentRunTrace) => {
-        if (stoppingRunId === trace.runId) {
+        const targetRunId = trace.runId;
+        if (!targetRunId || stoppingRunIds.has(targetRunId)) {
             return;
         }
-        setStoppingRunId(trace.runId);
+        // Resolve the single target trace strictly by `runId`; never mutate unrelated traces.
+        const latestSingleTrace =
+            store.getSnapshot().traces.find((item) => item.runId === targetRunId) ?? trace;
+        const singleTracePayload: AgentRunTrace = {
+            ...latestSingleTrace,
+            runId: targetRunId,
+        };
+
+        setStoppingRunIds((prev) => {
+            const next = new Set(prev);
+            next.add(targetRunId);
+            return next;
+        });
         try {
             if (store.services.stopTrace) {
-                const stopped = await store.services.stopTrace(trace);
+                const stopped = await store.services.stopTrace(singleTracePayload);
                 store.pushToast(
                     stopped ? t('已发送停止信号') : t('当前任务已结束或无法停止'),
                     'warning',
@@ -1134,8 +1147,8 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                     await Promise.resolve();
                 }
                 await store.refreshTraces().catch(() => {});
-            } else if (trace.taskId) {
-                await store.cancelBackgroundTask(trace.taskId);
+            } else if (singleTracePayload.taskId) {
+                await store.cancelBackgroundTask(singleTracePayload.taskId);
                 await store.refreshTraces().catch(() => {});
             } else {
                 store.pushToast(t('当前运行时不支持停止该运行任务'), 'warning');
@@ -1144,7 +1157,14 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             const msg = error instanceof Error ? error.message : String(error);
             store.pushToast(t('停止运行失败：{error}', { error: msg }), 'error');
         } finally {
-            setStoppingRunId((prev) => (prev === trace.runId ? null : prev));
+            setStoppingRunIds((prev) => {
+                if (!prev.has(targetRunId)) {
+                    return prev;
+                }
+                const next = new Set(prev);
+                next.delete(targetRunId);
+                return next;
+            });
         }
     };
 
@@ -1311,7 +1331,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                               label: t('取消 / 停止运行'),
                               icon: <IconStop size={14} />,
                               danger: true,
-                              disabled: stoppingRunId === trace.runId,
+                              disabled: stoppingRunIds.has(trace.runId),
                               onSelect: () => void handleStopTrace(trace),
                           },
                       ]
@@ -2022,7 +2042,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                         size="sm"
                                         variant="danger"
                                         icon={<IconStop size={14} />}
-                                        loading={stoppingRunId === selectedTrace.runId}
+                                        loading={stoppingRunIds.has(selectedTrace.runId)}
                                         ariaLabel={t('停止运行')}
                                         title={t('发送中断信号以停止当前运行')}
                                         className="ag-log-stop-btn"

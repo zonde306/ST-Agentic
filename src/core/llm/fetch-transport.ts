@@ -7,7 +7,7 @@ import type {
     RemoteModelInfo,
 } from '../bridge';
 import type { ApiConnection } from '../types';
-import { ConcurrencyLimiter } from './concurrency-limiter';
+import { ConcurrencyLimiter, type ConcurrencyPriority } from './concurrency-limiter';
 import {
     createAbortError,
     isAbortError,
@@ -21,6 +21,17 @@ import { type RetryOptions, defaultShouldRetry, delayWithAbort, withRetry } from
 import { assembleStreamChunks, parseCompletionResponse, parseSSEStream } from './sse-parser';
 
 export type FetchImpl = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+/** `LLMRequest` extension carrying optional transport-level concurrency scheduling priority. */
+export interface PrioritizedLLMRequest extends LLMRequest {
+    priority?: ConcurrencyPriority;
+}
+
+/** Resolve transport concurrency queue priority (`'high'` for main generation, `'normal'` default). */
+export function resolveLLMRequestPriority(request: LLMRequest): ConcurrencyPriority {
+    const raw = (request as { priority?: unknown }).priority;
+    return raw === 'high' ? 'high' : 'normal';
+}
 
 export type ConnectionResolver = (
     connectionId: string,
@@ -450,7 +461,7 @@ export class FetchLLMTransport implements LLMTransport {
         return this.limiters.get(connectionId);
     }
 
-    async complete(request: LLMRequest): Promise<LLMResponse> {
+    async complete(request: PrioritizedLLMRequest): Promise<LLMResponse> {
         throwIfAborted(request.signal, 'LLM request aborted');
 
         const connection = await this.getConnection(request);
@@ -467,11 +478,12 @@ export class FetchLLMTransport implements LLMTransport {
             return executeRequest();
         }
 
+        const priority = resolveLLMRequestPriority(request);
         const limiter = this.ensureLimiter(connection);
-        return limiter.run(() => executeRequest(), request.signal);
+        return limiter.run(() => executeRequest(), { signal: request.signal, priority });
     }
 
-    async *stream(request: LLMRequest): AsyncIterable<LLMStreamChunk> {
+    async *stream(request: PrioritizedLLMRequest): AsyncIterable<LLMStreamChunk> {
         throwIfAborted(request.signal, 'LLM stream request aborted');
 
         const connection = await this.getConnection(request);
@@ -489,8 +501,9 @@ export class FetchLLMTransport implements LLMTransport {
 
         let release: (() => void) | undefined;
         if (this.useConcurrencyLimiter) {
+            const priority = resolveLLMRequestPriority(request);
             const limiter = this.ensureLimiter(connection);
-            release = await limiter.acquire(request.signal);
+            release = await limiter.acquire({ signal: request.signal, priority });
         }
 
         let hasYieldedObservableChunk = false;

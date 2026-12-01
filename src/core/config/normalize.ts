@@ -24,6 +24,7 @@ import type {
     StrictToolLoopOverride,
     SystemInstructionMode,
     ThemeMode,
+    TriggerBarrierMode,
     TriggerCondition,
     TriggerEventType,
     TriggerRule,
@@ -743,6 +744,25 @@ function normalizeWIRouterOverrides(raw: unknown): Record<string, WICategory> {
     return result;
 }
 
+function normalizeTriggerBarrierOverrides(
+    raw: unknown,
+): Record<string, TriggerBarrierMode> | undefined {
+    if (!isPlainRecord(raw)) {
+        return undefined;
+    }
+    const result: Record<string, TriggerBarrierMode> = {};
+    for (const [key, value] of Object.entries(raw)) {
+        const trimmedKey = key.trim();
+        if (!trimmedKey) {
+            continue;
+        }
+        if (VALID_BARRIERS.has(value as BarrierPolicy)) {
+            result[trimmedKey] = value as TriggerBarrierMode;
+        }
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+}
+
 const LEGACY_DEFAULT_MAIN_TOOLS: readonly string[] = [
     'list_dir',
     'glob_files',
@@ -827,6 +847,7 @@ export function normalizePreset(input: unknown, fallbackId: string = DEFAULT_PRE
             .map((tool, idx) => normalizeCustomToolConfig(tool, `tool_${idx + 1}`))
         : [];
 
+    const triggerBarrierOverrides = normalizeTriggerBarrierOverrides(raw.triggerBarrierOverrides);
     const builtinToolSettings = normalizeBuiltinToolSettings(raw.builtinToolSettings);
     const preprocessScript = normalizePresetMessageScript(raw.preprocessScript);
     const postprocessScript = normalizePresetMessageScript(raw.postprocessScript);
@@ -878,6 +899,7 @@ export function normalizePreset(input: unknown, fallbackId: string = DEFAULT_PRE
         customTools,
         files: normalizeFileMap(raw.files),
         wiRouterOverrides: normalizeWIRouterOverrides(raw.wiRouterOverrides),
+        ...(triggerBarrierOverrides ? { triggerBarrierOverrides } : {}),
         ...(builtinToolSettings ? { builtinToolSettings } : {}),
         ...(preprocessScript ? { preprocessScript } : {}),
         ...(postprocessScript ? { postprocessScript } : {}),

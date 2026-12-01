@@ -2239,6 +2239,7 @@ export class AssistantRunner {
         const isGlobalSessionStore = this.sessionStore.getPersistenceMode() === 'extension_data';
         const isStaleChat = (): boolean => this.chatEpoch !== turnChatEpoch;
         let checkpointSavedOnChatChange = false;
+        let finalTurnCommitStarted = false;
 
         const resume = config.resumeState;
         if (!resume) {
@@ -2509,7 +2510,7 @@ export class AssistantRunner {
         };
 
         const chatChangeInterruptHandler = (): void => {
-            if (!isGlobalSessionStore || checkpointSavedOnChatChange) {
+            if (!isGlobalSessionStore || checkpointSavedOnChatChange || finalTurnCommitStarted) {
                 return;
             }
             const latestSession = this.sessionStore.getSession(sessionId);
@@ -2679,9 +2680,10 @@ export class AssistantRunner {
                 finalReasoningContent: string,
                 finalMediaParts: readonly CanonicalContentPart[] = [],
             ): Promise<AssistantMessage> => {
-                if (isStaleChat()) {
+                if (!isGlobalSessionStore && isStaleChat()) {
                     return canonicalClone(assistantMessage);
                 }
+                finalTurnCommitStarted = true;
                 const workbenchRegexRules = this.resolveActiveRegexRules();
                 const ingestedAssistantText = applyWorkbenchRegex(
                     finalContentForTrajectory,
@@ -2720,27 +2722,47 @@ export class AssistantRunner {
                     finalTransformStates,
                 );
                 this.sessionStore.setInterruptedCheckpoint(sessionId, undefined);
-                const autoReport = await this.sessionStore.compactSession(sessionId, {
-                    mode: 'auto',
-                    reason: 'auto_watermark',
-                    force: false,
-                    watermark: {
-                        high: budget.autoHighWatermark,
-                        low: budget.autoLowWatermark,
+                activeRetryStatus = undefined;
+                // Persist & flush the finalized assistant reply immediately BEFORE running
+                // potentially slow post-turn compaction (which may invoke an LLM summarizer).
+                syncAssistantBubble(
+                    {
+                        interrupted: undefined,
+                        errorCode: undefined,
+                        errorMessage: undefined,
+                        canContinue: undefined,
+                        retryStatus: undefined,
                     },
-                    targetLowTokens: budget.autoLowWatermark,
-                    useLLMSummary: true,
-                    summarizeWithLLM: async (input) =>
-                        await this.runCompactionSummaryLLM(connection, input),
-                    archiveWriter,
-                    regexRules: this.resolveActiveRegexRules(),
-                    signal: controller.signal,
-                    attachNotice: false,
-                });
-                if (isStaleChat()) {
-                    return canonicalClone(assistantMessage);
+                    { allowOnStaleChat: isGlobalSessionStore },
+                );
+                await this.flushDurableState(turnChatEpoch);
+
+                let autoReport: AssistantCompactReport | undefined;
+                if (!controller.signal.aborted && (isGlobalSessionStore || !isStaleChat())) {
+                    try {
+                        autoReport = await this.sessionStore.compactSession(sessionId, {
+                            mode: 'auto',
+                            reason: 'auto_watermark',
+                            force: false,
+                            watermark: {
+                                high: budget.autoHighWatermark,
+                                low: budget.autoLowWatermark,
+                            },
+                            targetLowTokens: budget.autoLowWatermark,
+                            useLLMSummary: true,
+                            summarizeWithLLM: async (input) =>
+                                await this.runCompactionSummaryLLM(connection, input),
+                            archiveWriter,
+                            regexRules: this.resolveActiveRegexRules(),
+                            signal: controller.signal,
+                            attachNotice: false,
+                        });
+                    } catch {
+                        // Post-turn auto-compaction is best-effort; final reply is already committed & flushed.
+                    }
                 }
-                if (autoReport.compacted) {
+
+                if (autoReport?.compacted && (isGlobalSessionStore || !isStaleChat())) {
                     turnCompactionNotice = {
                         tokensBefore: autoReport.tokensBefore,
                         tokensAfter: autoReport.tokensAfter,
@@ -2758,16 +2780,9 @@ export class AssistantRunner {
                             : {}),
                         timestamp: autoReport.timestamp,
                     };
+                    syncAssistantBubble(undefined, { allowOnStaleChat: isGlobalSessionStore });
+                    await this.flushDurableStateSafe(turnChatEpoch);
                 }
-                activeRetryStatus = undefined;
-                syncAssistantBubble({
-                    interrupted: undefined,
-                    errorCode: undefined,
-                    errorMessage: undefined,
-                    canContinue: undefined,
-                    retryStatus: undefined,
-                });
-                await this.flushDurableState(turnChatEpoch);
                 return canonicalClone(assistantMessage);
             };
 
@@ -3866,6 +3881,10 @@ export class AssistantRunner {
             return canonicalClone(assistantMessage);
         } catch (error) {
             activeRetryStatus = undefined;
+            if (finalTurnCommitStarted) {
+                await this.flushDurableStateSafe(turnChatEpoch);
+                return canonicalClone(assistantMessage);
+            }
             if (isStaleChat()) {
                 if (isGlobalSessionStore) {
                     chatChangeInterruptHandler();
@@ -5331,6 +5350,11 @@ export interface GlobalAssistantRuntimeHandle {
     undoStore: UndoStore;
     /** Hydrate global undo records, Workbench sessions, and `assistant:*` trajectories (plus legacy chat migration). */
     load: () => Promise<void>;
+    /**
+     * Synchronize global Workbench sessions after SillyTavern `CHAT_CHANGED` without
+     * wiping fresher in-memory global sessions (only migrates legacy `chat_metadata` sessions).
+     */
+    syncAfterChatChanged: () => Promise<void>;
 }
 
 /**
@@ -5379,6 +5403,9 @@ export function createGlobalAssistantRuntime(
         load: async () => {
             await undoStore.load();
             await sessionStore.load();
+        },
+        syncAfterChatChanged: async () => {
+            await sessionStore.syncAfterChatChanged();
         },
     };
 }

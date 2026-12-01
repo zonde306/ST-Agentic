@@ -36,9 +36,12 @@ import type {
 } from '@/core/types';
 import {
     AgenticCapsuleElement,
+    extractSubAgentDisplayLabel,
+    isSubAgentToolName,
     placeAgenticCapsule,
     registerAgenticCapsuleElement,
 } from '@/ui/capsule';
+import { t } from '@/ui/i18n';
 import type { AppStore } from '@/ui/store';
 
 import { emitMessageRenderedEvent } from './st-bridge';
@@ -82,6 +85,23 @@ export interface StreamSessionRetryingOptions {
     rollbackPreviewText?: string;
 }
 
+export type StreamStage =
+    | 'preparing'
+    | 'before_turn'
+    | 'waiting_response'
+    | 'waiting_tool_response'
+    | 'thinking'
+    | 'preparing_tools'
+    | 'executing_tools'
+    | 'waiting_subagent'
+    | 'streaming'
+    | 'retrying';
+
+export interface StreamBackgroundStatusOptions {
+    hasError?: boolean;
+    errorMessage?: string;
+}
+
 export interface StreamBindExistingOptions {
     action?: GenerationAction;
     /** Clear existing text/reasoning on the bound swipe slot before streaming/retrying. */
@@ -104,16 +124,19 @@ interface ExtractedDisplayParts {
     reasoningText: string;
 }
 
-function formatInterruptedSummary(reason: InterruptedReason): string {
+function formatInterruptedSummary(reason: InterruptedReason, errorMessage?: string): string {
     switch (reason) {
         case 'user_stop':
-            return '已暂停 · 可恢复';
+            return t('已手动停止，可继续生成');
         case 'length':
-            return '输出截断 · 可续写';
+            return t('输出达到长度上限，可继续生成');
         case 'empty_output':
-            return '未写入 /output.md · 可重试';
+            return t('回复已中断，可继续生成');
         case 'error':
-            return '连接中断 · 可恢复';
+            if (errorMessage && /max[_ ]?tool[_ ]?rounds|工具调用.*上限/i.test(errorMessage)) {
+                return t('工具调用达到上限，可继续执行');
+            }
+            return t('回复已中断，可继续生成');
     }
 }
 
@@ -778,14 +801,44 @@ export class StreamRenderer {
         this.cancelScheduledFlush();
     }
 
-    /** Update `<agentic-capsule>` state during `before_turn` retrieval. */
-    setRetrievingStatus(stepLabel = 'Preparing context'): void {
+    /**
+     * Show waiting-barrier status on `<agentic-capsule>` when main generation is blocked
+     * by prior `barrier: 'turn'` tasks, with an optional one-shot `[立即开始]` bypass handler.
+     */
+    setWaitingBarriers(
+        tasks: Array<{ taskId: string; label: string }>,
+        onBypass?: () => void,
+    ): void {
         if (this.finalized) {
             return;
         }
+        const normalized = tasks
+            .filter((item) => item && typeof item.taskId === 'string')
+            .map((item) => ({
+                taskId: item.taskId,
+                label: item.label?.trim() || t('后台任务'),
+            }));
+        if (normalized.length === 0) {
+            const curStatus =
+                typeof this.capsuleEl?.getState === 'function'
+                    ? this.capsuleEl.getState().status
+                    : undefined;
+            if (curStatus === 'waiting') {
+                this.setStage('preparing');
+            }
+            return;
+        }
+        const fallbackBypass = this.deps.getAppStore?.()?.services.bypassTurnBarriers;
+        const resolvedBypass = onBypass ?? (fallbackBypass ? () => {
+            fallbackBypass();
+        } : undefined);
         this.capsuleEl?.setState({
-            status: 'retrieving',
-            currentStep: stepLabel,
+            status: 'waiting',
+            stage: 'waiting_barrier',
+            stageLabel: undefined,
+            waitingTasks: normalized,
+            onBypassWaiting: resolvedBypass,
+            currentStep: '',
             stepCount: this.stepCount,
             summary: '',
             retryAttempt: undefined,
@@ -795,8 +848,129 @@ export class StreamRenderer {
     }
 
     /**
-     * Handle live `GenerationEventPayload` notifications (e.g. `turn_retrying`) bound to
-     * this renderer's `(messageId, swipeId)` target.
+     * Update `<agentic-capsule>` with a structured generation stage and plain localized label.
+     */
+    setStage(stage: StreamStage, detail?: string): void {
+        if (this.finalized) {
+            return;
+        }
+        const trimmedDetail = detail?.trim() ?? '';
+        let status: 'retrieving' | 'streaming' | 'retrying' = 'retrieving';
+        let currentStep = '';
+
+        switch (stage) {
+            case 'preparing':
+                status = 'retrieving';
+                currentStep = trimmedDetail || t('正在准备请求...');
+                break;
+            case 'before_turn':
+                status = 'retrieving';
+                currentStep = trimmedDetail
+                    ? t('正在执行前置任务 · {label}', { label: trimmedDetail })
+                    : t('正在执行前置任务');
+                break;
+            case 'waiting_response':
+                status = 'retrieving';
+                currentStep = t('等待响应');
+                break;
+            case 'waiting_tool_response':
+                status = 'retrieving';
+                currentStep = t('等待工具调用响应');
+                break;
+            case 'thinking':
+                status = 'streaming';
+                currentStep = t('正在思考');
+                break;
+            case 'preparing_tools':
+                status = 'retrieving';
+                currentStep = trimmedDetail
+                    ? t('正在准备工具调用 · {tool}', { tool: trimmedDetail })
+                    : t('正在准备工具调用');
+                break;
+            case 'executing_tools':
+                status = 'retrieving';
+                currentStep = trimmedDetail
+                    ? t('正在执行工具 · {tool}', { tool: trimmedDetail })
+                    : t('正在执行工具');
+                break;
+            case 'waiting_subagent':
+                status = 'retrieving';
+                currentStep = trimmedDetail
+                    ? t('等待子任务完成 · {label}', { label: trimmedDetail })
+                    : t('等待子任务完成');
+                break;
+            case 'streaming':
+                status = 'streaming';
+                currentStep = t('正在生成回复');
+                break;
+            case 'retrying':
+                status = 'retrying';
+                currentStep = trimmedDetail || t('响应异常，正在重试');
+                break;
+        }
+
+        this.capsuleEl?.setState({
+            status,
+            stage,
+            stageDetail: trimmedDetail || undefined,
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep,
+            stepCount: this.stepCount,
+            summary: '',
+            ...(stage !== 'retrying'
+                ? {
+                    retryAttempt: undefined,
+                    retryMaxAttempts: undefined,
+                    retryReason: undefined,
+                }
+                : {}),
+        });
+    }
+
+    /** Update `<agentic-capsule>` state during `before_turn` retrieval. */
+    setRetrievingStatus(stepLabel?: string): void {
+        if (this.finalized) {
+            return;
+        }
+        const trimmed = stepLabel?.trim() ?? '';
+        if (
+            !trimmed
+            || trimmed === 'Preparing context'
+            || trimmed === 'Preparing turn context'
+            || trimmed === 'Starting turn'
+            || trimmed === 'Takeover · Preparing prompt & tools...'
+        ) {
+            this.setStage('preparing');
+            return;
+        }
+        if (trimmed === 'Resuming turn') {
+            this.setStage('preparing', t('正在恢复生成...'));
+            return;
+        }
+        if (trimmed === 'Retrying turn') {
+            this.setStage('preparing', t('正在重新生成...'));
+            return;
+        }
+        this.capsuleEl?.setState({
+            status: 'retrieving',
+            stage: 'preparing',
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: trimmed,
+            stepCount: this.stepCount,
+            summary: '',
+            retryAttempt: undefined,
+            retryMaxAttempts: undefined,
+            retryReason: undefined,
+        });
+    }
+
+    /**
+     * Handle live `GenerationEventPayload` notifications (e.g. `turn_retrying`, `waiting_barrier`,
+     * `stage_changed`) bound to this renderer's `(messageId, swipeId)` target.
      */
     handleGenerationEvent(event: GenerationEventPayload): void {
         if (this.finalized) {
@@ -809,12 +983,32 @@ export class StreamRenderer {
             return;
         }
         if (event.kind === 'turn_retrying') {
+            if (event.phase === 'after_turn' || event.phase === 'maintenance') {
+                return;
+            }
             this.onTurnRetrying({
                 attempt: event.retryAttempt ?? 1,
                 maxAttempts: event.retryMaxAttempts,
                 delayMs: event.retryDelayMs,
                 reason: event.retryReason,
             });
+            return;
+        }
+        if (event.kind === 'waiting_barrier') {
+            this.setWaitingBarriers(Array.isArray(event.waitingTasks) ? event.waitingTasks : []);
+            return;
+        }
+        if (event.kind === 'stage_changed') {
+            if (event.phase === 'after_turn' || event.phase === 'maintenance') {
+                return;
+            }
+            if (event.stage === 'waiting_barrier') {
+                this.setWaitingBarriers(
+                    Array.isArray(event.waitingTasks) ? event.waitingTasks : [],
+                );
+            } else if (event.stage) {
+                this.setStage(event.stage, event.stageDetail);
+            }
         }
     }
 
@@ -831,7 +1025,10 @@ export class StreamRenderer {
             typeof options.maxAttempts === 'number' && options.maxAttempts > 0
                 ? Math.floor(options.maxAttempts)
                 : undefined;
-        const progress = maxAttempts !== undefined ? `(${attempt}/${maxAttempts})` : `(${attempt})`;
+        const retryStep =
+            maxAttempts !== undefined
+                ? t('响应异常，正在重试 ({attempt}/{max})', { attempt, max: maxAttempts })
+                : t('响应异常，正在重试 ({attempt})', { attempt });
 
         this.currentRoundText = '';
         this.pendingToolReset = false;
@@ -843,7 +1040,11 @@ export class StreamRenderer {
 
         this.capsuleEl?.setState({
             status: 'retrying',
-            currentStep: `自动重试 ${progress}...`,
+            stage: 'retrying',
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: retryStep,
             summary: '',
             stepCount: this.stepCount,
             retryAttempt: attempt,
@@ -862,7 +1063,11 @@ export class StreamRenderer {
         this.hasOutputPreview = true;
         this.capsuleEl?.setState({
             status: 'streaming',
-            currentStep: 'Writing /output.md',
+            stage: 'streaming',
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: t('正在生成回复'),
             stepCount: this.stepCount,
             summary: '',
             retryAttempt: undefined,
@@ -891,7 +1096,11 @@ export class StreamRenderer {
         }
         this.capsuleEl?.setState({
             status: 'streaming',
-            currentStep: 'Streaming response',
+            stage: 'streaming',
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: t('正在生成回复'),
             stepCount: this.stepCount,
             summary: '',
             retryAttempt: undefined,
@@ -913,7 +1122,11 @@ export class StreamRenderer {
         this.explicitReasoningText += delta;
         this.capsuleEl?.setState({
             status: 'streaming',
-            currentStep: 'Reasoning',
+            stage: 'thinking',
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: t('正在思考'),
             stepCount: this.stepCount,
             summary: '',
             retryAttempt: undefined,
@@ -924,7 +1137,7 @@ export class StreamRenderer {
     }
 
     /** Handle tool start mid-turn: mark round reset boundary and reflect active tool in capsule. */
-    onToolStart(toolName: string): void {
+    onToolStart(toolName: string, detailLabel?: string): void {
         if (this.finalized) {
             return;
         }
@@ -933,9 +1146,19 @@ export class StreamRenderer {
         }
         this.stepCount += 1;
         this.pendingToolReset = true;
+        const isSubAgent = isSubAgentToolName(toolName);
+        const displayLabel =
+            detailLabel?.trim() || (isSubAgent ? extractSubAgentDisplayLabel(toolName) : toolName);
         this.capsuleEl?.setState({
             status: 'retrieving',
-            currentStep: `Tool: ${toolName}`,
+            stage: isSubAgent ? 'waiting_subagent' : 'executing_tools',
+            stageDetail: displayLabel,
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: isSubAgent
+                ? t('等待子任务完成 · {label}', { label: displayLabel })
+                : t('正在执行工具 · {tool}', { tool: displayLabel }),
             stepCount: this.stepCount,
             summary: '',
             retryAttempt: undefined,
@@ -975,7 +1198,12 @@ export class StreamRenderer {
         }
         this.capsuleEl?.setState({
             status: 'retrieving',
-            currentStep: `Finished: ${toolName}`,
+            stage: 'waiting_tool_response',
+            stageDetail: undefined,
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: t('等待工具调用响应'),
             stepCount: this.stepCount,
             summary: '',
             retryAttempt: undefined,
@@ -985,20 +1213,48 @@ export class StreamRenderer {
     }
 
     /** Sync `<agentic-capsule>` background task indicator after `after_turn` is dispatched. */
-    updateBackgroundStatus(activeCount: number): void {
+    updateBackgroundStatus(
+        activeCount: number,
+        options?: StreamBackgroundStatusOptions,
+    ): void {
         if (!this.capsuleEl) {
             return;
         }
         if (activeCount > 0) {
             this.capsuleEl.setState({
                 status: 'background-running',
-                currentStep: `${activeCount} background task${activeCount === 1 ? '' : 's'}`,
+                stage: undefined,
+                stageLabel: undefined,
+                waitingTasks: [],
+                onBypassWaiting: undefined,
+                currentStep: t('正在处理 {count} 个后台任务', { count: activeCount }),
             });
         } else if (this.finalized) {
-            this.capsuleEl.setState({
-                status: 'done',
-                currentStep: '',
-            });
+            if (options?.hasError) {
+                this.capsuleEl.setState({
+                    status: 'error',
+                    stage: undefined,
+                    stageLabel: undefined,
+                    currentStep: '',
+                    ...(options.errorMessage ? { errorMessage: options.errorMessage } : {}),
+                });
+            } else {
+                const curStatus =
+                    typeof this.capsuleEl.getState === 'function'
+                        ? this.capsuleEl.getState().status
+                        : undefined;
+                if (curStatus !== 'error') {
+                    this.capsuleEl.setState({
+                        status: 'done',
+                        stage: undefined,
+                        stageLabel: undefined,
+                        currentStep: '',
+                    });
+                }
+            }
+            if (typeof this.capsuleEl.refreshFromStore === 'function') {
+                this.capsuleEl.refreshFromStore();
+            }
         }
     }
 
@@ -1067,7 +1323,11 @@ export class StreamRenderer {
         this.ensureCapsuleMounted();
         this.capsuleEl?.setState({
             status: options.hasBackgroundTasks ? 'background-running' : 'done',
-            currentStep: options.hasBackgroundTasks ? 'Background tasks running' : '',
+            stage: undefined,
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: options.hasBackgroundTasks ? t('正在处理后台任务') : '',
             stepCount: options.stepCount ?? this.stepCount,
             ...(options.cacheHitRate !== undefined ? { cacheHitRate: options.cacheHitRate } : {}),
             canResume: false,
@@ -1079,6 +1339,9 @@ export class StreamRenderer {
             errorMessage: '',
             onResume: undefined,
         });
+        if (!options.hasBackgroundTasks && typeof this.capsuleEl?.refreshFromStore === 'function') {
+            this.capsuleEl.refreshFromStore();
+        }
         this.detachEventListener();
     }
 
@@ -1121,9 +1384,13 @@ export class StreamRenderer {
         this.ensureCapsuleMounted();
         this.capsuleEl?.setState({
             status: 'interrupted',
+            stage: undefined,
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
             canResume: true,
             interruptedReason: options.reason,
-            summary: formatInterruptedSummary(options.reason),
+            summary: formatInterruptedSummary(options.reason, options.errorMessage),
             currentStep: '',
             errorMessage: options.errorMessage ?? '',
             retryAttempt: undefined,
@@ -1214,6 +1481,10 @@ export class StreamRenderer {
             if (this.capsuleEl) {
                 this.capsuleEl.setState({
                     status: 'idle',
+                    stage: undefined,
+                    stageLabel: undefined,
+                    waitingTasks: [],
+                    onBypassWaiting: undefined,
                     currentStep: '',
                     summary: '',
                     errorMessage: '',
@@ -1242,6 +1513,10 @@ export class StreamRenderer {
             if (options.errorMessage) {
                 this.capsuleEl.setState({
                     status: 'error',
+                    stage: undefined,
+                    stageLabel: undefined,
+                    waitingTasks: [],
+                    onBypassWaiting: undefined,
                     errorMessage: options.errorMessage,
                     currentStep: '',
                     summary: '',
@@ -1252,14 +1527,21 @@ export class StreamRenderer {
                 });
             } else {
                 this.capsuleEl.setState({
-                    status: 'done',
-                    currentStep: options.wasUserStop ? 'Stopped' : '',
+                    status: options.wasUserStop ? 'idle' : 'done',
+                    stage: undefined,
+                    stageLabel: undefined,
+                    waitingTasks: [],
+                    onBypassWaiting: undefined,
+                    currentStep: '',
                     summary: '',
                     retryAttempt: undefined,
                     retryMaxAttempts: undefined,
                     retryReason: undefined,
                     stepCount: this.stepCount,
                 });
+                if (typeof this.capsuleEl.refreshFromStore === 'function') {
+                    this.capsuleEl.refreshFromStore();
+                }
             }
         }
         this.detachEventListener();
@@ -1295,7 +1577,11 @@ export class StreamRenderer {
 
         capsule.setState({
             status: 'retrieving',
-            currentStep: 'Starting turn',
+            stage: 'preparing',
+            stageLabel: undefined,
+            waitingTasks: [],
+            onBypassWaiting: undefined,
+            currentStep: t('正在准备请求...'),
             stepCount: this.stepCount,
             canResume: false,
             interruptedReason: undefined,

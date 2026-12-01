@@ -1,5 +1,6 @@
 import type { EjsEvaluateOptions, HostBridge } from '@/core/bridge';
 import type {
+    BarrierPolicy,
     LoreFileMountSpec,
     LoreFilePermission,
     LoreFileWriteMode,
@@ -76,7 +77,17 @@ export const AGENTIC_DECORATORS = [
     '@@group',
     '@@system',
     '@@file',
+    '@@nowait',
+    '@@noblock',
+    '@@non_blocking',
 ] as const;
+
+/** Standalone non-blocking trigger decorators (`@@nowait` and aliases). */
+export const NON_BLOCKING_DECORATORS: ReadonlySet<string> = new Set([
+    '@@nowait',
+    '@@noblock',
+    '@@non_blocking',
+]);
 
 /** Complete set of recognized `@@` decorator names. */
 export const KNOWN_DECORATORS: ReadonlySet<string> = new Set([
@@ -98,6 +109,9 @@ export const AGENTIC_CONTROL_DECORATORS: ReadonlySet<string> = new Set([
     '@@script',
     '@@group',
     '@@file',
+    '@@nowait',
+    '@@noblock',
+    '@@non_blocking',
     // Legacy compatibility aliases
     '@@replace_prompt',
     '@@replace_pattern',
@@ -521,6 +535,122 @@ export function extractIfConditions(decorators: readonly ParsedDecorator[]): str
 /** Check whether `@@private` is declared on the entry. */
 export function hasPrivateDecorator(decorators: readonly ParsedDecorator[]): boolean {
     return decorators.some((d) => d.name === '@@private');
+}
+
+const INLINE_NOWAIT_FLAG_TOKENS: ReadonlySet<string> = new Set([
+    'nowait',
+    'noblock',
+    'non_blocking',
+]);
+
+function parseBarrierToken(raw: string | undefined): BarrierPolicy | undefined {
+    if (raw === undefined) {
+        return undefined;
+    }
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'turn' || normalized === 'self' || normalized === 'none') {
+        return normalized;
+    }
+    return undefined;
+}
+
+/** Check whether a positional decorator argument is an inline non-blocking flag (`nowait`, `noblock`, `non_blocking`). */
+export function isInlineBarrierFlagArg(arg: string): boolean {
+    return INLINE_NOWAIT_FLAG_TOKENS.has(arg.trim().toLowerCase());
+}
+
+/** Extract the first positional tag argument from a trigger decorator, skipping inline non-blocking flags. */
+export function extractDecoratorTagArg(dec: ParsedDecorator | undefined): string | undefined {
+    if (!dec) {
+        return undefined;
+    }
+    for (const arg of dec.args) {
+        const trimmed = arg.trim();
+        if (trimmed && !isInlineBarrierFlagArg(trimmed)) {
+            return trimmed;
+        }
+    }
+    return undefined;
+}
+
+/** Check whether standalone `@@nowait` (or aliases `@@noblock` / `@@non_blocking`) is declared on the entry. */
+export function hasNoWaitDecorator(decorators: readonly ParsedDecorator[]): boolean {
+    return decorators.some((d) => NON_BLOCKING_DECORATORS.has(d.name.toLowerCase()));
+}
+
+/**
+ * Resolve the effective `BarrierPolicy` from trigger decorator inline parameters
+ * (`barrier=self|none|turn`, `nowait`, `nowait=true|false|self|none`, `noblock`, `non_blocking`)
+ * and standalone `@@nowait` / `@@noblock` / `@@non_blocking` decorators.
+ */
+export function resolveDecoratorBarrier(
+    decorators: readonly ParsedDecorator[],
+    primaryDecorators: readonly (ParsedDecorator | undefined)[],
+    defaultBarrier: BarrierPolicy,
+): BarrierPolicy {
+    const nonBlockingDefault: BarrierPolicy = defaultBarrier === 'none' ? 'none' : 'self';
+
+    for (const dec of primaryDecorators) {
+        if (!dec) {
+            continue;
+        }
+        const explicitBarrier = parseBarrierToken(getParamCaseInsensitive(dec.params, 'barrier'));
+        if (explicitBarrier !== undefined) {
+            return explicitBarrier;
+        }
+    }
+
+    for (const dec of primaryDecorators) {
+        if (!dec) {
+            continue;
+        }
+        const rawNoWaitParam =
+            getParamCaseInsensitive(dec.params, 'nowait')
+            ?? getParamCaseInsensitive(dec.params, 'noblock')
+            ?? getParamCaseInsensitive(dec.params, 'non_blocking');
+        if (rawNoWaitParam !== undefined) {
+            const explicitMode = parseBarrierToken(rawNoWaitParam);
+            if (explicitMode !== undefined) {
+                return explicitMode;
+            }
+            const boolVal = parseBooleanFlagValue(rawNoWaitParam);
+            if (boolVal === true) {
+                return nonBlockingDefault;
+            }
+            if (boolVal === false) {
+                return defaultBarrier;
+            }
+        }
+    }
+
+    for (const dec of primaryDecorators) {
+        if (!dec) {
+            continue;
+        }
+        if (dec.args.some((arg) => isInlineBarrierFlagArg(arg))) {
+            return nonBlockingDefault;
+        }
+    }
+
+    for (const dec of decorators) {
+        if (!NON_BLOCKING_DECORATORS.has(dec.name.toLowerCase())) {
+            continue;
+        }
+        const explicitMode =
+            parseBarrierToken(getParamCaseInsensitive(dec.params, 'barrier'))
+            ?? parseBarrierToken(getParamCaseInsensitive(dec.params, 'mode'))
+            ?? parseBarrierToken(dec.args[0]);
+        if (explicitMode !== undefined) {
+            return explicitMode;
+        }
+        const boolVal = parseBooleanFlagValue(dec.args[0]);
+        if (boolVal === false) {
+            return defaultBarrier;
+        }
+        return nonBlockingDefault;
+    }
+
+    return defaultBarrier;
 }
 
 const MAX_TOOL_DECORATOR_TIMEOUT_MS = 600_000;

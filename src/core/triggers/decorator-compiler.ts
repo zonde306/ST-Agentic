@@ -2,9 +2,11 @@ import { extractSubAgentDescriptors, type SubAgentDescriptor } from '@/core/agen
 import {
     buildLoreVfsPath,
     DecoratorParser,
+    extractDecoratorTagArg,
     extractIfConditions,
     parseFileDecoratorDetailed,
     parseToolDecoratorMeta,
+    resolveDecoratorBarrier,
 } from '@/core/lore';
 import type {
     AgentProfile,
@@ -167,15 +169,16 @@ function parsePhaseValue(raw: string | undefined, fallback: PipelinePhase): Pipe
     return fallback;
 }
 
-function parseBarrierValue(raw: string | undefined, fallback: BarrierPolicy): BarrierPolicy {
-    if (!raw) {
-        return fallback;
+function applyPresetBarrierOverride(
+    ruleId: string,
+    barrier: BarrierPolicy,
+    preset?: Preset,
+): BarrierPolicy {
+    const override = preset?.triggerBarrierOverrides?.[ruleId];
+    if (override === 'turn' || override === 'self' || override === 'none') {
+        return override;
     }
-    const normalized = raw.trim().toLowerCase();
-    if (normalized === 'turn' || normalized === 'self' || normalized === 'none') {
-        return normalized;
-    }
-    return fallback;
+    return barrier;
 }
 
 const ISOLATED_GROUP_VALUES = new Set(['none', 'isolate', 'off', 'false']);
@@ -702,7 +705,11 @@ export class DecoratorCompiler {
             const params = { ...(scriptDec?.params ?? {}), ...(triggerDec?.params ?? {}) };
             const phase = parsePhaseValue(params.phase, 'after_turn');
             const defaultBarrier: BarrierPolicy = phase === 'before_turn' ? 'turn' : 'self';
-            const barrier = parseBarrierValue(params.barrier, defaultBarrier);
+            const barrier = applyPresetBarrierOverride(
+                ruleId,
+                resolveDecoratorBarrier(decorators, [triggerDec, scriptDec], defaultBarrier),
+                options.preset,
+            );
             const isScript = Boolean(scriptDec);
             const rawTargetPath = params.target?.trim() || (replaceDec ? vfsPath : varsDec ? '/state/variables.json' : undefined);
             const targetPath =
@@ -710,7 +717,7 @@ export class DecoratorCompiler {
                     ? '/output.md'
                     : rawTargetPath;
             const condition = extractCondition(entry, params);
-            const tag = params.tag?.trim() || triggerDec?.args[0]?.trim() || undefined;
+            const tag = params.tag?.trim() || extractDecoratorTagArg(triggerDec) || undefined;
             const parsedEvents = parseTriggerEventsParam(params.on, params.events);
             if (parsedEvents.invalid.length > 0) {
                 warnings.push(
@@ -825,8 +832,13 @@ export class DecoratorCompiler {
             const phase: PipelinePhase = replaceDec.name.endsWith('_before')
                 ? 'before_turn'
                 : 'after_turn';
-            const barrier: BarrierPolicy = phase === 'before_turn' ? 'turn' : 'self';
-            const tag = replaceDec.args[0]?.trim() || undefined;
+            const defaultBarrier: BarrierPolicy = phase === 'before_turn' ? 'turn' : 'self';
+            const barrier = applyPresetBarrierOverride(
+                ruleId,
+                resolveDecoratorBarrier(decorators, [replaceDec], defaultBarrier),
+                options.preset,
+            );
+            const tag = extractDecoratorTagArg(replaceDec);
             const agentProfileId = explicitGroupName
                 ? `wi_group_${phase}_${sanitizeSegment(explicitGroupName)}`
                 : `wi_agent_${sanitizeSegment(entry.world)}_${entry.uid}`;
@@ -873,8 +885,12 @@ export class DecoratorCompiler {
             const phase: PipelinePhase = varsDec.name.endsWith('_before')
                 ? 'before_turn'
                 : 'after_turn';
-            const barrier: BarrierPolicy = 'turn';
-            const tag = varsDec.args[0]?.trim() || undefined;
+            const barrier = applyPresetBarrierOverride(
+                ruleId,
+                resolveDecoratorBarrier(decorators, [varsDec], 'turn'),
+                options.preset,
+            );
+            const tag = extractDecoratorTagArg(varsDec);
             const { schemaSource, instructionText } = extractInlineSchema(decorators, parsed.cleanContent);
             const resolvedGroupName = groupDirective.forceIsolate
                 ? undefined
@@ -932,8 +948,13 @@ export class DecoratorCompiler {
             const phase: PipelinePhase = activeDec.name.endsWith('_before')
                 ? 'before_turn'
                 : 'after_turn';
-            const barrier: BarrierPolicy = phase === 'before_turn' ? 'turn' : 'self';
-            const tag = activeDec.args[0]?.trim() || undefined;
+            const defaultBarrier: BarrierPolicy = phase === 'before_turn' ? 'turn' : 'self';
+            const barrier = applyPresetBarrierOverride(
+                ruleId,
+                resolveDecoratorBarrier(decorators, [activeDec], defaultBarrier),
+                options.preset,
+            );
+            const tag = extractDecoratorTagArg(activeDec);
             const agentProfileId = explicitGroupName
                 ? `wi_group_${phase}_${sanitizeSegment(explicitGroupName)}`
                 : `wi_agent_${sanitizeSegment(entry.world)}_${entry.uid}`;
@@ -987,8 +1008,13 @@ export class DecoratorCompiler {
             const phase: PipelinePhase = ejsDec.name.endsWith('_before')
                 ? 'before_turn'
                 : 'after_turn';
-            const barrier: BarrierPolicy = phase === 'before_turn' ? 'turn' : 'self';
-            const tag = ejsDec.args[0]?.trim() || undefined;
+            const defaultBarrier: BarrierPolicy = phase === 'before_turn' ? 'turn' : 'self';
+            const barrier = applyPresetBarrierOverride(
+                ruleId,
+                resolveDecoratorBarrier(decorators, [ejsDec], defaultBarrier),
+                options.preset,
+            );
+            const tag = extractDecoratorTagArg(ejsDec);
             const isReplaceLore = ejsDec.name.startsWith('@@replace_ejs');
             const isOutputEjs =
                 ejsDec.name.startsWith('@@append_output_ejs')
@@ -1052,7 +1078,8 @@ export function groupTriggersForExecution(
         const canMerge = rule.kind === 'agent' && Boolean(groupName);
 
         if (canMerge && groupName) {
-            const groupKey = `${rule.phase}::${rule.order}::${groupName}::${rule.agentProfileId}`;
+            const barrierBucket = rule.barrier === 'turn' ? 'blocking' : 'nonblocking';
+            const groupKey = `${rule.phase}::${rule.order}::${groupName}::${rule.agentProfileId}::${barrierBucket}`;
             const existing = groupedBuckets.get(groupKey);
             if (existing) {
                 existing.triggers.push(rule);

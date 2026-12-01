@@ -174,6 +174,9 @@ export function createDefaultPreset(overrides: Partial<Preset> = {}): Preset {
         customTools: overrides.customTools ? canonicalClone(overrides.customTools) : [],
         files: overrides.files ? { ...overrides.files } : {},
         wiRouterOverrides: overrides.wiRouterOverrides ? { ...overrides.wiRouterOverrides } : {},
+        ...(overrides.triggerBarrierOverrides
+            ? { triggerBarrierOverrides: { ...overrides.triggerBarrierOverrides } }
+            : {}),
         ...(overrides.builtinToolSettings
             ? { builtinToolSettings: canonicalClone(overrides.builtinToolSettings) }
             : {}),

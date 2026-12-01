@@ -9,14 +9,24 @@ import {
 import { eventSource, event_types } from '@st/scripts/events.js';
 import { selected_group } from '@st/scripts/group-chats.js';
 
+import { isAbortError as isCoreAbortError } from '@/core/tools';
 import {
     type GenerationAction,
     type PipelineOrchestrator,
     type ResumeTurnInput,
+    type RunTurnInput,
     type RunTurnResult,
     TurnInterruptedError,
 } from '@/core/triggers';
-import type { MessageTarget, Settings, ToolStepLog } from '@/core/types';
+import type {
+    GenerationStage,
+    MessageTarget,
+    Settings,
+    ToolStepLog,
+    WaitingBarrierTaskInfo,
+} from '@/core/types';
+import { extractSubAgentDisplayLabel, isSubAgentToolName } from '@/ui/capsule';
+import { t } from '@/ui/i18n';
 import type { AppStore } from '@/ui/store';
 
 import type { STHostBridge } from './st-bridge';
@@ -90,6 +100,40 @@ function isAbortError(error: unknown, signal: AbortSignal): boolean {
         return true;
     }
     return error instanceof Error && error.name === 'AbortError';
+}
+
+function resolveToolStepDetailLabel(step: ToolStepLog): string | undefined {
+    if (!isSubAgentToolName(step.toolName)) {
+        return undefined;
+    }
+    let argsObj: Record<string, unknown> | null = null;
+    if (step.args && typeof step.args === 'object' && !Array.isArray(step.args)) {
+        argsObj = step.args as Record<string, unknown>;
+    } else if (typeof step.args === 'string' && step.args.trim().startsWith('{')) {
+        try {
+            const parsed: unknown = JSON.parse(step.args);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                argsObj = parsed as Record<string, unknown>;
+            }
+        } catch {
+            // Ignore malformed JSON while extracting display label.
+        }
+    }
+    if (argsObj) {
+        for (const key of ['agentName', 'label', 'name', 'agentId', 'agentProfileId', 'agent'] as const) {
+            const val = argsObj[key];
+            if (typeof val === 'string' && val.trim()) {
+                return val.trim();
+            }
+        }
+    }
+    if (/^delegate_agent_/i.test(step.toolName.trim())) {
+        const stripped = extractSubAgentDisplayLabel(step.toolName);
+        if (stripped && stripped !== step.toolName.trim()) {
+            return stripped;
+        }
+    }
+    return undefined;
 }
 
 function resolveCacheHitRate(usage?: {
@@ -660,6 +704,31 @@ export function createAgenticInterceptor(
         identity: bridge.getActiveIdentity(),
     });
 
+    const invokeBypassTurnBarriers = (): boolean => {
+        if (typeof orchestrator.bypassTurnBarriers === 'function') {
+            return Boolean(orchestrator.bypassTurnBarriers());
+        }
+        return Boolean(getAppStore?.()?.bypassTurnBarriers());
+    };
+
+    const forwardStageChanged = (
+        activeRenderer: StreamRenderer,
+        info: {
+            stage: GenerationStage;
+            stageDetail?: string;
+            round?: number;
+            waitingTasks?: WaitingBarrierTaskInfo[];
+        },
+    ): void => {
+        if (info.stage === 'waiting_barrier') {
+            activeRenderer.setWaitingBarriers(info.waitingTasks ?? [], () => {
+                invokeBypassTurnBarriers();
+            });
+            return;
+        }
+        activeRenderer.setStage(info.stage, info.stageDetail);
+    };
+
     const finalizeTurnSession = async (
         activeRenderer: StreamRenderer,
         result: RunTurnResult,
@@ -675,11 +744,26 @@ export function createAgenticInterceptor(
 
         if (backgroundHandles.length > 0) {
             let remaining = backgroundHandles.length;
+            let failedCount = 0;
+            let lastErrorMessage = '';
             for (const handle of backgroundHandles) {
-                void handle.promise.finally(() => {
-                    remaining = Math.max(0, remaining - 1);
-                    activeRenderer.updateBackgroundStatus(remaining);
-                });
+                void handle.promise
+                    .catch((err) => {
+                        if (isCoreAbortError(err)) {
+                            return;
+                        }
+                        failedCount += 1;
+                        lastErrorMessage = err instanceof Error ? err.message : String(err);
+                    })
+                    .finally(() => {
+                        remaining = Math.max(0, remaining - 1);
+                        activeRenderer.updateBackgroundStatus(
+                            remaining,
+                            failedCount > 0
+                                ? { hasError: true, errorMessage: lastErrorMessage || undefined }
+                                : undefined,
+                        );
+                    });
             }
         }
     };
@@ -819,7 +903,7 @@ export function createAgenticInterceptor(
                 return;
             }
 
-            activeRenderer.setRetrievingStatus('Resuming turn');
+            activeRenderer.setStage('preparing', t('正在恢复生成...'));
             getAppStore?.()?.setActiveTarget(target);
 
             const resumeInput: ResumeTurnInput & ResumeTakeoverOptions = {
@@ -829,8 +913,14 @@ export function createAgenticInterceptor(
                 onTextDelta: (delta) => activeRenderer.appendTextDelta(delta),
                 onOutputPreview: (preview) => activeRenderer.setOutputPreview(preview),
                 onReasoningDelta: (delta) => activeRenderer.appendReasoningDelta(delta),
-                onToolStart: (step: ToolStepLog) => activeRenderer.onToolStart(step.toolName),
+                onToolStart: (step: ToolStepLog) =>
+                    activeRenderer.onToolStart(step.toolName, resolveToolStepDetailLabel(step)),
                 onToolComplete: (step: ToolStepLog) => activeRenderer.onToolComplete(step.toolName),
+                onWaitingBarriers: (tasks) =>
+                    activeRenderer.setWaitingBarriers(tasks, () => {
+                        invokeBypassTurnBarriers();
+                    }),
+                onStageChanged: (info) => forwardStageChanged(activeRenderer, info),
                 ...(resumeOptions?.rollbackLastToolRound !== undefined
                     ? { rollbackLastToolRound: resumeOptions.rollbackLastToolRound }
                     : {}),
@@ -853,7 +943,7 @@ export function createAgenticInterceptor(
                 error,
                 controller,
                 renderer,
-                'Takeover resume failed',
+                t('恢复生成失败'),
             );
         } finally {
             releaseSession(session);
@@ -918,7 +1008,7 @@ export function createAgenticInterceptor(
                 return;
             }
 
-            activeRenderer.setRetrievingStatus('Retrying turn');
+            activeRenderer.setStage('preparing', t('正在重新生成...'));
             getAppStore?.()?.setActiveTarget(activeRenderer.target);
 
             const { userInput, userName } = resolveTurnUserInput(
@@ -927,7 +1017,7 @@ export function createAgenticInterceptor(
                 rendererDeps.identity.userName,
             );
 
-            const result = await orchestrator.runTurn({
+            const retryRunInput: RunTurnInput = {
                 action: runAction,
                 target: activeRenderer.target,
                 userInput,
@@ -938,9 +1028,16 @@ export function createAgenticInterceptor(
                 onTextDelta: (delta) => activeRenderer.appendTextDelta(delta),
                 onOutputPreview: (preview) => activeRenderer.setOutputPreview(preview),
                 onReasoningDelta: (delta) => activeRenderer.appendReasoningDelta(delta),
-                onToolStart: (step: ToolStepLog) => activeRenderer.onToolStart(step.toolName),
+                onToolStart: (step: ToolStepLog) =>
+                    activeRenderer.onToolStart(step.toolName, resolveToolStepDetailLabel(step)),
                 onToolComplete: (step: ToolStepLog) => activeRenderer.onToolComplete(step.toolName),
-            });
+                onWaitingBarriers: (tasks) =>
+                    activeRenderer.setWaitingBarriers(tasks, () => {
+                        invokeBypassTurnBarriers();
+                    }),
+                onStageChanged: (info) => forwardStageChanged(activeRenderer, info),
+            };
+            const result = await orchestrator.runTurn(retryRunInput);
 
             if (controller.signal.aborted) {
                 orchestrator.store.rollbackStagedData(activeRenderer.target);
@@ -958,7 +1055,7 @@ export function createAgenticInterceptor(
                 error,
                 controller,
                 renderer,
-                'Takeover retry failed',
+                t('重新生成失败'),
             );
         } finally {
             releaseSession(session);
@@ -987,7 +1084,7 @@ export function createAgenticInterceptor(
                 return;
             }
 
-            activeRenderer.setRetrievingStatus('Preparing turn context');
+            activeRenderer.setStage('preparing');
             getAppStore?.()?.setActiveTarget(activeRenderer.target);
 
             const { userInput, userName } = resolveTurnUserInput(
@@ -996,7 +1093,7 @@ export function createAgenticInterceptor(
                 rendererDeps.identity.userName,
             );
 
-            const result = await orchestrator.runTurn({
+            const runInput: RunTurnInput = {
                 action,
                 target: activeRenderer.target,
                 previousSwipeId: activeRenderer.previousSwipeId,
@@ -1009,9 +1106,16 @@ export function createAgenticInterceptor(
                 onTextDelta: (delta) => activeRenderer.appendTextDelta(delta),
                 onOutputPreview: (preview) => activeRenderer.setOutputPreview(preview),
                 onReasoningDelta: (delta) => activeRenderer.appendReasoningDelta(delta),
-                onToolStart: (step: ToolStepLog) => activeRenderer.onToolStart(step.toolName),
+                onToolStart: (step: ToolStepLog) =>
+                    activeRenderer.onToolStart(step.toolName, resolveToolStepDetailLabel(step)),
                 onToolComplete: (step: ToolStepLog) => activeRenderer.onToolComplete(step.toolName),
-            });
+                onWaitingBarriers: (tasks) =>
+                    activeRenderer.setWaitingBarriers(tasks, () => {
+                        invokeBypassTurnBarriers();
+                    }),
+                onStageChanged: (info) => forwardStageChanged(activeRenderer, info),
+            };
+            const result = await orchestrator.runTurn(runInput);
 
             if (controller.signal.aborted) {
                 orchestrator.store.rollbackStagedData(activeRenderer.target);
@@ -1029,7 +1133,7 @@ export function createAgenticInterceptor(
                 error,
                 controller,
                 renderer,
-                'Takeover generation failed',
+                t('生成回复失败'),
             );
         } finally {
             releaseSession(session);

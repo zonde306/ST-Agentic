@@ -136,10 +136,15 @@ import { IframeJsSandbox, SandboxLifecycleManager } from '@/sandbox';
 import { registerAssistantView } from '@/ui/assistant';
 import {
     type AgenticCapsuleElement,
+    type CapsuleFailedTaskSummary,
+    deriveCapsuleTraceState,
+    deriveUnresolvedErroredBackgroundTasks,
+    getTraceTaskIdentityKeys,
     mountExtensionsMenuItems,
     mountExtensionsSettingsCard,
     placeAgenticCapsule,
     registerAgenticCapsuleElement,
+    resolveTraceTaskLabel,
 } from '@/ui/capsule';
 import { resolveAgenticLocale, setLocale, t } from '@/ui/i18n';
 import { registerSessionViews } from '@/ui/session';
@@ -460,7 +465,10 @@ export interface RuntimeServicesDeps {
     dataCompactor: DataCompactor;
     vfs: VirtualFileSystem;
     sideGen: ToolSideGenApi;
-    abortSideGen?: (reason?: string) => void;
+    abortSideGen?: (
+        target?: { runId?: string; sessionId?: string },
+        reason?: string,
+    ) => boolean | void;
     assistantRunner?: AssistantRunner;
     assistantRuntime?: AssistantRuntimeBridge;
     traceLogger: TraceLogger;
@@ -1802,28 +1810,107 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 return false;
             }
 
+            const stopSingleOrchestratedTask = (
+                targetTrace: AgentRunTrace,
+                reason: string,
+            ): boolean => {
+                const abortedRun = orchestrator.abortRun(targetTrace.runId, reason);
+                let cancelledTask = false;
+                const exactTaskId = targetTrace.taskId?.trim();
+                if (exactTaskId) {
+                    cancelledTask = orchestrator.cancelBackgroundTask(exactTaskId, reason);
+                }
+                if (cancelledTask) {
+                    getAppStore()?.setBackgroundTasks(barrierCoordinator.listTasks());
+                }
+                if (abortedRun) {
+                    scheduleRunningTraceReconcile(targetTrace.runId, reason, 250);
+                    return true;
+                }
+                if (cancelledTask) {
+                    reconcileRunningTraceAsAborted(targetTrace.runId, reason);
+                    return true;
+                }
+                if (targetTrace.status === 'running') {
+                    return reconcileRunningTraceAsAborted(targetTrace.runId, reason);
+                }
+                return false;
+            };
+
             if (
                 trace.offMainlineKind === 'sidegen_once'
                 || trace.offMainlineKind === 'sidegen_session'
                 || trace.agentProfileId.startsWith('side:')
                 || trace.agentProfileId === 'sidegen:once'
             ) {
-                if (trace.status === 'running' && abortSideGen) {
-                    abortSideGen('Stopped from logs');
+                if (trace.status !== 'running') {
+                    return false;
+                }
+                const sessionId =
+                    trace.offMainlineSessionId
+                    || (trace.agentProfileId.startsWith('side:')
+                        ? trace.agentProfileId.slice('side:'.length)
+                        : undefined);
+                let stopped = false;
+                if (sideGenService) {
+                    if (trace.runId && typeof sideGenService.abortRun === 'function') {
+                        stopped = sideGenService.abortRun(trace.runId, 'Stopped from logs');
+                    }
+                    if (!stopped && sessionId && typeof sideGenService.abortSession === 'function') {
+                        stopped = sideGenService.abortSession(sessionId, 'Stopped from logs');
+                    }
+                }
+                if (!stopped && abortSideGen) {
+                    const res = abortSideGen(
+                        {
+                            runId: trace.runId,
+                            ...(sessionId ? { sessionId } : {}),
+                        },
+                        'Stopped from logs',
+                    );
+                    stopped = res !== false;
+                }
+                if (stopped) {
                     scheduleRunningTraceReconcile(trace.runId, 'Stopped from logs', 250);
                     return true;
                 }
-                if (trace.status === 'running') {
-                    return reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
-                }
-                return false;
+                return reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
             }
 
-            if (trace.phase === 'main_turn' || trace.phase === 'before_turn') {
+            if (trace.phase === 'main_turn') {
+                const activePreset = resolveActivePreset(getSettings());
+                const isChildOrTriggerMainTrace =
+                    Boolean(trace.isSubAgent)
+                    || Boolean(trace.triggerId?.trim())
+                    || Boolean(trace.taskId?.trim())
+                    || trace.agentProfileId.startsWith('subagent_')
+                    || (
+                        trace.agentProfileId !== activePreset.mainAgentId
+                        && traceLogger
+                            .listTraces({
+                                messageId: trace.target.messageId,
+                                swipeId: trace.target.swipeId,
+                                phase: 'main_turn',
+                                status: 'running',
+                            })
+                            .some(
+                                (other) =>
+                                    other.runId !== trace.runId
+                                    && !other.isSubAgent
+                                    && !other.triggerId
+                                    && !other.taskId
+                                    && other.agentProfileId === activePreset.mainAgentId,
+                            )
+                    );
+
+                if (isChildOrTriggerMainTrace) {
+                    return stopSingleOrchestratedTask(trace, 'Stopped from logs');
+                }
+
+                const abortedRun = orchestrator.abortRun(trace.runId, 'Stopped from logs');
                 const abortedTakeover = Boolean(
                     getInterceptorHandle()?.abortActiveTakeover('Stopped from logs'),
                 );
-                const abortedRun = orchestrator.abortRun(trace.runId, 'Stopped from logs');
                 if (abortedTakeover || abortedRun) {
                     // Allow main_turn salvageAndInterrupt() time to save /output.md checkpoint first.
                     scheduleRunningTraceReconcile(trace.runId, 'Stopped from logs', 1200);
@@ -1835,61 +1922,12 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 return false;
             }
 
-            if (trace.phase === 'after_turn' || trace.phase === 'maintenance') {
-                const abortedRun = orchestrator.abortRun(trace.runId, 'Stopped from logs');
-                let cancelledAny = false;
-
-                if (trace.taskId?.trim()) {
-                    const cancelled = orchestrator.cancelBackgroundTask(
-                        trace.taskId.trim(),
-                        'Stopped from logs',
-                    );
-                    if (cancelled) {
-                        cancelledAny = true;
-                    }
-                }
-
-                if (!cancelledAny) {
-                    const matchingTasks = barrierCoordinator.listTasks({
-                        target: trace.target,
-                        agentProfileId: trace.agentProfileId,
-                        state: ['queued', 'running'],
-                    });
-                    const candidates =
-                        matchingTasks.length > 0
-                            ? matchingTasks
-                            : trace.phase === 'after_turn'
-                                ? barrierCoordinator.listTasks({
-                                    target: trace.target,
-                                    phase: 'after_turn',
-                                    agentProfileId: 'after_turn_batch',
-                                    state: ['queued', 'running'],
-                                })
-                                : [];
-                    for (const task of candidates) {
-                        if (orchestrator.cancelBackgroundTask(task.taskId, 'Stopped from logs')) {
-                            cancelledAny = true;
-                        }
-                    }
-                }
-
-                if (cancelledAny) {
-                    getAppStore()?.setBackgroundTasks(barrierCoordinator.listTasks());
-                }
-
-                if (abortedRun) {
-                    scheduleRunningTraceReconcile(trace.runId, 'Stopped from logs', 250);
-                    return true;
-                }
-                if (cancelledAny) {
-                    // Barrier task was cancelled while no live AgentRunner handle was active for this runId.
-                    reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
-                    return true;
-                }
-                if (trace.status === 'running') {
-                    return reconcileRunningTraceAsAborted(trace.runId, 'Stopped from logs');
-                }
-                return false;
+            if (
+                trace.phase === 'before_turn'
+                || trace.phase === 'after_turn'
+                || trace.phase === 'maintenance'
+            ) {
+                return stopSingleOrchestratedTask(trace, 'Stopped from logs');
             }
 
             return false;
@@ -2025,6 +2063,10 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
         async cancelBackgroundTask(taskId: string): Promise<void> {
             orchestrator.cancelBackgroundTask(taskId, 'Cancelled from Agentic console');
             getAppStore()?.setBackgroundTasks(barrierCoordinator.listTasks());
+        },
+
+        bypassTurnBarriers(): boolean {
+            return orchestrator.bypassTurnBarriers();
         },
 
         async saveSettings(nextSettings: Settings): Promise<void> {
@@ -2558,6 +2600,322 @@ function setupHostUiContainers(appStore: AppStore): HostMountController {
     };
 }
 
+export interface RehydrateCapsulesDeps {
+    getSettings: () => Settings;
+    trajectoryStore: TrajectoryStore;
+    barrierCoordinator: BarrierCoordinator;
+    traceLogger: TraceLogger;
+    appStore: AppStore;
+    uiServices: AgenticUIServices;
+    isTakeoverActive: () => boolean;
+    chatMessages?: readonly unknown[];
+}
+
+export function rehydrateMessageCapsulesForHost(
+    deps: RehydrateCapsulesDeps,
+    explicitMessageId?: number,
+): void {
+    const chatMessages = deps.chatMessages ?? (Array.isArray(chat) ? chat : []);
+    if (typeof document === 'undefined' || !Array.isArray(chatMessages) || chatMessages.length === 0) {
+        return;
+    }
+
+    const {
+        trajectoryStore,
+        barrierCoordinator,
+        traceLogger,
+        appStore,
+        uiServices,
+        isTakeoverActive,
+    } = deps;
+    const currentSettings = deps.getSettings();
+
+    const indices: number[] =
+        explicitMessageId !== undefined
+            ? Number.isInteger(explicitMessageId)
+              && explicitMessageId >= 0
+              && explicitMessageId < chatMessages.length
+                ? [explicitMessageId]
+                : []
+            : chatMessages.map((_, idx) => idx);
+
+    const hasTargetCheckpoint = (target: MessageTarget): boolean =>
+        trajectoryStore
+            .listAgentIds()
+            .filter((id) => !id.startsWith('side:') && !id.startsWith('assistant:'))
+            .some((agentId) => trajectoryStore.getCheckpoint(target, agentId) !== undefined);
+
+    const autoHide = currentSettings.capsulePersistMode !== 'keep';
+    const isRunModeOff = currentSettings.runMode === 'off';
+    const allTraces = traceLogger.listTraces();
+
+    const clearAndRemoveCapsule = (capsule: AgenticCapsuleElement): void => {
+        capsule.setState({
+            status: 'idle',
+            stage: undefined,
+            stageDetail: undefined,
+            stageLabel: undefined,
+            waitingTasks: [],
+            failedTasks: [],
+            canResume: false,
+            interruptedReason: undefined,
+            errorMessage: '',
+            summary: '',
+            onResume: undefined,
+            onBypassWaiting: undefined,
+            onRetryFailed: undefined,
+        });
+        capsule.disconnectStore();
+        capsule.remove();
+    };
+
+    for (const messageId of indices) {
+        const rawMsg = chatMessages[messageId] as
+            | { is_user?: unknown; is_system?: unknown; swipe_id?: unknown }
+            | undefined;
+        if (!rawMsg || rawMsg.is_user || rawMsg.is_system) {
+            continue;
+        }
+
+        const mesElement = document.querySelector<HTMLElement>(
+            `#chat .mes[mesid="${messageId}"]`,
+        );
+        if (!mesElement) {
+            continue;
+        }
+
+        const swipeId =
+            typeof rawMsg.swipe_id === 'number'
+            && Number.isInteger(rawMsg.swipe_id)
+            && rawMsg.swipe_id >= 0
+                ? rawMsg.swipe_id
+                : 0;
+        const msgTarget: MessageTarget = { messageId, swipeId };
+
+        const interruptedCp = trajectoryStore.getInterruptedCheckpoint(msgTarget);
+        const matchingTasks = barrierCoordinator.listTasks({
+            target: msgTarget,
+        });
+        const activeTasks = matchingTasks.filter(
+            (task) => task.state === 'queued' || task.state === 'running',
+        );
+        const hasActiveTasks = activeTasks.length > 0;
+        const derived = deriveCapsuleTraceState(allTraces, msgTarget);
+        const unresolvedErroredTasks = deriveUnresolvedErroredBackgroundTasks(
+            matchingTasks,
+            derived.mainlineTraces,
+        );
+        const hasRunningTrace = derived.runningTraces.length > 0;
+        const hasUnresolvedErrors =
+            derived.unresolvedErrorTraces.length > 0 || unresolvedErroredTasks.length > 0;
+        const existingCapsule =
+            mesElement.querySelector<AgenticCapsuleElement>('agentic-capsule');
+
+        if (interruptedCp) {
+            const capsule =
+                existingCapsule
+                ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
+            placeAgenticCapsule(
+                mesElement,
+                capsule,
+                currentSettings.capsulePosition ?? 'bottom',
+            );
+            capsule.connectStore(appStore, msgTarget);
+            capsule.setState({
+                status: 'interrupted',
+                canResume: true,
+                interruptedReason: interruptedCp.reason,
+                stepCount: interruptedCp.priorToolSteps?.length ?? 0,
+                summary: '',
+                failedTasks: [],
+                errorMessage: interruptedCp.errorMessage ?? '',
+                onResume: () => uiServices.resumeTurn?.(msgTarget),
+                onRetryFailed: undefined,
+            });
+            continue;
+        }
+
+        if (hasActiveTasks) {
+            const capsule =
+                existingCapsule
+                ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
+            placeAgenticCapsule(
+                mesElement,
+                capsule,
+                currentSettings.capsulePosition ?? 'bottom',
+            );
+            capsule.connectStore(appStore, msgTarget);
+            capsule.setState({
+                status: 'background-running',
+                canResume: false,
+                interruptedReason: undefined,
+                failedTasks: [],
+                errorMessage: '',
+                summary: '',
+                onResume: undefined,
+                onRetryFailed: undefined,
+            });
+            continue;
+        }
+
+        if (hasUnresolvedErrors) {
+            const failedTasks: CapsuleFailedTaskSummary[] = [
+                ...derived.unresolvedErrorTraces.map((tr) => ({
+                    identityKey: getTraceTaskIdentityKeys(tr)[0] ?? `${tr.phase}::${tr.runId}`,
+                    label: resolveTraceTaskLabel(tr),
+                    error: tr.error,
+                    runId: tr.runId,
+                    taskId: tr.taskId,
+                    phase: tr.phase,
+                    triggerId: tr.triggerId,
+                })),
+                ...unresolvedErroredTasks.map((task) => ({
+                    identityKey: `${task.phase}::${task.agentProfileId || 'background'}::${task.taskId}`,
+                    label: task.label?.trim() || t('后台任务'),
+                    error: task.error,
+                    taskId: task.taskId,
+                    phase: task.phase,
+                })),
+            ];
+            const capsule =
+                existingCapsule
+                ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
+            placeAgenticCapsule(
+                mesElement,
+                capsule,
+                currentSettings.capsulePosition ?? 'bottom',
+            );
+            capsule.connectStore(appStore, msgTarget);
+            capsule.setState({
+                status: 'error',
+                stage: undefined,
+                stageDetail: undefined,
+                stageLabel: undefined,
+                waitingTasks: [],
+                canResume: false,
+                interruptedReason: undefined,
+                failedTasks,
+                errorMessage:
+                    failedTasks[0]?.error
+                    ?? derived.unresolvedErrorTraces[0]?.error
+                    ?? '',
+                summary: '',
+                onResume: undefined,
+                onBypassWaiting: undefined,
+                onRetryFailed: async () => {
+                    const latestDerived = deriveCapsuleTraceState(
+                        traceLogger.listTraces(),
+                        msgTarget,
+                    );
+                    const afterTurnTriggerIds = new Set<string>();
+                    const otherTraces: AgentRunTrace[] = [];
+                    for (const tr of latestDerived.unresolvedErrorTraces) {
+                        if (tr.phase === 'after_turn' && tr.triggerId) {
+                            for (const id of tr.triggerId
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean)) {
+                                afterTurnTriggerIds.add(id);
+                            }
+                        } else {
+                            otherTraces.push(tr);
+                        }
+                    }
+                    if (afterTurnTriggerIds.size > 0) {
+                        await uiServices.rerunAfterTurn(msgTarget, {
+                            triggerIds: Array.from(afterTurnTriggerIds),
+                            force: true,
+                        });
+                    }
+                    for (const tr of otherTraces) {
+                        if (uiServices.retryTrace) {
+                            await uiServices.retryTrace(tr);
+                        }
+                    }
+                    if (afterTurnTriggerIds.size === 0 && otherTraces.length === 0) {
+                        await uiServices.rerunAfterTurn(msgTarget, { force: true });
+                    }
+                    await appStore.refreshTraces().catch(() => {});
+                    rehydrateMessageCapsulesForHost(deps, messageId);
+                },
+            });
+            continue;
+        }
+
+        if (isRunModeOff && !hasRunningTrace) {
+            if (existingCapsule) {
+                clearAndRemoveCapsule(existingCapsule);
+            }
+            continue;
+        }
+
+        if (autoHide) {
+            if (existingCapsule) {
+                const existingState = existingCapsule.getState();
+                const keepExistingOnSameSwipe =
+                    existingState.messageId === messageId
+                    && existingState.swipeId === swipeId
+                    && (
+                        (existingState.status === 'error' && derived.mainlineTraces.length === 0)
+                        || (
+                            (isTakeoverActive() || hasRunningTrace)
+                            && (
+                                existingState.status === 'waiting'
+                                || existingState.status === 'retrieving'
+                                || existingState.status === 'streaming'
+                                || existingState.status === 'retrying'
+                            )
+                        )
+                    );
+                if (!keepExistingOnSameSwipe) {
+                    clearAndRemoveCapsule(existingCapsule);
+                }
+            }
+            continue;
+        }
+
+        if (
+            !isRunModeOff
+            && (hasTargetCheckpoint(msgTarget) || derived.completedTraces.length > 0)
+        ) {
+            const capsule =
+                existingCapsule
+                ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
+            placeAgenticCapsule(
+                mesElement,
+                capsule,
+                currentSettings.capsulePosition ?? 'bottom',
+            );
+            capsule.setState({
+                status: 'done',
+                canResume: false,
+                interruptedReason: undefined,
+                failedTasks: [],
+                errorMessage: '',
+                summary: '',
+                onResume: undefined,
+                onRetryFailed: undefined,
+            });
+            capsule.connectStore(appStore, msgTarget);
+        } else if (existingCapsule) {
+            const existingState = existingCapsule.getState();
+            const keepLiveTakeover =
+                existingState.messageId === messageId
+                && existingState.swipeId === swipeId
+                && (isTakeoverActive() || hasRunningTrace)
+                && (
+                    existingState.status === 'waiting'
+                    || existingState.status === 'retrieving'
+                    || existingState.status === 'streaming'
+                    || existingState.status === 'retrying'
+                );
+            if (!keepLiveTakeover) {
+                clearAndRemoveCapsule(existingCapsule);
+            }
+        }
+    }
+}
+
 if (typeof jQuery === 'function') {
 jQuery(async () => {
     try {
@@ -2572,6 +2930,7 @@ jQuery(async () => {
             appStore?: AppStore;
             interceptorHandle?: AgenticInterceptorHandle;
             companionHooksHandle?: CompanionHooksHandle;
+            rehydrateCapsules?: (explicitMessageId?: number) => void;
         } = {};
 
         const reportedCompatWarnings = new Set<string>();
@@ -2914,7 +3273,6 @@ jQuery(async () => {
         });
         await globalAssistant.load();
         const {
-            sessionStore: assistantSessionStore,
             runner: assistantRunner,
         } = globalAssistant;
 
@@ -2961,11 +3319,22 @@ jQuery(async () => {
         });
 
         const updateSettingsState = (next: Settings, persistDebounced = true): Settings => {
+            const prevRunMode = currentSettings.runMode;
+            const prevPersistMode = currentSettings.capsulePersistMode;
+            const prevPosition = currentSettings.capsulePosition;
             currentSettings = persistAgenticSettings(next, persistDebounced);
             regexPipeline.setRules(resolveActivePreset(currentSettings).regexRules);
             transport.setConnections(currentSettings.connections);
             if (currentSettings.runMode !== 'companion') {
                 runtimeRefs.companionHooksHandle?.clearSideBridgePrompt();
+            }
+            if (
+                runtimeRefs.rehydrateCapsules
+                && (currentSettings.runMode !== prevRunMode
+                    || currentSettings.capsulePersistMode !== prevPersistMode
+                    || currentSettings.capsulePosition !== prevPosition)
+            ) {
+                runtimeRefs.rehydrateCapsules();
             }
             return currentSettings;
         };
@@ -3053,9 +3422,14 @@ jQuery(async () => {
             dataCompactor,
             vfs,
             sideGen: sideGenApi,
-            abortSideGen: (reason = 'Stopped from logs') => {
-                rotateSideGenLifecycleAbort(reason);
-                sideGenService.abortAll(reason);
+            abortSideGen: (target, reason = 'Stopped from logs') => {
+                if (target?.runId && sideGenService.abortRun(target.runId, reason)) {
+                    return true;
+                }
+                if (target?.sessionId && sideGenService.abortSession(target.sessionId, reason)) {
+                    return true;
+                }
+                return false;
             },
             assistantRunner,
             assistantRuntime: wrappedAssistantRuntime,
@@ -3150,13 +3524,6 @@ jQuery(async () => {
             dataStore: store,
         });
 
-        // Persist global assistant trajectory updates whenever AssistantRunner notifies subscribers.
-        const unsubscribeAssistantPersist = assistantRunner.subscribe(() => {
-            if (globalAssistant.trajectoryStore.listAgentIds().length > 0) {
-                assistantSessionStore.persistTrajectories();
-            }
-        });
-
         let autoCompactInFlight = false;
         const runAutoStorageCompactionIfNeeded = async (): Promise<void> => {
             if (autoCompactInFlight || !currentSettings.storage.autoCompact) {
@@ -3209,6 +3576,14 @@ jQuery(async () => {
             ) {
                 trajectoryStore.saveToHost(bridge);
             }
+            if (
+                event.kind === 'trace_recorded'
+                && event.trace
+                && !event.trace.offMainlineKind
+                && event.trace.status !== 'running'
+            ) {
+                runtimeRefs.rehydrateCapsules?.(event.trace.target.messageId);
+            }
             if (event.kind === 'turn_completed') {
                 scheduleSideGenUiRefresh(event.target);
                 void runAutoStorageCompactionIfNeeded().catch(() => {
@@ -3238,167 +3613,20 @@ jQuery(async () => {
         };
 
         const rehydrateMessageCapsules = (explicitMessageId?: number): void => {
-            if (typeof document === 'undefined' || !Array.isArray(chat) || chat.length === 0) {
-                return;
-            }
-
-            const indices: number[] =
-                explicitMessageId !== undefined
-                    ? Number.isInteger(explicitMessageId)
-                      && explicitMessageId >= 0
-                      && explicitMessageId < chat.length
-                        ? [explicitMessageId]
-                        : []
-                    : chat.map((_, idx) => idx);
-
-            const hasTargetCheckpoint = (target: MessageTarget): boolean =>
-                trajectoryStore
-                    .listAgentIds()
-                    .filter((id) => !id.startsWith('side:') && !id.startsWith('assistant:'))
-                    .some((agentId) => trajectoryStore.getCheckpoint(target, agentId) !== undefined);
-
-            const autoHide = currentSettings.capsulePersistMode !== 'keep';
-
-            for (const messageId of indices) {
-                const rawMsg = chat[messageId] as
-                    | { is_user?: unknown; is_system?: unknown; swipe_id?: unknown }
-                    | undefined;
-                if (!rawMsg || rawMsg.is_user || rawMsg.is_system) {
-                    continue;
-                }
-
-                const mesElement = document.querySelector<HTMLElement>(
-                    `#chat .mes[mesid="${messageId}"]`,
-                );
-                if (!mesElement) {
-                    continue;
-                }
-
-                const swipeId =
-                    typeof rawMsg.swipe_id === 'number'
-                    && Number.isInteger(rawMsg.swipe_id)
-                    && rawMsg.swipe_id >= 0
-                        ? rawMsg.swipe_id
-                        : 0;
-                const msgTarget: MessageTarget = { messageId, swipeId };
-
-                const interruptedCp = trajectoryStore.getInterruptedCheckpoint(msgTarget);
-                const activeTasks = barrierCoordinator.listTasks({
-                    target: msgTarget,
-                    state: ['queued', 'running'],
-                });
-                const hasActiveTasks = activeTasks.length > 0;
-                const existingCapsule =
-                    mesElement.querySelector<AgenticCapsuleElement>('agentic-capsule');
-
-                if (interruptedCp) {
-                    const capsule =
-                        existingCapsule
-                        ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
-                    placeAgenticCapsule(
-                        mesElement,
-                        capsule,
-                        currentSettings.capsulePosition ?? 'bottom',
-                    );
-                    capsule.connectStore(appStore, msgTarget);
-                    capsule.setState({
-                        status: 'interrupted',
-                        canResume: true,
-                        interruptedReason: interruptedCp.reason,
-                        stepCount: interruptedCp.priorToolSteps?.length ?? 0,
-                        summary: '',
-                        errorMessage: interruptedCp.errorMessage ?? '',
-                        onResume: () => uiServices.resumeTurn?.(msgTarget),
-                    });
-                    continue;
-                }
-
-                if (hasActiveTasks) {
-                    const capsule =
-                        existingCapsule
-                        ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
-                    placeAgenticCapsule(
-                        mesElement,
-                        capsule,
-                        currentSettings.capsulePosition ?? 'bottom',
-                    );
-                    capsule.connectStore(appStore, msgTarget);
-                    capsule.setState({
-                        status: 'background-running',
-                        canResume: false,
-                        interruptedReason: undefined,
-                        errorMessage: '',
-                        summary: '',
-                        onResume: undefined,
-                    });
-                    continue;
-                }
-
-                if (autoHide) {
-                    if (existingCapsule) {
-                        const existingState = existingCapsule.getState();
-                        const keepExistingOnSameSwipe =
-                            existingState.messageId === messageId
-                            && existingState.swipeId === swipeId
-                            && (
-                                existingState.status === 'error'
-                                || (
-                                    interceptorHandle.isTakeoverActive()
-                                    && (
-                                        existingState.status === 'retrieving'
-                                        || existingState.status === 'streaming'
-                                        || existingState.status === 'retrying'
-                                    )
-                                )
-                            );
-                        if (!keepExistingOnSameSwipe) {
-                            existingCapsule.setState({
-                                status: 'idle',
-                                canResume: false,
-                                interruptedReason: undefined,
-                                errorMessage: '',
-                                summary: '',
-                                onResume: undefined,
-                            });
-                            existingCapsule.disconnectStore();
-                            existingCapsule.remove();
-                        }
-                    }
-                    continue;
-                }
-
-                if (currentSettings.runMode !== 'off' && hasTargetCheckpoint(msgTarget)) {
-                    const capsule =
-                        existingCapsule
-                        ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
-                    placeAgenticCapsule(
-                        mesElement,
-                        capsule,
-                        currentSettings.capsulePosition ?? 'bottom',
-                    );
-                    capsule.setState({
-                        status: 'done',
-                        canResume: false,
-                        interruptedReason: undefined,
-                        errorMessage: '',
-                        summary: '',
-                        onResume: undefined,
-                    });
-                    capsule.connectStore(appStore, msgTarget);
-                } else if (existingCapsule) {
-                    existingCapsule.setState({
-                        status: 'idle',
-                        canResume: false,
-                        interruptedReason: undefined,
-                        errorMessage: '',
-                        summary: '',
-                        onResume: undefined,
-                    });
-                    existingCapsule.disconnectStore();
-                    existingCapsule.remove();
-                }
-            }
+            rehydrateMessageCapsulesForHost(
+                {
+                    getSettings: () => currentSettings,
+                    trajectoryStore,
+                    barrierCoordinator,
+                    traceLogger,
+                    appStore,
+                    uiServices,
+                    isTakeoverActive: () => interceptorHandle.isTakeoverActive(),
+                },
+                explicitMessageId,
+            );
         };
+        runtimeRefs.rehydrateCapsules = rehydrateMessageCapsules;
 
         rehydrateMessageCapsules();
 
@@ -3414,7 +3642,7 @@ jQuery(async () => {
             invalidateHeadIndex();
             hydrateTrajectoryStore(trajectoryStore, TrajectoryStore.loadFromHost(bridge));
             sideGenService.onChatChanged({ reloadTrajectory: false });
-            await globalAssistant.load();
+            await globalAssistant.syncAfterChatChanged();
             syncActiveTargetFromChat();
             appStore?.setTraces(traceLogger.listTraces());
             appStore?.setBackgroundTasks(barrierCoordinator.listTasks());
@@ -3658,7 +3886,6 @@ jQuery(async () => {
             toolRegistry.clearSpillStore();
             rotateSideGenLifecycleAbort('unload');
             sideGenService.abortAll('unload');
-            unsubscribeAssistantPersist();
             companionHooksHandle.clearSideBridgePrompt();
             companionHooksHandle.dispose();
             sideGenSlashHandle.dispose();
@@ -3669,14 +3896,22 @@ jQuery(async () => {
 
         if (typeof window !== 'undefined') {
             window.addEventListener('beforeunload', (event) => {
-                if (bridge.hasPendingChatSave()) {
+                if (bridge.hasPendingChatSave() || Boolean(bridge.hasPendingExtensionSave?.())) {
+                    void bridge.flushExtensionData?.().catch(() => {});
                     event.preventDefault();
                     event.returnValue = '';
                     return;
                 }
                 disposeOffMainlineAndHost();
             });
-            window.addEventListener('pagehide', disposeOffMainlineAndHost, { once: true });
+            window.addEventListener(
+                'pagehide',
+                () => {
+                    void bridge.flushExtensionData?.().catch(() => {});
+                    disposeOffMainlineAndHost();
+                },
+                { once: true },
+            );
         }
 
         await runAutoStorageCompactionIfNeeded();

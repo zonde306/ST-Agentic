@@ -377,17 +377,20 @@ describe('Entry Wiring: createLiveUiServices & emitOffMainlineGenerationError', 
             },
         );
         await gateB.waitUntilWaiting();
-        // No taskId -> fallback matches target + agentProfileId
+        // No taskId and no active runId -> MUST NOT fall back to cancelling unrelated tasks on same target/agentProfileId
         expect(
             services.stopTrace!(
                 makeTrace({
+                    runId: 'run_unrelated_bg',
                     phase: 'after_turn',
                     agentProfileId: 'ag_fallback',
+                    status: 'running',
                 }),
             ),
-        ).toBe(true);
-        expect(handleB.getStatus().state).toBe('aborted');
+        ).toBe(false);
+        expect(handleB.getStatus().state).toBe('running');
         gateB.resolve();
+        await handleB.promise;
 
         expect(
             services.stopTrace!(
@@ -405,14 +408,19 @@ describe('Entry Wiring: createLiveUiServices & emitOffMainlineGenerationError', 
         expect(
             services.stopTrace!(
                 makeTrace({
+                    runId: 'side_run_42',
                     phase: 'maintenance',
                     offMainlineKind: 'sidegen_session',
+                    offMainlineSessionId: 's1',
                     agentProfileId: 'side:s1',
                     status: 'running',
                 }),
             ),
         ).toBe(true);
-        expect(abortSideGenSpy).toHaveBeenCalledWith('Stopped from logs');
+        expect(abortSideGenSpy).toHaveBeenCalledWith(
+            { runId: 'side_run_42', sessionId: 's1' },
+            'Stopped from logs',
+        );
 
         // 3. continueTrace: main_turn with checkpoint -> resumeTakeoverTurn(options); without checkpoint -> retryTakeoverTurn
         trajectoryStore.saveInterruptedCheckpoint({

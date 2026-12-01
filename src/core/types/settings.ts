@@ -42,6 +42,7 @@ export interface ApiConnection {
 
 export type PipelinePhase = 'before_turn' | 'main_turn' | 'after_turn' | 'maintenance';
 export type BarrierPolicy = 'turn' | 'self' | 'none';
+export type TriggerBarrierMode = BarrierPolicy;
 export type SessionMode = 'persistent' | 'ephemeral';
 
 export interface ScopedPermissions {
@@ -241,6 +242,8 @@ export interface Preset {
     customTools: CustomToolConfig[];
     files: Record<string, string>;
     wiRouterOverrides: Record<string, WICategory>;
+    /** Per-trigger barrier policy overrides keyed by `TriggerRule.id` (for both preset and scanned WI rules). */
+    triggerBarrierOverrides?: Record<string, TriggerBarrierMode>;
     builtinToolSettings?: Record<string, BuiltinToolConfig>;
     preprocessScript?: PresetMessageScript;
     postprocessScript?: PresetMessageScript;

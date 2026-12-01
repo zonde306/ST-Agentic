@@ -83,6 +83,29 @@ function barrierShortLabel(barrier: BarrierPolicy): string {
     return t('后台并行');
 }
 
+export function resolveEffectiveTriggerBarrier(
+    rule: Pick<TriggerRule, 'id' | 'barrier'>,
+    preset: Pick<Preset, 'triggerBarrierOverrides'>,
+): BarrierPolicy {
+    const override = preset.triggerBarrierOverrides?.[rule.id];
+    if (override === 'turn' || override === 'self' || override === 'none') {
+        return override;
+    }
+    return rule.barrier;
+}
+
+export function isNonBlockingBarrier(barrier: BarrierPolicy): boolean {
+    return barrier === 'self' || barrier === 'none';
+}
+
+function blockingStatusLabel(barrier: BarrierPolicy): string {
+    return isNonBlockingBarrier(barrier) ? t('不阻塞') : t('阻塞主生成');
+}
+
+function blockingStatusTone(barrier: BarrierPolicy): 'success' | 'warning' {
+    return isNonBlockingBarrier(barrier) ? 'success' : 'warning';
+}
+
 type PipelineListViewMode = 'all' | 'events_only' | 'by_event';
 
 interface TriggerEventOptionMeta {
@@ -280,16 +303,6 @@ export function inferRuleFromLoreEntry(
     };
 }
 
-function barrierTone(barrier: BarrierPolicy): 'error' | 'warning' | 'primary' {
-    if (barrier === 'turn') {
-        return 'error';
-    }
-    if (barrier === 'self') {
-        return 'warning';
-    }
-    return 'primary';
-}
-
 function conditionSummary(condition: TriggerCondition): string {
     switch (condition.type) {
         case 'interval':
@@ -310,8 +323,22 @@ type PipelineSelection =
     | { kind: 'scanned_wi'; vfsPath: string };
 
 type PipelineMasterEntry =
-    | { kind: 'preset_rule'; key: string; order: number; rule: TriggerRule }
-    | { kind: 'scanned_wi'; key: string; order: number; lore: ClassifiedLoreEntry; rule: TriggerRule };
+    | {
+        kind: 'preset_rule';
+        key: string;
+        order: number;
+        rule: TriggerRule;
+        effectiveBarrier: BarrierPolicy;
+    }
+    | {
+        kind: 'scanned_wi';
+        key: string;
+        order: number;
+        lore: ClassifiedLoreEntry;
+        rule: TriggerRule;
+        baseBarrier: BarrierPolicy;
+        effectiveBarrier: BarrierPolicy;
+    };
 
 interface PipelineMasterRuleButtonProps {
     entry: PipelineMasterEntry;
@@ -358,8 +385,11 @@ function PipelineMasterRuleButton({
                 <span class="ag-list-item-title">
                     #{r.order} · {r.label}
                 </span>
-                <Badge tone={barrierTone(r.barrier)} title={`barrier: ${r.barrier}`}>
-                    {barrierShortLabel(r.barrier)}
+                <Badge
+                    tone={blockingStatusTone(entry.effectiveBarrier)}
+                    title={`barrier: ${entry.effectiveBarrier} · ${barrierShortLabel(entry.effectiveBarrier)}`}
+                >
+                    {blockingStatusLabel(entry.effectiveBarrier)}
                 </Badge>
             </div>
             {events.length > 0 ? (
@@ -490,11 +520,24 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                 importedWorldUids.add(`${rule.sourceWorld}::${rule.sourceEntryUid}`);
             }
         }
+        const presetWithoutBarrierOverrides: Preset = activePreset.triggerBarrierOverrides
+            ? { ...activePreset, triggerBarrierOverrides: undefined }
+            : activePreset;
         return loreEntries
-            .map((entry) => ({
-                lore: entry,
-                inferred: inferRuleFromLoreEntry(entry, activePreset),
-            }))
+            .map((entry) => {
+                const baseInferred = inferRuleFromLoreEntry(entry, presetWithoutBarrierOverrides);
+                const effectiveBarrier = resolveEffectiveTriggerBarrier(baseInferred, activePreset);
+                const inferred =
+                    effectiveBarrier === baseInferred.barrier
+                        ? baseInferred
+                        : { ...baseInferred, barrier: effectiveBarrier };
+                return {
+                    lore: entry,
+                    baseBarrier: baseInferred.barrier,
+                    effectiveBarrier,
+                    inferred,
+                };
+            })
             .filter(({ lore, inferred }) => {
                 if (existingIds.has(inferred.id)) {
                     return false;
@@ -569,6 +612,90 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             ...preset,
             triggers: withUpdatedTrigger(preset.triggers, activePresetRule.id, updater),
         }));
+    };
+
+    const handleToggleNonBlocking = (
+        target:
+            | { kind: 'preset_rule'; rule: TriggerRule }
+            | { kind: 'scanned_wi'; rule: TriggerRule; baseBarrier: BarrierPolicy },
+        nonBlocking: boolean,
+    ) => {
+        if (target.kind === 'preset_rule') {
+            const nextBarrier: BarrierPolicy = nonBlocking ? 'self' : 'turn';
+            mutatePreset((preset) => {
+                const nextOverrides = preset.triggerBarrierOverrides
+                    ? { ...preset.triggerBarrierOverrides }
+                    : undefined;
+                if (nextOverrides && Object.hasOwn(nextOverrides, target.rule.id)) {
+                    delete nextOverrides[target.rule.id];
+                }
+                const nextPreset: Preset = {
+                    ...preset,
+                    triggers: withUpdatedTrigger(preset.triggers, target.rule.id, (item) => ({
+                        ...item,
+                        barrier: nextBarrier,
+                    })),
+                };
+                if (nextOverrides && Object.keys(nextOverrides).length > 0) {
+                    nextPreset.triggerBarrierOverrides = nextOverrides;
+                } else {
+                    delete nextPreset.triggerBarrierOverrides;
+                }
+                return nextPreset;
+            });
+        } else {
+            mutatePreset((preset) => {
+                const nextOverrides = { ...(preset.triggerBarrierOverrides ?? {}) };
+                if (nonBlocking) {
+                    if (isNonBlockingBarrier(target.baseBarrier)) {
+                        delete nextOverrides[target.rule.id];
+                    } else {
+                        nextOverrides[target.rule.id] = 'self';
+                    }
+                } else if (target.baseBarrier === 'turn') {
+                    delete nextOverrides[target.rule.id];
+                } else {
+                    nextOverrides[target.rule.id] = 'turn';
+                }
+                const nextPreset: Preset = { ...preset };
+                if (Object.keys(nextOverrides).length > 0) {
+                    nextPreset.triggerBarrierOverrides = nextOverrides;
+                } else {
+                    delete nextPreset.triggerBarrierOverrides;
+                }
+                return nextPreset;
+            });
+        }
+        store.pushToast(
+            nonBlocking
+                ? t('已将「{label}」设为不阻塞主生成', { label: target.rule.label })
+                : t('已将「{label}」设为阻塞主生成', { label: target.rule.label }),
+            'primary',
+        );
+    };
+
+    const handleSelectPresetBarrier = (ruleId: string, barrier: BarrierPolicy) => {
+        mutatePreset((preset) => {
+            const nextOverrides = preset.triggerBarrierOverrides
+                ? { ...preset.triggerBarrierOverrides }
+                : undefined;
+            if (nextOverrides && Object.hasOwn(nextOverrides, ruleId)) {
+                delete nextOverrides[ruleId];
+            }
+            const nextPreset: Preset = {
+                ...preset,
+                triggers: withUpdatedTrigger(preset.triggers, ruleId, (item) => ({
+                    ...item,
+                    barrier,
+                })),
+            };
+            if (nextOverrides && Object.keys(nextOverrides).length > 0) {
+                nextPreset.triggerBarrierOverrides = nextOverrides;
+            } else {
+                delete nextPreset.triggerBarrierOverrides;
+            }
+            return nextPreset;
+        });
     };
 
     const ruleResetKey = `${activePreset.id}:${activePresetRule?.id ?? ''}`;
@@ -719,10 +846,24 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
     };
 
     const handleImportScannedRule = (inferred: TriggerRule) => {
-        mutatePreset((preset) => ({
-            ...preset,
-            triggers: [...preset.triggers, inferred],
-        }));
+        mutatePreset((preset) => {
+            const nextOverrides = preset.triggerBarrierOverrides
+                ? { ...preset.triggerBarrierOverrides }
+                : undefined;
+            if (nextOverrides && Object.hasOwn(nextOverrides, inferred.id)) {
+                delete nextOverrides[inferred.id];
+            }
+            const nextPreset: Preset = {
+                ...preset,
+                triggers: [...preset.triggers, inferred],
+            };
+            if (nextOverrides && Object.keys(nextOverrides).length > 0) {
+                nextPreset.triggerBarrierOverrides = nextOverrides;
+            } else {
+                delete nextPreset.triggerBarrierOverrides;
+            }
+            return nextPreset;
+        });
         setSelection({ kind: 'preset_rule', ruleId: inferred.id });
         store.pushToast(t('已将世界书条目「{label}」导入预设以便编辑', { label: inferred.label }), 'success');
     };
@@ -738,10 +879,24 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
             confirmLabel: t('确认删除'),
             tone: 'danger',
             onConfirm: () => {
-                mutatePreset((preset) => ({
-                    ...preset,
-                    triggers: preset.triggers.filter((item) => item.id !== rule.id),
-                }));
+                mutatePreset((preset) => {
+                    const nextOverrides = preset.triggerBarrierOverrides
+                        ? { ...preset.triggerBarrierOverrides }
+                        : undefined;
+                    if (nextOverrides && Object.hasOwn(nextOverrides, rule.id)) {
+                        delete nextOverrides[rule.id];
+                    }
+                    const nextPreset: Preset = {
+                        ...preset,
+                        triggers: preset.triggers.filter((item) => item.id !== rule.id),
+                    };
+                    if (nextOverrides && Object.keys(nextOverrides).length > 0) {
+                        nextPreset.triggerBarrierOverrides = nextOverrides;
+                    } else {
+                        delete nextPreset.triggerBarrierOverrides;
+                    }
+                    return nextPreset;
+                });
                 setSelection(null);
                 setDetailOpen(false);
                 store.pushToast(t('已删除自动任务：{label}', { label: rule.label }), 'warning');
@@ -842,21 +997,26 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
     };
 
     const allMasterEntries = useMemo(() => {
-        const presetItems = activePreset.triggers.map((rule) => ({
-            kind: 'preset_rule' as const,
+        const presetItems: PipelineMasterEntry[] = activePreset.triggers.map((rule) => ({
+            kind: 'preset_rule',
             key: rule.id,
             order: rule.order,
             rule,
+            effectiveBarrier: resolveEffectiveTriggerBarrier(rule, activePreset),
         }));
-        const wiItems = scannedVirtualEntries.map(({ lore, inferred }) => ({
-            kind: 'scanned_wi' as const,
-            key: lore.vfsPath,
-            order: inferred.order,
-            lore,
-            rule: inferred,
-        }));
+        const wiItems: PipelineMasterEntry[] = scannedVirtualEntries.map(
+            ({ lore, inferred, baseBarrier, effectiveBarrier }) => ({
+                kind: 'scanned_wi',
+                key: lore.vfsPath,
+                order: inferred.order,
+                lore,
+                rule: inferred,
+                baseBarrier,
+                effectiveBarrier,
+            }),
+        );
         return [...presetItems, ...wiItems];
-    }, [activePreset.triggers, scannedVirtualEntries]);
+    }, [activePreset, scannedVirtualEntries]);
 
     const filteredMasterEntries = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
@@ -914,6 +1074,7 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         };
 
         const getContextMenu = (): ContextMenuDescriptor => {
+            const isNonBlocking = isNonBlockingBarrier(entry.effectiveBarrier);
             if (entry.kind === 'scanned_wi') {
                 return {
                     ariaLabel: t('世界书任务 {label} 操作菜单', { label: r.label }),
@@ -924,6 +1085,21 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             label: t('查看识别详情'),
                             icon: <IconEdit size={15} />,
                             onSelect: selectEntry,
+                        },
+                        {
+                            id: 'toggle-non-blocking',
+                            label: t('不阻塞主生成'),
+                            checked: isNonBlocking,
+                            onSelect: () => {
+                                handleToggleNonBlocking(
+                                    {
+                                        kind: 'scanned_wi',
+                                        rule: r,
+                                        baseBarrier: entry.baseBarrier,
+                                    },
+                                    !isNonBlocking,
+                                );
+                            },
                         },
                         {
                             id: 'import-preset',
@@ -1000,6 +1176,17 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                     ? t('已停用自动任务：{label}', { label: r.label })
                                     : t('已启用自动任务：{label}', { label: r.label }),
                                 'primary',
+                            );
+                        },
+                    },
+                    {
+                        id: 'toggle-non-blocking',
+                        label: t('不阻塞主生成'),
+                        checked: isNonBlocking,
+                        onSelect: () => {
+                            handleToggleNonBlocking(
+                                { kind: 'preset_rule', rule: r },
+                                !isNonBlocking,
                             );
                         },
                     },
@@ -1279,7 +1466,11 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         </div>
     );
 
-    const detailPane = activePresetRule ? (
+    const activePresetEffectiveBarrier: BarrierPolicy | undefined = activePresetRule
+        ? resolveEffectiveTriggerBarrier(activePresetRule, activePreset)
+        : undefined;
+
+    const detailPane = activePresetRule && activePresetEffectiveBarrier ? (
         <div class="ag-view-scroll ag-thin-scroll">
             <div class="ag-stack-v">
                 <Card
@@ -1287,10 +1478,10 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                         <span class="ag-row-wrap">
                             <span>{activePresetRule.label}</span>
                             <Badge
-                                tone={barrierTone(activePresetRule.barrier)}
-                                title={`barrier: ${activePresetRule.barrier}`}
+                                tone={blockingStatusTone(activePresetEffectiveBarrier)}
+                                title={`barrier: ${activePresetEffectiveBarrier} · ${barrierShortLabel(activePresetEffectiveBarrier)}`}
                             >
-                                {barrierShortLabel(activePresetRule.barrier)}
+                                {blockingStatusLabel(activePresetEffectiveBarrier)}
                             </Badge>
                             {activePresetRule.decorator ? (
                                 <Badge tone="primary" className="ag-mono">
@@ -1396,14 +1587,14 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 hint={t('barrier · 控制是否等待跑完再继续聊天，以及重复触发时的排队方式')}
                             >
                                 <SelectInput<BarrierPolicy>
-                                    value={activePresetRule.barrier}
+                                    value={activePresetEffectiveBarrier}
                                     options={[
                                         { value: 'turn', label: t('等待跑完再继续（防止数据冲突）') },
                                         { value: 'self', label: t('后台排队运行（不卡聊天，按顺序跑）') },
                                         { value: 'none', label: t('后台同时运行（不卡聊天，各自独立跑）') },
                                     ]}
                                     onChange={(barrier) =>
-                                        mutateActiveRule((r) => ({ ...r, barrier }))
+                                        handleSelectPresetBarrier(activePresetRule.id, barrier)
                                     }
                                 />
                             </FormField>
@@ -1454,6 +1645,20 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                     onChange={groupDraft.onChange}
                                 />
                             </FormField>
+                        </div>
+
+                        <div data-pipeline-nonblocking-control={activePresetRule.id}>
+                            <ToggleSwitch
+                                checked={isNonBlockingBarrier(activePresetEffectiveBarrier)}
+                                onChange={(nonBlocking) =>
+                                    handleToggleNonBlocking(
+                                        { kind: 'preset_rule', rule: activePresetRule },
+                                        nonBlocking,
+                                    )
+                                }
+                                label={t('不阻塞主生成')}
+                                description={t('开启后主回复生成无需等待此任务完成（也可在世界书中使用 @@nowait 标记）')}
+                            />
                         </div>
 
                         <FormField
@@ -1731,7 +1936,17 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
         <div class="ag-view-scroll ag-thin-scroll">
             <div class="ag-stack-v">
                 <Card
-                    title={activeScannedItem.inferred.label}
+                    title={
+                        <span class="ag-row-wrap">
+                            <span>{activeScannedItem.inferred.label}</span>
+                            <Badge
+                                tone={blockingStatusTone(activeScannedItem.effectiveBarrier)}
+                                title={`barrier: ${activeScannedItem.effectiveBarrier} · ${barrierShortLabel(activeScannedItem.effectiveBarrier)}`}
+                            >
+                                {blockingStatusLabel(activeScannedItem.effectiveBarrier)}
+                            </Badge>
+                        </span>
+                    }
                     subtitle={t('来自世界书：{path} (UID #{uid})', {
                         path: activeScannedItem.lore.vfsPath,
                         uid: activeScannedItem.lore.entry.uid,
@@ -1781,6 +1996,24 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                             {t('标记自动识别。点击右上角「导入到预设以便编辑」后，可在当前预设中调整其执行时机、运行方式、条件与智能体。')}
                         </div>
 
+                        <div data-pipeline-nonblocking-control={activeScannedItem.inferred.id}>
+                            <ToggleSwitch
+                                checked={isNonBlockingBarrier(activeScannedItem.effectiveBarrier)}
+                                onChange={(nonBlocking) =>
+                                    handleToggleNonBlocking(
+                                        {
+                                            kind: 'scanned_wi',
+                                            rule: activeScannedItem.inferred,
+                                            baseBarrier: activeScannedItem.baseBarrier,
+                                        },
+                                        nonBlocking,
+                                    )
+                                }
+                                label={t('不阻塞主生成')}
+                                description={t('直接覆写当前预设中此世界书任务的阻塞行为，无需克隆世界书正文（也支持 @@nowait 标记）')}
+                            />
+                        </div>
+
                         <div class="ag-row-wrap">
                             <Badge tone="primary">
                                 {t('时机：{phase}', {
@@ -1788,10 +2021,10 @@ export function PipelineView(props: Partial<ConsoleViewProps> = {}) {
                                 })}
                             </Badge>
                             <Badge
-                                tone={barrierTone(activeScannedItem.inferred.barrier)}
-                                title={`barrier: ${activeScannedItem.inferred.barrier}`}
+                                tone={blockingStatusTone(activeScannedItem.effectiveBarrier)}
+                                title={`barrier: ${activeScannedItem.effectiveBarrier} · ${barrierShortLabel(activeScannedItem.effectiveBarrier)}`}
                             >
-                                {barrierShortLabel(activeScannedItem.inferred.barrier)}
+                                {blockingStatusLabel(activeScannedItem.effectiveBarrier)}
                             </Badge>
                             <Badge tone="neutral">
                                 {t('顺序 #{order}', { order: activeScannedItem.inferred.order })}

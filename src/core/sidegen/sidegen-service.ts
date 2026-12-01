@@ -140,6 +140,8 @@ export interface SideGenServiceOptions {
 export type ScopedSideGenOnceOptions = SideGenOnceOptions & {
     /** Originating World Info lorebook name enabling same-lorebook (including private) `@@tool`s. */
     sourceWorld?: string;
+    /** Optional caller-assigned run ID for targeted single-run cancellation (`abortRun`). */
+    runId?: string;
 };
 
 export type ScopedCreateSideSessionOptions = CreateSideSessionOptions & {
@@ -150,6 +152,8 @@ export type ScopedCreateSideSessionOptions = CreateSideSessionOptions & {
 export type ScopedSideGenSendOptions = SideGenSendOptions & {
     /** Optional originating World Info lorebook name for this turn. */
     sourceWorld?: string;
+    /** Optional caller-assigned run ID for targeted single-run cancellation (`abortRun`). */
+    runId?: string;
 };
 
 export type ScopedSideSessionConfig = SideSessionConfig & {
@@ -578,6 +582,8 @@ export class SideGenService implements ToolSideGenApi {
 
     private serviceAbortController = new AbortController();
     private readonly inFlightControllers = new Set<AbortController>();
+    private readonly activeRunControllers = new Map<string, AbortController>();
+    private readonly activeSessionControllers = new Map<string, Set<AbortController>>();
     private readonly chatTailTransformCache = new Map<string, string>();
     private readonly sessionSourceWorlds = new Map<string, string>();
     private fallbackVfs?: VirtualFileSystem;
@@ -640,6 +646,68 @@ export class SideGenService implements ToolSideGenApi {
     }
 
     /**
+     * Abort a single in-flight SideGen request by its `runId` without affecting other runs.
+     */
+    abortRun(runId: string, reason?: string): boolean {
+        const trimmed = runId.trim();
+        if (!trimmed) {
+            return false;
+        }
+        const controller = this.activeRunControllers.get(trimmed);
+        if (!controller) {
+            return false;
+        }
+        this.activeRunControllers.delete(trimmed);
+        if (!controller.signal.aborted) {
+            controller.abort(createAbortError(reason ?? `SideGen run "${trimmed}" aborted`));
+        }
+        return true;
+    }
+
+    /**
+     * Abort all currently in-flight SideGen requests belonging to `sessionId` without
+     * affecting other sessions or `runOnce` calls.
+     */
+    abortSession(sessionId: string, reason?: string): boolean {
+        const trimmed = sessionId.trim();
+        if (!trimmed) {
+            return false;
+        }
+        const controllers = this.activeSessionControllers.get(trimmed);
+        if (!controllers || controllers.size === 0) {
+            return false;
+        }
+        let abortedAny = false;
+        const err = createAbortError(reason ?? `SideGen session "${trimmed}" aborted`);
+        for (const controller of Array.from(controllers)) {
+            if (!controller.signal.aborted) {
+                controller.abort(err);
+                abortedAny = true;
+            }
+        }
+        this.activeSessionControllers.delete(trimmed);
+        return abortedAny;
+    }
+
+    /** Check whether a specific SideGen `runId` is currently in-flight. */
+    isRunActive(runId: string): boolean {
+        const trimmed = runId.trim();
+        return trimmed.length > 0 && this.activeRunControllers.has(trimmed);
+    }
+
+    /** Check whether a specific SideGen `sessionId` currently has any in-flight request. */
+    isSessionActive(sessionId: string): boolean {
+        const trimmed = sessionId.trim();
+        const controllers = trimmed ? this.activeSessionControllers.get(trimmed) : undefined;
+        return Boolean(controllers && controllers.size > 0);
+    }
+
+    /** List all currently active SideGen `runId`s. */
+    listActiveRunIds(): string[] {
+        return Array.from(this.activeRunControllers.keys());
+    }
+
+    /**
      * Abort all currently in-flight SideGen requests (used on cancel, swipe, regenerate,
      * or chat switch) and rotate the service-level controller for future requests.
      */
@@ -651,6 +719,8 @@ export class SideGenService implements ToolSideGenApi {
             ctrl.abort(reason);
         }
         this.inFlightControllers.clear();
+        this.activeRunControllers.clear();
+        this.activeSessionControllers.clear();
     }
 
     /**
@@ -693,7 +763,8 @@ export class SideGenService implements ToolSideGenApi {
         const startedAt = this.nowFn();
         const startAnchor = this.resolveCurrentAnchor();
         const startMetadataRef = this.bridge.getMetadata();
-        const { signal, cleanup } = this.createLinkedSignal(opts.signal);
+        const runId = opts.runId?.trim() || this.generateIdFn();
+        const { signal, cleanup } = this.createLinkedSignal(opts.signal, { runId });
         const sourceWorld = opts.sourceWorld?.trim() || undefined;
 
         try {
@@ -769,6 +840,7 @@ export class SideGenService implements ToolSideGenApi {
 
             const durationMs = Math.max(0, Math.floor(this.nowFn() - startedAt));
             this.emitTrace({
+                runId,
                 kind: 'sidegen_once',
                 target: startAnchor,
                 connectionId,
@@ -887,7 +959,11 @@ export class SideGenService implements ToolSideGenApi {
         const startedAt = this.nowFn();
         const startAnchor = this.resolveCurrentAnchor();
         const startMetadataRef = this.bridge.getMetadata();
-        const { signal, cleanup } = this.createLinkedSignal(opts.signal);
+        const runId = opts.runId?.trim() || this.generateIdFn();
+        const { signal, cleanup } = this.createLinkedSignal(opts.signal, {
+            runId,
+            sessionId: session.id,
+        });
         const threadId = toSideThreadId(session.id);
         const sourceWorld =
             opts.sourceWorld?.trim()
@@ -1092,6 +1168,7 @@ export class SideGenService implements ToolSideGenApi {
 
             const durationMs = Math.max(0, Math.floor(this.nowFn() - startedAt));
             this.emitTrace({
+                runId,
                 kind: 'sidegen_session',
                 sessionId: updatedConfig.id,
                 target: startAnchor,
@@ -1147,7 +1224,11 @@ export class SideGenService implements ToolSideGenApi {
         const threadId = toSideThreadId(session.id);
         const startAnchor = this.resolveCurrentAnchor();
         const startMetadataRef = this.bridge.getMetadata();
-        const { signal, cleanup } = this.createLinkedSignal(undefined);
+        const runId = this.generateIdFn();
+        const { signal, cleanup } = this.createLinkedSignal(undefined, {
+            runId,
+            sessionId: session.id,
+        });
 
         try {
             const priorTranscript = this.sessionStore.getTranscript(session.id);
@@ -2673,13 +2754,30 @@ export class SideGenService implements ToolSideGenApi {
         }
     }
 
-    private createLinkedSignal(callerSignal?: AbortSignal): {
+    private createLinkedSignal(
+        callerSignal?: AbortSignal,
+        meta?: { runId?: string; sessionId?: string },
+    ): {
         signal: AbortSignal;
         cleanup: () => void;
     } {
         const controller = new AbortController();
         const serviceSignal = this.serviceAbortController.signal;
         this.inFlightControllers.add(controller);
+
+        const runId = meta?.runId?.trim();
+        const sessionId = meta?.sessionId?.trim();
+        if (runId) {
+            this.activeRunControllers.set(runId, controller);
+        }
+        if (sessionId) {
+            let bucket = this.activeSessionControllers.get(sessionId);
+            if (!bucket) {
+                bucket = new Set<AbortController>();
+                this.activeSessionControllers.set(sessionId, bucket);
+            }
+            bucket.add(controller);
+        }
 
         if (serviceSignal.aborted) {
             controller.abort(serviceSignal.reason);
@@ -2699,12 +2797,25 @@ export class SideGenService implements ToolSideGenApi {
             serviceSignal.removeEventListener('abort', onServiceAbort);
             callerSignal?.removeEventListener('abort', onCallerAbort);
             this.inFlightControllers.delete(controller);
+            if (runId && this.activeRunControllers.get(runId) === controller) {
+                this.activeRunControllers.delete(runId);
+            }
+            if (sessionId) {
+                const bucket = this.activeSessionControllers.get(sessionId);
+                if (bucket) {
+                    bucket.delete(controller);
+                    if (bucket.size === 0) {
+                        this.activeSessionControllers.delete(sessionId);
+                    }
+                }
+            }
         };
 
         return { signal: controller.signal, cleanup };
     }
 
     private emitTrace(params: {
+        runId?: string;
         kind: 'sidegen_once' | 'sidegen_session';
         sessionId?: string;
         target: MessageTarget;
@@ -2720,7 +2831,7 @@ export class SideGenService implements ToolSideGenApi {
             return;
         }
         this.onTraceFn({
-            runId: this.generateIdFn(),
+            runId: params.runId || this.generateIdFn(),
             target: { ...params.target },
             phase: 'maintenance',
             agentProfileId: params.sessionId ? toSideThreadId(params.sessionId) : 'sidegen:once',

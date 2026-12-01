@@ -82,10 +82,12 @@ import {
 } from '@/core/tools';
 import type {
     AgentProfile,
+    BackgroundTaskStatus,
     BarrierPolicy,
     CanonicalContentPart,
     CanonicalMessage,
     CanonicalToolCall,
+    GenerationStage,
     MessageTarget,
     PipelinePhase,
     Preset,
@@ -96,8 +98,10 @@ import type {
     ScopedPermissions,
     Settings,
     ToolStepLog,
+    TriggerBarrierMode,
     TriggerEventType,
     TriggerRule,
+    WaitingBarrierTaskInfo,
 } from '@/core/types';
 import { canonicalClone } from '@/core/utils';
 import { OUTPUT_FILE_PATH, VirtualFileSystem } from '@/core/vfs';
@@ -141,6 +145,22 @@ function mergePresetAndCompiledTriggers(
     return [...presetTriggers, ...filteredCompiled];
 }
 
+function applyTriggerBarrierOverrides(
+    rules: readonly TriggerRule[],
+    overrides?: Record<string, TriggerBarrierMode>,
+): TriggerRule[] {
+    if (!overrides || Object.keys(overrides).length === 0) {
+        return [...rules];
+    }
+    return rules.map((rule) => {
+        const override = overrides[rule.id];
+        if (override === 'turn' || override === 'self' || override === 'none') {
+            return rule.barrier === override ? rule : { ...rule, barrier: override };
+        }
+        return rule;
+    });
+}
+
 export interface PipelineOrchestratorDependencies {
     bridge: HostBridge;
     transport: LLMTransport;
@@ -180,25 +200,47 @@ export interface RunTurnInput {
     /** Optional explicit turn index for `'interval'` condition checks. */
     turnNumber?: number;
     signal?: AbortSignal;
+    /** Optional one-shot bypass signal that releases `awaitTurnBarriers()` without aborting background tasks. */
+    bypassBarrierSignal?: AbortSignal;
     stream?: boolean;
     onTextDelta?: (delta: string) => void;
     onOutputPreview?: (previewText: string) => void;
     onReasoningDelta?: (delta: string) => void;
     onToolStart?: (step: ToolStepLog) => void;
     onToolComplete?: (step: ToolStepLog) => void;
+    /** Invoked while waiting on prior `barrier === 'turn'` tasks (and with `[]` once unblocked). */
+    onWaitingBarriers?: (tasks: BackgroundTaskStatus[]) => void;
+    /** Invoked whenever fine-grained generation stage changes. */
+    onStageChanged?: (info: {
+        stage: GenerationStage;
+        stageDetail?: string;
+        round?: number;
+        waitingTasks?: WaitingBarrierTaskInfo[];
+    }) => void;
 }
+
+export type RunTurnOptions = RunTurnInput;
 
 export interface ResumeTurnInput {
     target: MessageTarget;
     /** When true and `previousRoundSnapshot` exists, roll back the last tool round and `/output.md` before retrying. */
     rollbackLastToolRound?: boolean;
     signal?: AbortSignal;
+    /** Optional one-shot bypass signal that releases `awaitTurnBarriers()` without aborting background tasks. */
+    bypassBarrierSignal?: AbortSignal;
     stream?: boolean;
     onTextDelta?: (delta: string) => void;
     onOutputPreview?: (previewText: string) => void;
     onReasoningDelta?: (delta: string) => void;
     onToolStart?: (step: ToolStepLog) => void;
     onToolComplete?: (step: ToolStepLog) => void;
+    onWaitingBarriers?: (tasks: BackgroundTaskStatus[]) => void;
+    onStageChanged?: (info: {
+        stage: GenerationStage;
+        stageDetail?: string;
+        round?: number;
+        waitingTasks?: WaitingBarrierTaskInfo[];
+    }) => void;
 }
 
 export interface ResumeTriggerTaskOptions {
@@ -271,6 +313,7 @@ export interface RunTurnResult {
     reasoningContent?: string;
     beforeTurnBrief?: string;
     beforeTurnResults: TriggerExecutionResult[];
+    beforeTurnTasks?: DispatchedTaskHandle<TriggerExecutionResult>[];
     mainRun: AgentRunResult;
     afterTurnTasks: DispatchedTaskHandle<TriggerExecutionResult>[];
     maintenanceTasks: DispatchedTaskHandle<WatermarkCompactionResult>[];
@@ -354,6 +397,7 @@ export class PipelineOrchestrator {
     private readonly summarizeChunk?: ChunkSummarizer;
     private readonly compactionOptions: Partial<CompactionOptions>;
     private readonly activeHostEventTypes = new Set<TriggerEventType>();
+    private scriptRunSequence = 0;
 
     constructor(deps: PipelineOrchestratorDependencies) {
         this.bridge = deps.bridge;
@@ -481,12 +525,15 @@ export class PipelineOrchestrator {
             return await this.resumeTurn({
                 target,
                 signal: turnSignal,
+                bypassBarrierSignal: input.bypassBarrierSignal,
                 stream: input.stream,
                 onTextDelta: input.onTextDelta,
                 onOutputPreview: input.onOutputPreview,
                 onReasoningDelta: input.onReasoningDelta,
                 onToolStart: input.onToolStart,
                 onToolComplete: input.onToolComplete,
+                onWaitingBarriers: input.onWaitingBarriers,
+                onStageChanged: input.onStageChanged,
             });
         }
 
@@ -530,7 +577,12 @@ export class PipelineOrchestrator {
             }
 
             // 2. [Barrier Check] Await pending prior `'turn'` barriers before entering `before_turn`
-            await this.barrierCoordinator.awaitTurnBarriers({ signal: turnSignal });
+            await this.awaitTurnBarriersWithEvents(target, {
+                signal: turnSignal,
+                bypassSignal: input.bypassBarrierSignal,
+                onWaitingBarriers: input.onWaitingBarriers,
+                onStageChanged: input.onStageChanged,
+            });
             throwIfAborted(turnSignal);
 
             // 3. Load lorebooks & compile @@ decorators once per turn
@@ -568,11 +620,35 @@ export class PipelineOrchestrator {
 
             // 4. [Phase 1: before_turn] (skipped on `'continue'`)
             const beforeTurnResults: TriggerExecutionResult[] = [];
+            let beforeTurnTasks: DispatchedTaskHandle<TriggerExecutionResult>[] = [];
             if (input.action !== 'continue') {
                 const beforeRules = env.allTriggers.filter(
                     (t) => t.phase === 'before_turn' && t.enabled && !isEventDrivenTriggerRule(t),
                 );
-                await this.executeOrderedSyncUnits(beforeRules, {
+                const blockingBeforeRules = beforeRules.filter((t) => t.barrier === 'turn');
+                const nonBlockingBeforeRules = beforeRules.filter((t) => t.barrier !== 'turn');
+
+                if (nonBlockingBeforeRules.length > 0) {
+                    beforeTurnTasks = await this.dispatchNonBlockingBeforeTurnUnits(
+                        nonBlockingBeforeRules,
+                        {
+                            target,
+                            turnNumber,
+                            userText: rawUserText,
+                            assistantText: '',
+                            preset,
+                            effectiveAgents: env.effectiveAgents,
+                            derivedAgentsByRuleId: env.derivedAgentsByRuleId,
+                            loreEntries: env.loreEntries,
+                            subAgents: env.subAgents,
+                            globalVarSchema: env.globalVarSchema,
+                            injectionSession,
+                            signal: turnSignal,
+                        },
+                    );
+                }
+
+                await this.executeOrderedSyncUnits(blockingBeforeRules, {
                     target,
                     turnNumber,
                     userText: rawUserText,
@@ -587,6 +663,7 @@ export class PipelineOrchestrator {
                     injectionSession,
                     signal: turnSignal,
                     resultsOut: beforeTurnResults,
+                    onStageChanged: input.onStageChanged,
                 });
             }
 
@@ -639,6 +716,7 @@ export class PipelineOrchestrator {
                 onReasoningDelta: input.onReasoningDelta,
                 onToolStart: input.onToolStart,
                 onToolComplete: input.onToolComplete,
+                onStageChanged: input.onStageChanged,
             });
             throwIfAborted(turnSignal);
 
@@ -659,6 +737,7 @@ export class PipelineOrchestrator {
                 deltaContent,
                 beforeTurnBrief,
                 beforeTurnResults,
+                beforeTurnTasks,
                 mainRun,
                 preset,
                 env,
@@ -741,7 +820,12 @@ export class PipelineOrchestrator {
         });
 
         try {
-            await this.barrierCoordinator.awaitTurnBarriers({ signal: turnSignal });
+            await this.awaitTurnBarriersWithEvents(target, {
+                signal: turnSignal,
+                bypassSignal: input.bypassBarrierSignal,
+                onWaitingBarriers: input.onWaitingBarriers,
+                onStageChanged: input.onStageChanged,
+            });
             throwIfAborted(turnSignal);
 
             const env = await this.compileTurnEnvironment(preset, turnSignal);
@@ -821,6 +905,7 @@ export class PipelineOrchestrator {
                 onReasoningDelta: input.onReasoningDelta,
                 onToolStart: input.onToolStart,
                 onToolComplete: input.onToolComplete,
+                onStageChanged: input.onStageChanged,
             });
             throwIfAborted(turnSignal);
 
@@ -886,6 +971,61 @@ export class PipelineOrchestrator {
         }
     }
 
+    private async awaitTurnBarriersWithEvents(
+        target: MessageTarget,
+        options: {
+            signal?: AbortSignal;
+            bypassSignal?: AbortSignal;
+            onWaitingBarriers?: (tasks: BackgroundTaskStatus[]) => void;
+            onStageChanged?: (info: {
+                stage: GenerationStage;
+                stageDetail?: string;
+                round?: number;
+                waitingTasks?: WaitingBarrierTaskInfo[];
+            }) => void;
+        },
+    ): Promise<void> {
+        await this.barrierCoordinator.awaitTurnBarriers({
+            signal: options.signal,
+            bypassSignal: options.bypassSignal,
+            onWaiting: (tasks) => {
+                const waitingTasks: WaitingBarrierTaskInfo[] = tasks.map((t) => ({
+                    taskId: t.taskId,
+                    label: t.label,
+                    phase: t.phase,
+                }));
+                const stageDetail =
+                    waitingTasks.length > 0
+                        ? waitingTasks.map((t) => t.label).join('、')
+                        : undefined;
+                this.traceLogger.emit({
+                    kind: 'waiting_barrier',
+                    target: { ...target },
+                    timestamp: Date.now(),
+                    stage: 'waiting_barrier',
+                    waitingTasks,
+                    ...(stageDetail ? { stageDetail } : {}),
+                });
+                if (waitingTasks.length > 0) {
+                    this.traceLogger.emit({
+                        kind: 'stage_changed',
+                        target: { ...target },
+                        timestamp: Date.now(),
+                        stage: 'waiting_barrier',
+                        waitingTasks,
+                        ...(stageDetail ? { stageDetail } : {}),
+                    });
+                    options.onStageChanged?.({
+                        stage: 'waiting_barrier',
+                        ...(stageDetail ? { stageDetail } : {}),
+                        waitingTasks,
+                    });
+                }
+                options.onWaitingBarriers?.(tasks);
+            },
+        });
+    }
+
     private loadParentStickyInjections(target: MessageTarget): SerializedPromptInjected | undefined {
         if (target.messageId <= 0) {
             return undefined;
@@ -931,7 +1071,10 @@ export class PipelineOrchestrator {
             ...compiled.derivedAgents,
             ...preset.agents,
         };
-        const allTriggers = mergePresetAndCompiledTriggers(preset.triggers, compiled.triggers);
+        const allTriggers = applyTriggerBarrierOverrides(
+            mergePresetAndCompiledTriggers(preset.triggers, compiled.triggers),
+            preset.triggerBarrierOverrides,
+        );
         const globalVarSchema = await racePromiseWithAbortSignal(
             this.compileGlobalVariableSchema(compiled.schemaEntries),
             signal,
@@ -1019,6 +1162,7 @@ export class PipelineOrchestrator {
         deltaContent: string;
         beforeTurnBrief?: string;
         beforeTurnResults: TriggerExecutionResult[];
+        beforeTurnTasks?: DispatchedTaskHandle<TriggerExecutionResult>[];
         mainRun: AgentRunResult;
         preset: Preset;
         env: {
@@ -1125,6 +1269,9 @@ export class PipelineOrchestrator {
                 ? { beforeTurnBrief: params.beforeTurnBrief }
                 : {}),
             beforeTurnResults: params.beforeTurnResults,
+            ...(params.beforeTurnTasks && params.beforeTurnTasks.length > 0
+                ? { beforeTurnTasks: params.beforeTurnTasks }
+                : {}),
             mainRun: params.mainRun,
             afterTurnTasks,
             maintenanceTasks,
@@ -1140,6 +1287,12 @@ export class PipelineOrchestrator {
         userText: string;
         turnNumber?: number;
         signal?: AbortSignal;
+        onStageChanged?: (info: {
+            stage: GenerationStage;
+            stageDetail?: string;
+            round?: number;
+            waitingTasks?: WaitingBarrierTaskInfo[];
+        }) => void;
     }): Promise<{ brief: string; results: TriggerExecutionResult[] }> {
         const target = freezeTarget(input.target);
         const turnSignal = input.signal ?? new AbortController().signal;
@@ -1152,13 +1305,32 @@ export class PipelineOrchestrator {
         const beforeRules = env.allTriggers.filter(
             (t) => t.phase === 'before_turn' && t.enabled && !isEventDrivenTriggerRule(t),
         );
+        const blockingBeforeRules = beforeRules.filter((t) => t.barrier === 'turn');
+        const nonBlockingBeforeRules = beforeRules.filter((t) => t.barrier !== 'turn');
         const parentSticky = this.loadParentStickyInjections(target);
         const injectionSession =
             this.bridge.createPromptInjectionSession?.(parentSticky)?.session
             ?? new LocalPromptInjectionSession(parentSticky);
 
+        if (nonBlockingBeforeRules.length > 0) {
+            await this.dispatchNonBlockingBeforeTurnUnits(nonBlockingBeforeRules, {
+                target,
+                turnNumber,
+                userText: input.userText,
+                assistantText: '',
+                preset,
+                effectiveAgents: env.effectiveAgents,
+                derivedAgentsByRuleId: env.derivedAgentsByRuleId,
+                loreEntries: env.loreEntries,
+                subAgents: env.subAgents,
+                globalVarSchema: env.globalVarSchema,
+                injectionSession,
+                signal: turnSignal,
+            });
+        }
+
         const results: TriggerExecutionResult[] = [];
-        await this.executeOrderedSyncUnits(beforeRules, {
+        await this.executeOrderedSyncUnits(blockingBeforeRules, {
             target,
             turnNumber,
             userText: input.userText,
@@ -1173,6 +1345,7 @@ export class PipelineOrchestrator {
             injectionSession,
             signal: turnSignal,
             resultsOut: results,
+            onStageChanged: input.onStageChanged,
         });
 
         const briefParts = results
@@ -1230,7 +1403,10 @@ export class PipelineOrchestrator {
             ...compiled.derivedAgents,
             ...preset.agents,
         };
-        const allTriggers = mergePresetAndCompiledTriggers(preset.triggers, compiled.triggers);
+        const allTriggers = applyTriggerBarrierOverrides(
+            mergePresetAndCompiledTriggers(preset.triggers, compiled.triggers),
+            preset.triggerBarrierOverrides,
+        );
         const globalVarSchema = await this.compileGlobalVariableSchema(compiled.schemaEntries);
 
         const { userText, assistantText } = this.readTurnExchangeText(target);
@@ -1252,6 +1428,14 @@ export class PipelineOrchestrator {
             ...(allowDisabled ? { force: true } : {}),
             signal: options.signal,
         });
+    }
+
+    /**
+     * Release any currently waiting `awaitTurnBarriers()` call in one shot without
+     * cancelling or aborting the underlying background tasks.
+     */
+    bypassTurnBarriers(): boolean {
+        return this.barrierCoordinator.bypassActiveTurnWaiters();
     }
 
     /** Cancel a single background task by ID and discard its uncommitted staged writes if unshared. */
@@ -1803,14 +1987,16 @@ export class PipelineOrchestrator {
                     break;
                 }
             } catch (error) {
-                if (isAbortError(error) || signal.aborted) {
+                if (signal.aborted) {
                     throw error;
                 }
                 const errMsg = error instanceof Error ? error.message : String(error);
-                console.warn(
-                    `[ST-Agentic] Event agent trigger "${rule.label}" (${eventType}) failed:`,
-                    error,
-                );
+                if (!isAbortError(error)) {
+                    console.warn(
+                        `[ST-Agentic] Event agent trigger "${rule.label}" (${eventType}) failed:`,
+                        error,
+                    );
+                }
                 results.push({
                     ruleId: rule.id,
                     label: rule.label,
@@ -2116,7 +2302,7 @@ export class PipelineOrchestrator {
                         toolSteps: runResult.toolSteps,
                     };
                 } catch (error) {
-                    if (isAbortError(error) || signal.aborted) {
+                    if (signal.aborted) {
                         throw error;
                     }
                     const errMsg = error instanceof Error ? error.message : String(error);
@@ -2226,7 +2412,7 @@ export class PipelineOrchestrator {
                             : {}),
                     };
                 } catch (error) {
-                    if (isAbortError(error) || signal.aborted) {
+                    if (signal.aborted) {
                         throw error;
                     }
                     const errMsg = error instanceof Error ? error.message : String(error);
@@ -2767,6 +2953,12 @@ export class PipelineOrchestrator {
             injectionSession?: PromptInjectionSession;
             signal: AbortSignal;
             resultsOut: TriggerExecutionResult[];
+            onStageChanged?: (info: {
+                stage: GenerationStage;
+                stageDetail?: string;
+                round?: number;
+                waitingTasks?: WaitingBarrierTaskInfo[];
+            }) => void;
         },
     ): Promise<void> {
         if (rules.length === 0) {
@@ -2804,24 +2996,64 @@ export class PipelineOrchestrator {
             }
 
             const units = groupTriggersRespectingPrivateTools(matchedRules, ctx.loreEntries);
+            const beforeLabels = units
+                .filter((u) => u.phase === 'before_turn')
+                .map((u) => u.label)
+                .filter(Boolean);
+            if (beforeLabels.length > 0) {
+                const stageDetail = beforeLabels.join('、');
+                this.traceLogger.emit({
+                    kind: 'stage_changed',
+                    target: { ...ctx.target },
+                    timestamp: Date.now(),
+                    phase: 'before_turn',
+                    stage: 'before_turn',
+                    stageDetail,
+                });
+                ctx.onStageChanged?.({ stage: 'before_turn', stageDetail });
+            }
+
             const batchResults = await Promise.all(
-                units.map((unit) =>
-                    this.executePreparedUnit(unit, {
-                        target: ctx.target,
-                        userText: ctx.userText,
-                        assistantText: ctx.assistantText,
-                        preset: ctx.preset,
-                        effectiveAgents: ctx.effectiveAgents,
-                        derivedAgentsByRuleId: ctx.derivedAgentsByRuleId,
-                        loreEntries: ctx.loreEntries,
-                        subAgents: ctx.subAgents,
-                        globalVarSchema: ctx.globalVarSchema,
-                        staged: ctx.staged,
-                        injectionSession: ctx.injectionSession,
-                        matchOverrides: mergeUnitMatchOverrides(unit.triggers, matchOverridesByRuleId),
-                        signal: ctx.signal,
-                    }),
-                ),
+                units.map(async (unit) => {
+                    try {
+                        return await this.executePreparedUnit(unit, {
+                            target: ctx.target,
+                            userText: ctx.userText,
+                            assistantText: ctx.assistantText,
+                            preset: ctx.preset,
+                            effectiveAgents: ctx.effectiveAgents,
+                            derivedAgentsByRuleId: ctx.derivedAgentsByRuleId,
+                            loreEntries: ctx.loreEntries,
+                            subAgents: ctx.subAgents,
+                            globalVarSchema: ctx.globalVarSchema,
+                            staged: ctx.staged,
+                            injectionSession: ctx.injectionSession,
+                            matchOverrides: mergeUnitMatchOverrides(
+                                unit.triggers,
+                                matchOverridesByRuleId,
+                            ),
+                            signal: ctx.signal,
+                        });
+                    } catch (error) {
+                        // Individual child trigger stopped via its own runId while parent turn is alive:
+                        // AgentRunner already recorded the child trace as 'aborted'; isolate from siblings & parent turn.
+                        if (isAbortError(error) && !ctx.signal.aborted) {
+                            return {
+                                unitId: unit.unitId,
+                                phase: unit.phase,
+                                target: ctx.target,
+                                kind: unit.kind,
+                                triggerIds: unit.triggers.map((t) => t.id),
+                                agentProfileId: unit.agentProfileId,
+                                output: '',
+                                skipped: true,
+                                warning:
+                                    error instanceof Error ? error.message : 'Trigger aborted',
+                            };
+                        }
+                        throw error;
+                    }
+                }),
             );
             for (const res of batchResults) {
                 if (res) {
@@ -2829,6 +3061,219 @@ export class PipelineOrchestrator {
                 }
             }
         }
+    }
+
+    private async dispatchNonBlockingBeforeTurnUnits(
+        rules: readonly TriggerRule[],
+        params: {
+            target: MessageTarget;
+            turnNumber: number;
+            userText: string;
+            assistantText: string;
+            preset: Preset;
+            effectiveAgents: Record<string, AgentProfile>;
+            derivedAgentsByRuleId: Record<string, AgentProfile>;
+            loreEntries: readonly RawLoreEntry[];
+            subAgents: readonly SubAgentDescriptor[];
+            globalVarSchema?: z.ZodTypeAny;
+            injectionSession?: PromptInjectionSession;
+            signal?: AbortSignal;
+        },
+    ): Promise<DispatchedTaskHandle<TriggerExecutionResult>[]> {
+        if (rules.length === 0) {
+            return [];
+        }
+
+        const orderBatches = groupRulesByOrder(rules);
+        const handles: DispatchedTaskHandle<TriggerExecutionResult>[] = [];
+        let prevBatchPromise: Promise<unknown> | undefined;
+
+        for (let batchIdx = 0; batchIdx < orderBatches.length; batchIdx += 1) {
+            const ruleBatch = orderBatches[batchIdx];
+            const waitBeforeBatch = batchIdx > 0 ? prevBatchPromise : undefined;
+            const batchAllPromises: Promise<unknown>[] = [];
+
+            const preMatchedRules: TriggerRule[] = [];
+            const preMatchOverridesByRuleId = new Map<string, Record<string, string>>();
+            const candidateRules: TriggerRule[] = [];
+
+            for (const rule of ruleBatch) {
+                if (!rule.enabled) {
+                    continue;
+                }
+                const isStateDependent =
+                    Boolean(waitBeforeBatch)
+                    && ((rule.ifConditions?.length ?? 0) > 0
+                        || rule.condition.type === 'js_predicate');
+                if (isStateDependent) {
+                    candidateRules.push(rule);
+                    continue;
+                }
+                const evalRes = await this.evaluateCondition(rule, {
+                    target: params.target,
+                    turnNumber: params.turnNumber,
+                    scanText: params.userText,
+                    signal: params.signal ?? new AbortController().signal,
+                    staged: false,
+                    injectionSession: params.injectionSession,
+                });
+                if (evalRes.matched) {
+                    preMatchedRules.push(rule);
+                    candidateRules.push(rule);
+                    if (evalRes.matchOverrides) {
+                        preMatchOverridesByRuleId.set(rule.id, evalRes.matchOverrides);
+                    }
+                }
+            }
+
+            if (candidateRules.length === 0) {
+                continue;
+            }
+
+            const units = groupTriggersRespectingPrivateTools(candidateRules, params.loreEntries);
+
+            for (const unit of units) {
+                const unitNeedsDeferredEval =
+                    Boolean(waitBeforeBatch)
+                    && unit.triggers.some(
+                        (r) =>
+                            (r.ifConditions?.length ?? 0) > 0
+                            || r.condition.type === 'js_predicate',
+                    );
+                const preUnitOverrides = mergeUnitMatchOverrides(
+                    unit.triggers,
+                    preMatchOverridesByRuleId,
+                );
+
+                const handle = this.barrierCoordinator.dispatch<TriggerExecutionResult>(
+                    {
+                        target: params.target,
+                        phase: 'before_turn',
+                        barrier: unit.barrier,
+                        agentProfileId: unit.agentProfileId,
+                        label: unit.label,
+                        ...(unit.targetPath ? { targetPath: unit.targetPath } : {}),
+                        ...(params.signal ? { signal: params.signal } : {}),
+                    },
+                    async (taskCtx) => {
+                        if (waitBeforeBatch) {
+                            taskCtx.setCurrentStep(`Waiting for prior batch (${unit.label})`);
+                            await racePromiseWithAbortSignal(
+                                waitBeforeBatch,
+                                taskCtx.signal,
+                                `${unit.label} aborted while waiting`,
+                            );
+                            throwIfAborted(taskCtx.signal);
+                        }
+
+                        let effectiveUnit = unit;
+                        let effectiveOverrides = preUnitOverrides;
+                        if (unitNeedsDeferredEval) {
+                            const matchedInUnit: TriggerRule[] = [];
+                            const deferredOverrides = new Map<string, Record<string, string>>();
+                            for (const rule of unit.triggers) {
+                                const evalRes = await this.evaluateCondition(rule, {
+                                    target: taskCtx.target,
+                                    turnNumber: params.turnNumber,
+                                    scanText: params.userText,
+                                    signal: taskCtx.signal,
+                                    staged: false,
+                                    injectionSession: params.injectionSession,
+                                });
+                                if (evalRes.matched) {
+                                    matchedInUnit.push(rule);
+                                    if (evalRes.matchOverrides) {
+                                        deferredOverrides.set(rule.id, evalRes.matchOverrides);
+                                    }
+                                }
+                            }
+                            if (matchedInUnit.length === 0) {
+                                return {
+                                    unitId: unit.unitId,
+                                    phase: 'before_turn',
+                                    target: taskCtx.target,
+                                    kind: unit.kind,
+                                    triggerIds: [],
+                                    agentProfileId: unit.agentProfileId,
+                                    output: '',
+                                    skipped: true,
+                                };
+                            }
+                            effectiveUnit =
+                                matchedInUnit.length === unit.triggers.length
+                                    ? unit
+                                    : groupTriggersRespectingPrivateTools(
+                                        matchedInUnit,
+                                        params.loreEntries,
+                                    )[0] ?? unit;
+                            effectiveOverrides = mergeUnitMatchOverrides(
+                                effectiveUnit.triggers,
+                                deferredOverrides,
+                            );
+                        }
+
+                        const unitTriggerIds = effectiveUnit.triggers.map((t) => t.id).join(',');
+                        taskCtx.setCurrentStep(
+                            effectiveUnit.kind === 'script'
+                                ? `Running script (${effectiveUnit.label})`
+                                : `Running ${effectiveUnit.agentProfileId}`,
+                        );
+
+                        try {
+                            const result = await this.executePreparedUnit(effectiveUnit, {
+                                target: taskCtx.target,
+                                userText: params.userText,
+                                assistantText: params.assistantText,
+                                preset: params.preset,
+                                effectiveAgents: params.effectiveAgents,
+                                derivedAgentsByRuleId: params.derivedAgentsByRuleId,
+                                loreEntries: params.loreEntries,
+                                subAgents: params.subAgents,
+                                globalVarSchema: params.globalVarSchema,
+                                staged: false,
+                                injectionSession: params.injectionSession,
+                                matchOverrides: effectiveOverrides,
+                                taskId: taskCtx.taskId,
+                                checkpointScope: {
+                                    phase: 'before_turn',
+                                    triggerId: unitTriggerIds,
+                                },
+                                onToolStart: (step) => {
+                                    taskCtx.setCurrentStep(
+                                        `${effectiveUnit.label} · ${step.toolName}`,
+                                    );
+                                },
+                                onRetrying: (info) => {
+                                    taskCtx.setCurrentStep(
+                                        `${effectiveUnit.label} · 自动重试 (${info.attempt}/${info.maxAttempts}): ${info.reason}`,
+                                    );
+                                },
+                                signal: taskCtx.signal,
+                            });
+                            throwIfAborted(taskCtx.signal);
+                            return result;
+                        } catch (error) {
+                            this.handleBackgroundTriggerFailure(error, {
+                                target: taskCtx.target,
+                                phase: 'before_turn',
+                                agentId: effectiveUnit.agentProfileId,
+                                triggerId: unitTriggerIds,
+                                signal: taskCtx.signal,
+                            });
+                            throw error;
+                        }
+                    },
+                );
+                batchAllPromises.push(handle.promise);
+                handles.push(handle);
+            }
+
+            if (batchAllPromises.length > 0) {
+                prevBatchPromise = Promise.allSettled(batchAllPromises);
+            }
+        }
+
+        return handles;
     }
 
     private async matchAfterTurnBatch(
@@ -2909,15 +3354,17 @@ export class PipelineOrchestrator {
         const scanText = params.assistantText || params.userText;
         const orderBatches = groupRulesByOrder(afterRules);
         const handles: DispatchedTaskHandle<TriggerExecutionResult>[] = [];
-        let prevTurnOrderPromise: Promise<unknown> | undefined;
-        let prevAnyOrderPromise: Promise<unknown> | undefined;
+        let prevBatchPromise: Promise<unknown> | undefined;
 
         for (let batchIdx = 0; batchIdx < orderBatches.length; batchIdx += 1) {
             const ruleBatch = orderBatches[batchIdx];
-            const batchHasIf = ruleBatch.some((r) => (r.ifConditions?.length ?? 0) > 0);
-            const waitBeforeBatch = prevTurnOrderPromise ?? (batchHasIf ? prevAnyOrderPromise : undefined);
+            const waitBeforeBatch = batchIdx > 0 ? prevBatchPromise : undefined;
+            const batchAllPromises: Promise<unknown>[] = [];
 
-            if (batchIdx === 0 || !waitBeforeBatch) {
+            let units: TriggerExecutionUnit[];
+            const preMatchOverridesByRuleId = new Map<string, Record<string, string>>();
+
+            if (!waitBeforeBatch) {
                 const { matchedRules, matchOverridesByRuleId } = await this.matchAfterTurnBatch(
                     ruleBatch,
                     {
@@ -2933,226 +3380,198 @@ export class PipelineOrchestrator {
                 if (matchedRules.length === 0) {
                     continue;
                 }
-
-                const units = groupTriggersRespectingPrivateTools(matchedRules, params.loreEntries, {
+                for (const [k, v] of matchOverridesByRuleId.entries()) {
+                    preMatchOverridesByRuleId.set(k, v);
+                }
+                units = groupTriggersRespectingPrivateTools(matchedRules, params.loreEntries, {
                     includeDisabled: allowDisabled,
                 });
-                const batchTurnPromises: Promise<unknown>[] = [];
-                const batchAllPromises: Promise<unknown>[] = [];
-
-                for (const unit of units) {
-                    const unitOverrides = mergeUnitMatchOverrides(
-                        unit.triggers,
-                        matchOverridesByRuleId,
-                    );
-                    const unitTriggerIds = unit.triggers.map((t) => t.id).join(',');
-                    const handle = this.barrierCoordinator.dispatch<TriggerExecutionResult>(
+            } else {
+                // Pre-filter non-state-dependent rules so unmatched static rules don't create ghost tasks,
+                // while deferring @@if / js_predicate evaluation until after `waitBeforeBatch` commits.
+                const candidateRules: TriggerRule[] = [];
+                const staticBatch: TriggerRule[] = [];
+                const dynamicRuleIds = new Set<string>();
+                for (const rule of ruleBatch) {
+                    const isStateDependent =
+                        (rule.ifConditions?.length ?? 0) > 0
+                        || rule.condition.type === 'js_predicate';
+                    if (isStateDependent) {
+                        dynamicRuleIds.add(rule.id);
+                    } else {
+                        staticBatch.push(rule);
+                    }
+                }
+                const staticMatchedIds = new Set<string>();
+                if (staticBatch.length > 0) {
+                    const { matchedRules, matchOverridesByRuleId } = await this.matchAfterTurnBatch(
+                        staticBatch,
                         {
                             target: params.target,
-                            phase: 'after_turn',
-                            barrier: unit.barrier,
-                            agentProfileId: unit.agentProfileId,
-                            label: unit.label,
-                            ...(unit.targetPath ? { targetPath: unit.targetPath } : {}),
-                        },
-                        async (taskCtx) => {
-                            taskCtx.setCurrentStep(
-                                unit.kind === 'script'
-                                    ? `Running script (${unit.label})`
-                                    : `Running ${unit.agentProfileId}`,
-                            );
-
-                            try {
-                                const result = await this.executePreparedUnit(unit, {
-                                    target: taskCtx.target,
-                                    userText: params.userText,
-                                    assistantText: params.assistantText,
-                                    preset: params.preset,
-                                    effectiveAgents: params.effectiveAgents,
-                                    derivedAgentsByRuleId: params.derivedAgentsByRuleId,
-                                    loreEntries: params.loreEntries,
-                                    subAgents: params.subAgents,
-                                    globalVarSchema: params.globalVarSchema,
-                                    staged: true,
-                                    injectionSession: params.injectionSession,
-                                    matchOverrides: unitOverrides,
-                                    taskId: taskCtx.taskId,
-                                    checkpointScope: {
-                                        phase: 'after_turn',
-                                        triggerId: unitTriggerIds,
-                                    },
-                                    onToolStart: (step) => {
-                                        taskCtx.setCurrentStep(`${unit.label} · ${step.toolName}`);
-                                    },
-                                    onRetrying: (info) => {
-                                        taskCtx.setCurrentStep(
-                                            `${unit.label} · 自动重试 (${info.attempt}/${info.maxAttempts}): ${info.reason}`,
-                                        );
-                                    },
-                                    signal: taskCtx.signal,
-                                });
-
-                                throwIfAborted(taskCtx.signal);
-                                this.store.commitStagedData(taskCtx.target);
-                                return result;
-                            } catch (error) {
-                                this.handleBackgroundTriggerFailure(error, {
-                                    target: taskCtx.target,
-                                    phase: 'after_turn',
-                                    agentId: unit.agentProfileId,
-                                    triggerId: unitTriggerIds,
-                                    signal: taskCtx.signal,
-                                });
-                                throw error;
-                            }
-                        },
-                    );
-                    batchAllPromises.push(handle.promise);
-                    if (unit.barrier === 'turn') {
-                        batchTurnPromises.push(handle.promise);
-                    }
-                    handles.push(handle);
-                }
-
-                if (batchAllPromises.length > 0) {
-                    prevAnyOrderPromise = Promise.allSettled(batchAllPromises);
-                }
-                if (batchTurnPromises.length > 0) {
-                    prevTurnOrderPromise = Promise.allSettled(batchTurnPromises);
-                }
-                continue;
-            }
-
-            // Subsequent order batch after a prior `turn` barrier: defer filtering & merging until
-            // the prior batch commits its variables/files so `@@if` sees the updated state.
-            const strictestBarrier = resolveStrictestBarrier(ruleBatch);
-            const batchOrder = ruleBatch[0]?.order ?? 1;
-            const handle = this.barrierCoordinator.dispatch<TriggerExecutionResult>(
-                {
-                    target: params.target,
-                    phase: 'after_turn',
-                    barrier: strictestBarrier,
-                    agentProfileId: 'after_turn_batch',
-                    label: `after_turn batch (order=${batchOrder})`,
-                },
-                async (taskCtx) => {
-                    await racePromiseWithAbortSignal(
-                        waitBeforeBatch,
-                        taskCtx.signal,
-                        `after_turn batch (order=${batchOrder}) aborted while waiting`,
-                    );
-                    throwIfAborted(taskCtx.signal);
-
-                    const { matchedRules, matchOverridesByRuleId } =
-                        await this.matchAfterTurnBatch(ruleBatch, {
-                            target: taskCtx.target,
                             turnNumber: params.turnNumber,
                             scanText,
-                            signal: taskCtx.signal,
+                            signal: params.signal ?? new AbortController().signal,
                             staged: false,
                             injectionSession: params.injectionSession,
                             onlyTriggerIds: params.onlyTriggerIds,
-                        });
-
-                    if (matchedRules.length === 0) {
-                        return {
-                            unitId: `batch:after:${batchOrder}`,
-                            phase: 'after_turn',
-                            target: taskCtx.target,
-                            kind: 'script',
-                            triggerIds: [],
-                            agentProfileId: 'after_turn_batch',
-                            output: '',
-                            skipped: true,
-                        };
+                        },
+                    );
+                    for (const rule of matchedRules) {
+                        staticMatchedIds.add(rule.id);
                     }
-
-                    const units = groupTriggersRespectingPrivateTools(
-                        matchedRules,
-                        params.loreEntries,
-                        { includeDisabled: allowDisabled },
-                    );
-                    taskCtx.setCurrentStep(
-                        units.length === 1
-                            ? `Running ${units[0].label}`
-                            : `Running ${units.length} after_turn units`,
-                    );
-
-                    const unitResults = await Promise.all(
-                        units.map(async (unit) => {
-                            const unitTriggerIds = unit.triggers.map((t) => t.id).join(',');
-                            try {
-                                return await this.executePreparedUnit(unit, {
-                                    target: taskCtx.target,
-                                    userText: params.userText,
-                                    assistantText: params.assistantText,
-                                    preset: params.preset,
-                                    effectiveAgents: params.effectiveAgents,
-                                    derivedAgentsByRuleId: params.derivedAgentsByRuleId,
-                                    loreEntries: params.loreEntries,
-                                    subAgents: params.subAgents,
-                                    globalVarSchema: params.globalVarSchema,
-                                    staged: true,
-                                    injectionSession: params.injectionSession,
-                                    matchOverrides: mergeUnitMatchOverrides(
-                                        unit.triggers,
-                                        matchOverridesByRuleId,
-                                    ),
-                                    taskId: taskCtx.taskId,
-                                    checkpointScope: {
-                                        phase: 'after_turn',
-                                        triggerId: unitTriggerIds,
-                                    },
-                                    onToolStart: (step) => {
-                                        taskCtx.setCurrentStep(`${unit.label} · ${step.toolName}`);
-                                    },
-                                    onRetrying: (info) => {
-                                        taskCtx.setCurrentStep(
-                                            `${unit.label} · 自动重试 (${info.attempt}/${info.maxAttempts}): ${info.reason}`,
-                                        );
-                                    },
-                                    signal: taskCtx.signal,
-                                });
-                            } catch (error) {
-                                this.handleBackgroundTriggerFailure(error, {
-                                    target: taskCtx.target,
-                                    phase: 'after_turn',
-                                    agentId: unit.agentProfileId,
-                                    triggerId: unitTriggerIds,
-                                    signal: taskCtx.signal,
-                                });
-                                throw error;
-                            }
-                        }),
-                    );
-
-                    throwIfAborted(taskCtx.signal);
-                    this.store.commitStagedData(taskCtx.target);
-
-                    const combinedOutput = unitResults
-                        .map((r) => r.output.trim())
-                        .filter(Boolean)
-                        .join('\n\n');
-                    const last = unitResults[unitResults.length - 1];
-                    return {
-                        unitId: `batch:after:${batchOrder}`,
-                        phase: 'after_turn',
-                        target: taskCtx.target,
-                        kind: last?.kind ?? 'agent',
-                        triggerIds: unitResults.flatMap((r) => r.triggerIds),
-                        agentProfileId: last?.agentProfileId ?? 'after_turn_batch',
-                        output: combinedOutput,
-                        ...(last?.agentResult ? { agentResult: last.agentResult } : {}),
-                    };
-                },
-            );
-
-            const handlePromise = Promise.allSettled([handle.promise]);
-            prevAnyOrderPromise = handlePromise;
-            if (strictestBarrier === 'turn') {
-                prevTurnOrderPromise = handlePromise;
+                    for (const [k, v] of matchOverridesByRuleId.entries()) {
+                        preMatchOverridesByRuleId.set(k, v);
+                    }
+                }
+                for (const rule of ruleBatch) {
+                    if (dynamicRuleIds.has(rule.id) || staticMatchedIds.has(rule.id)) {
+                        candidateRules.push(rule);
+                    }
+                }
+                if (candidateRules.length === 0) {
+                    continue;
+                }
+                units = groupTriggersRespectingPrivateTools(candidateRules, params.loreEntries, {
+                    includeDisabled: allowDisabled,
+                });
             }
-            handles.push(handle);
+
+            // Dispatch EVERY unit in EVERY order batch with its OWN independent `taskId` and `AbortController`
+            // so stopping a single task never cancels sibling units or subsequent order batches.
+            for (const unit of units) {
+                const unitNeedsDeferredEval =
+                    Boolean(waitBeforeBatch)
+                    && unit.triggers.some(
+                        (r) =>
+                            (r.ifConditions?.length ?? 0) > 0
+                            || r.condition.type === 'js_predicate',
+                    );
+                const preUnitOverrides = mergeUnitMatchOverrides(
+                    unit.triggers,
+                    preMatchOverridesByRuleId,
+                );
+
+                const handle = this.barrierCoordinator.dispatch<TriggerExecutionResult>(
+                    {
+                        target: params.target,
+                        phase: 'after_turn',
+                        barrier: unit.barrier,
+                        agentProfileId: unit.agentProfileId,
+                        label: unit.label,
+                        ...(unit.targetPath ? { targetPath: unit.targetPath } : {}),
+                        ...(params.signal ? { signal: params.signal } : {}),
+                    },
+                    async (taskCtx) => {
+                        if (waitBeforeBatch) {
+                            taskCtx.setCurrentStep(`Waiting for prior batch (${unit.label})`);
+                            await racePromiseWithAbortSignal(
+                                waitBeforeBatch,
+                                taskCtx.signal,
+                                `${unit.label} aborted while waiting`,
+                            );
+                            throwIfAborted(taskCtx.signal);
+                        }
+
+                        let effectiveUnit = unit;
+                        let effectiveOverrides = preUnitOverrides;
+                        if (unitNeedsDeferredEval) {
+                            const { matchedRules, matchOverridesByRuleId } =
+                                await this.matchAfterTurnBatch(unit.triggers, {
+                                    target: taskCtx.target,
+                                    turnNumber: params.turnNumber,
+                                    scanText,
+                                    signal: taskCtx.signal,
+                                    staged: false,
+                                    injectionSession: params.injectionSession,
+                                    onlyTriggerIds: params.onlyTriggerIds,
+                                });
+                            if (matchedRules.length === 0) {
+                                return {
+                                    unitId: unit.unitId,
+                                    phase: 'after_turn',
+                                    target: taskCtx.target,
+                                    kind: unit.kind,
+                                    triggerIds: [],
+                                    agentProfileId: unit.agentProfileId,
+                                    output: '',
+                                    skipped: true,
+                                };
+                            }
+                            effectiveUnit =
+                                matchedRules.length === unit.triggers.length
+                                    ? unit
+                                    : groupTriggersRespectingPrivateTools(
+                                        matchedRules,
+                                        params.loreEntries,
+                                        { includeDisabled: allowDisabled },
+                                    )[0] ?? unit;
+                            effectiveOverrides = mergeUnitMatchOverrides(
+                                effectiveUnit.triggers,
+                                matchOverridesByRuleId,
+                            );
+                        }
+
+                        const unitTriggerIds = effectiveUnit.triggers.map((t) => t.id).join(',');
+                        taskCtx.setCurrentStep(
+                            effectiveUnit.kind === 'script'
+                                ? `Running script (${effectiveUnit.label})`
+                                : `Running ${effectiveUnit.agentProfileId}`,
+                        );
+
+                        try {
+                            const result = await this.executePreparedUnit(effectiveUnit, {
+                                target: taskCtx.target,
+                                userText: params.userText,
+                                assistantText: params.assistantText,
+                                preset: params.preset,
+                                effectiveAgents: params.effectiveAgents,
+                                derivedAgentsByRuleId: params.derivedAgentsByRuleId,
+                                loreEntries: params.loreEntries,
+                                subAgents: params.subAgents,
+                                globalVarSchema: params.globalVarSchema,
+                                staged: true,
+                                injectionSession: params.injectionSession,
+                                matchOverrides: effectiveOverrides,
+                                taskId: taskCtx.taskId,
+                                checkpointScope: {
+                                    phase: 'after_turn',
+                                    triggerId: unitTriggerIds,
+                                },
+                                onToolStart: (step) => {
+                                    taskCtx.setCurrentStep(
+                                        `${effectiveUnit.label} · ${step.toolName}`,
+                                    );
+                                },
+                                onRetrying: (info) => {
+                                    taskCtx.setCurrentStep(
+                                        `${effectiveUnit.label} · 自动重试 (${info.attempt}/${info.maxAttempts}): ${info.reason}`,
+                                    );
+                                },
+                                signal: taskCtx.signal,
+                            });
+
+                            throwIfAborted(taskCtx.signal);
+                            this.store.commitStagedData(taskCtx.target);
+                            return result;
+                        } catch (error) {
+                            this.handleBackgroundTriggerFailure(error, {
+                                target: taskCtx.target,
+                                phase: 'after_turn',
+                                agentId: effectiveUnit.agentProfileId,
+                                triggerId: unitTriggerIds,
+                                signal: taskCtx.signal,
+                            });
+                            throw error;
+                        }
+                    },
+                );
+                batchAllPromises.push(handle.promise);
+                handles.push(handle);
+            }
+
+            if (batchAllPromises.length > 0) {
+                prevBatchPromise = Promise.allSettled(batchAllPromises);
+            }
         }
 
         return handles;
@@ -3361,9 +3780,12 @@ export class PipelineOrchestrator {
             preset: ctx.preset,
             env: {
                 ...envForHooks,
-                allTriggers: mergePresetAndCompiledTriggers(
-                    ctx.preset.triggers,
-                    this.decoratorCompiler.compile(ctx.loreEntries, { preset: ctx.preset }).triggers,
+                allTriggers: applyTriggerBarrierOverrides(
+                    mergePresetAndCompiledTriggers(
+                        ctx.preset.triggers,
+                        this.decoratorCompiler.compile(ctx.loreEntries, { preset: ctx.preset }).triggers,
+                    ),
+                    ctx.preset.triggerBarrierOverrides,
                 ),
             },
             injectionSession: ctx.injectionSession,
@@ -3450,7 +3872,8 @@ export class PipelineOrchestrator {
     ): Promise<TriggerExecutionResult> {
         const rule = unit.triggers[0];
         const startedAt = Date.now();
-        const runId = `script_${rule.id}_${ctx.target.messageId}_${ctx.target.swipeId}_${startedAt}`;
+        this.scriptRunSequence += 1;
+        const runId = `script_${rule.id}_${ctx.target.messageId}_${ctx.target.swipeId}_${startedAt}_${this.scriptRunSequence}`;
         const code = rule.scriptCode ?? rule.instructionTemplate ?? '';
         const isEjs = Boolean(rule.decorator && rule.decorator.includes('_ejs'));
 
@@ -3600,6 +4023,56 @@ export class PipelineOrchestrator {
                 );
             }
             throw error;
+        }
+
+        if (!skipped) {
+            const priorErroredTraces = this.traceLogger
+                .listTraces({
+                    messageId: ctx.target.messageId,
+                    swipeId: ctx.target.swipeId,
+                    phase: unit.phase,
+                    status: 'error',
+                })
+                .filter((tr) => !tr.offMainlineKind && tr.triggerId === rule.id);
+            if (priorErroredTraces.length > 0) {
+                const endedAt = Date.now();
+                const effectiveStartedAt = Math.max(
+                    startedAt,
+                    ...priorErroredTraces.map((tr) => tr.startedAt),
+                );
+                const conn = resolveConnection(this.settingsProvider(), 'inherit');
+                const lorebookNames = collectUnitLorebookNames([rule]);
+                const triggerSource = resolveUnitTriggerSource([rule], lorebookNames);
+                this.traceLogger.recordTrace(
+                    {
+                        runId,
+                        target: { ...ctx.target },
+                        phase: unit.phase,
+                        agentProfileId: rule.agentProfileId || 'script',
+                        agentName: rule.label,
+                        triggerId: rule.id,
+                        triggerLabel: rule.label,
+                        ...(triggerSource ? { triggerSource } : {}),
+                        ...(lorebookNames.length > 0 ? { lorebookNames } : {}),
+                        connectionId: conn.id,
+                        model: '0-token-script',
+                        status: 'completed',
+                        startedAt: effectiveStartedAt,
+                        endedAt: Math.max(endedAt, effectiveStartedAt),
+                        durationMs: Math.max(0, endedAt - startedAt),
+                        usage: {
+                            inputTokens: 0,
+                            cachedTokens: 0,
+                            outputTokens: 0,
+                            totalTokens: 0,
+                            cacheHitRate: 0,
+                        },
+                        toolSteps: [],
+                        ...(output.trim() ? { outputPreview: output.trim().slice(0, 240) } : {}),
+                    },
+                    true,
+                );
+            }
         }
 
         return {

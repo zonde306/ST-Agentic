@@ -88,6 +88,7 @@ export interface AgentRunTrace {
     triggerId?: string;
     triggerLabel?: string;
     triggerSource?: 'preset' | 'worldinfo';
+    isSubAgent?: boolean;
     lorebookNames?: string[];
     connectionId: string;
     model: string;
@@ -137,8 +138,28 @@ export interface BackgroundTaskStatus {
     error?: string;
 }
 
+export type GenerationStage =
+    | 'waiting_barrier'
+    | 'before_turn'
+    | 'waiting_response'
+    | 'waiting_tool_response'
+    | 'thinking'
+    | 'preparing_tools'
+    | 'executing_tools'
+    | 'waiting_subagent'
+    | 'streaming'
+    | 'retrying';
+
+export interface WaitingBarrierTaskInfo {
+    taskId: string;
+    label: string;
+    phase: PipelinePhase;
+}
+
 export type GenerationEventKind =
     | 'turn_started'
+    | 'waiting_barrier'
+    | 'stage_changed'
     | 'phase_started'
     | 'phase_completed'
     | 'tool_started'
@@ -170,6 +191,10 @@ export interface GenerationEventPayload {
     retryMaxAttempts?: number;
     retryDelayMs?: number;
     retryReason?: string;
+    waitingTasks?: WaitingBarrierTaskInfo[];
+    stage?: GenerationStage;
+    stageDetail?: string;
+    round?: number;
     toolStep?: ToolStepLog;
     task?: BackgroundTaskStatus;
     trace?: AgentRunTrace;

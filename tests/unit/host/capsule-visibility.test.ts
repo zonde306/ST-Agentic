@@ -150,13 +150,19 @@ vi.mock('@/host/st-author-bridge', () => ({
 
 import { createDefaultSettings } from '@/core/config';
 import type { PipelineOrchestrator } from '@/core/triggers';
-import type { BackgroundTaskStatus, Settings } from '@/core/types';
+import type { AgentRunTrace, BackgroundTaskStatus, Settings } from '@/core/types';
 import { setupCompanionHooks } from '@/host/companion-hooks';
 import type { STHostBridge } from '@/host/st-bridge';
-import { AgenticCapsuleElement } from '@/ui/capsule/AgenticCapsuleElement';
+import {
+    AgenticCapsuleElement,
+    deriveCapsuleTraceState,
+} from '@/ui/capsule/AgenticCapsuleElement';
 import { AppStore, createMockUIServices } from '@/ui/store';
 
-function makeTask(state: BackgroundTaskStatus['state']): BackgroundTaskStatus {
+function makeTask(
+    state: BackgroundTaskStatus['state'],
+    overrides: Partial<BackgroundTaskStatus> = {},
+): BackgroundTaskStatus {
     return {
         taskId: `task_${state}`,
         target: { messageId: 1, swipeId: 0 },
@@ -166,6 +172,26 @@ function makeTask(state: BackgroundTaskStatus['state']): BackgroundTaskStatus {
         label: 'Background Task',
         state,
         startedAt: Date.now(),
+        ...overrides,
+    };
+}
+
+function makeTrace(overrides: Partial<AgentRunTrace> = {}): AgentRunTrace {
+    return {
+        runId: `run_${Math.random().toString(36).slice(2, 9)}`,
+        target: { messageId: 1, swipeId: 0 },
+        phase: 'main_turn',
+        agentProfileId: 'main',
+        agentName: '主叙事',
+        connectionId: 'conn_1',
+        model: 'gpt-test',
+        status: 'completed',
+        startedAt: 1000,
+        endedAt: 1200,
+        durationMs: 200,
+        usage: { inputTokens: 100, cachedTokens: 80, outputTokens: 50 },
+        toolSteps: [],
+        ...overrides,
     };
 }
 
@@ -454,6 +480,236 @@ describe('Capsule auto-hide visibility and companion mount gating (#3)', () => {
             expect(capsule.getState().status).toBe('error');
             expect(capsule.hidden).toBe(false);
             expect(attrs.get('data-hidden')).toBe('false');
+        } finally {
+            disconnect();
+            store.dispose();
+        }
+    });
+
+    it('excludes off-mainline traces, hides on runMode=off, and resets aborted traces to idle without fake background tasks', async () => {
+        const store = new AppStore({
+            initialSettings: createDefaultSettings({
+                runMode: 'takeover',
+                capsulePersistMode: 'auto_hide',
+            }),
+            initialTraces: [
+                makeTrace({
+                    runId: 'run_ast_err',
+                    offMainlineKind: 'assistant',
+                    status: 'error',
+                    error: 'assistant boom',
+                }),
+                makeTrace({
+                    runId: 'run_side_once',
+                    offMainlineKind: 'sidegen_once',
+                    status: 'running',
+                }),
+                makeTrace({
+                    runId: 'run_side_sess',
+                    offMainlineKind: 'sidegen_session',
+                    status: 'completed',
+                }),
+            ],
+            initialBackgroundTasks: [],
+            services: createMockUIServices(),
+        });
+
+        const capsule = new AgenticCapsuleElement();
+        const attrs = attachFakeAttributes(capsule);
+        const disconnect = capsule.connectStore(store, { messageId: 1, swipeId: 0 });
+
+        try {
+            // 1. Off-mainline traces are completely excluded from mainline capsule derivation
+            expect(capsule.getState().status).toBe('idle');
+            expect(capsule.hidden).toBe(true);
+            expect(attrs.get('data-hidden')).toBe('true');
+
+            // 2. Aborted mainline trace clears stuck 'background-running'/'retrieving' to 'idle' (no fake placeholder task)
+            capsule.setState({ status: 'background-running' });
+            store.upsertTrace(
+                makeTrace({
+                    runId: 'run_aborted_1',
+                    phase: 'after_turn',
+                    triggerId: 'trig_abort',
+                    status: 'aborted',
+                    startedAt: 2000,
+                }),
+            );
+            expect(capsule.getState().status).toBe('idle');
+            expect(capsule.hidden).toBe(true);
+            expect(attrs.get('data-hidden')).toBe('true');
+            const activeTasks = (
+                capsule as unknown as { getActiveBackgroundTasks: () => BackgroundTaskStatus[] }
+            ).getActiveBackgroundTasks();
+            expect(activeTasks).toEqual([]);
+
+            // 3. Even in 'keep' mode, switching runMode to 'off' with no active tasks/errors hides capsule
+            await store.updateSettings((prev) => ({
+                ...prev,
+                capsulePersistMode: 'keep',
+            }));
+            store.upsertTrace(
+                makeTrace({
+                    runId: 'run_main_ok',
+                    phase: 'main_turn',
+                    status: 'completed',
+                    startedAt: 3000,
+                }),
+            );
+            expect(capsule.getState().status).toBe('done');
+            expect(capsule.hidden).toBe(false);
+
+            await store.setRunMode('off');
+            expect(capsule.getState().status).toBe('idle');
+            expect(capsule.hidden).toBe(true);
+            expect(attrs.get('data-hidden')).toBe('true');
+        } finally {
+            disconnect();
+            store.dispose();
+        }
+    });
+
+    it('keeps capsule visible on any task error under auto_hide and auto-hides only after ALL errored task identities succeed on retry', () => {
+        const store = new AppStore({
+            initialSettings: createDefaultSettings({
+                runMode: 'takeover',
+                capsulePersistMode: 'auto_hide',
+            }),
+            initialTraces: [],
+            initialBackgroundTasks: [],
+            services: createMockUIServices(),
+        });
+
+        const capsule = new AgenticCapsuleElement();
+        const attrs = attachFakeAttributes(capsule);
+        const disconnect = capsule.connectStore(store, { messageId: 1, swipeId: 0 });
+
+        try {
+            // Main turn succeeded -> auto-hidden under auto_hide
+            store.upsertTrace(
+                makeTrace({
+                    runId: 'run_main_1',
+                    phase: 'main_turn',
+                    status: 'completed',
+                    startedAt: 1000,
+                }),
+            );
+            expect(capsule.getState().status).toBe('done');
+            expect(capsule.hidden).toBe(true);
+
+            // Two after_turn triggers fail (with stale background task error entries too)
+            store.setBackgroundTasks([
+                makeTask('error', {
+                    taskId: 'bg_t1_err',
+                    agentProfileId: 'ag_stats',
+                    label: '数值更新',
+                    startedAt: 1100,
+                    error: 'HTTP 500',
+                }),
+                makeTask('error', {
+                    taskId: 'bg_t2_err',
+                    agentProfileId: 'ag_summary',
+                    label: '剧情总结',
+                    startedAt: 1150,
+                    error: 'Timeout',
+                }),
+            ]);
+            store.upsertTrace(
+                makeTrace({
+                    runId: 'run_t1_err',
+                    taskId: 'bg_t1_err',
+                    phase: 'after_turn',
+                    triggerId: 'trig_stats',
+                    triggerLabel: '数值更新',
+                    agentProfileId: 'ag_stats',
+                    status: 'error',
+                    error: 'HTTP 500',
+                    startedAt: 1100,
+                }),
+            );
+            store.upsertTrace(
+                makeTrace({
+                    runId: 'run_t2_err',
+                    taskId: 'bg_t2_err',
+                    phase: 'after_turn',
+                    triggerId: 'trig_summary',
+                    triggerLabel: '剧情总结',
+                    agentProfileId: 'ag_summary',
+                    status: 'error',
+                    error: 'Timeout',
+                    startedAt: 1150,
+                }),
+            );
+
+            // Capsule MUST stay visible in 'error' even though main_turn completed & persistMode='auto_hide'
+            expect(capsule.getState().status).toBe('error');
+            expect(capsule.hidden).toBe(false);
+            expect(attrs.get('data-hidden')).toBe('false');
+            expect(capsule.getState().failedTasks?.map((f) => f.label)).toEqual([
+                '剧情总结',
+                '数值更新',
+            ]);
+
+            // Retry ONLY trig_stats -> succeeds, but trig_summary is still unresolved -> MUST stay visible!
+            store.upsertTrace(
+                makeTrace({
+                    runId: 'run_t1_retry_ok',
+                    taskId: 'bg_t1_retry',
+                    phase: 'after_turn',
+                    triggerId: 'trig_stats',
+                    triggerLabel: '数值更新',
+                    agentProfileId: 'ag_stats',
+                    status: 'completed',
+                    startedAt: 2000,
+                }),
+            );
+            expect(capsule.getState().status).toBe('error');
+            expect(capsule.hidden).toBe(false);
+            expect(capsule.getState().failedTasks?.map((f) => f.label)).toEqual(['剧情总结']);
+
+            // Retry trig_summary -> succeeds (even while old bg_t1_err & bg_t2_err remain in backgroundTasks history!)
+            store.upsertTrace(
+                makeTrace({
+                    runId: 'run_t2_retry_ok',
+                    taskId: 'bg_t2_retry',
+                    phase: 'after_turn',
+                    triggerId: 'trig_summary',
+                    triggerLabel: '剧情总结',
+                    agentProfileId: 'ag_summary',
+                    status: 'completed',
+                    startedAt: 2500,
+                }),
+            );
+
+            // ALL errored task identities now have latest status 'completed' -> auto-hides!
+            expect(capsule.getState().status).toBe('done');
+            expect(capsule.getState().failedTasks).toEqual([]);
+            expect(capsule.hidden).toBe(true);
+            expect(attrs.get('data-hidden')).toBe('true');
+
+            // Verify deriveCapsuleTraceState handles grouped triggerIds cleanly too
+            const groupedDerived = deriveCapsuleTraceState(
+                [
+                    makeTrace({
+                        runId: 'g_retry_a',
+                        phase: 'after_turn',
+                        triggerId: 'g_a',
+                        status: 'completed',
+                        startedAt: 2000,
+                    }),
+                    makeTrace({
+                        runId: 'g_fail_ab',
+                        phase: 'after_turn',
+                        triggerId: 'g_a,g_b',
+                        status: 'error',
+                        startedAt: 1000,
+                    }),
+                ],
+                { messageId: 1, swipeId: 0 },
+            );
+            expect(groupedDerived.unresolvedErrorTraces.map((tr) => tr.runId)).toEqual([
+                'g_fail_ab',
+            ]);
         } finally {
             disconnect();
             store.dispose();

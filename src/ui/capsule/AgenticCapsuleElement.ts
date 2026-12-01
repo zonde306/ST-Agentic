@@ -1,4 +1,5 @@
 import type {
+    AgentRunTrace,
     BackgroundTaskStatus,
     CapsulePersistMode,
     CapsulePosition,
@@ -6,6 +7,7 @@ import type {
     GenerationEventPayload,
     InterruptedReason,
     MessageTarget,
+    PipelinePhase,
     ThemeMode,
 } from '@/core/types';
 import { subscribeLocale, t } from '@/ui/i18n';
@@ -19,6 +21,7 @@ import {
 
 export type CapsuleStatus =
     | 'idle'
+    | 'waiting'
     | 'retrieving'
     | 'streaming'
     | 'retrying'
@@ -26,6 +29,35 @@ export type CapsuleStatus =
     | 'background-running'
     | 'interrupted'
     | 'error';
+
+export type CapsuleStage =
+    | 'preparing'
+    | 'waiting_barrier'
+    | 'before_turn'
+    | 'waiting_response'
+    | 'waiting_tool_response'
+    | 'thinking'
+    | 'preparing_tools'
+    | 'executing_tools'
+    | 'waiting_subagent'
+    | 'streaming'
+    | 'retrying';
+
+export interface CapsuleWaitingTask {
+    taskId: string;
+    label: string;
+    phase?: PipelinePhase;
+}
+
+export interface CapsuleFailedTaskSummary {
+    identityKey: string;
+    label: string;
+    error?: string;
+    runId?: string;
+    taskId?: string;
+    phase: PipelinePhase;
+    triggerId?: string;
+}
 
 export interface CapsuleBadgeItem {
     label: string;
@@ -42,6 +74,11 @@ export interface AgenticCapsuleData {
     persistMode: CapsulePersistMode;
     theme: ThemeMode;
     status: CapsuleStatus;
+    stage?: CapsuleStage;
+    stageDetail?: string;
+    stageLabel?: string;
+    waitingTasks?: CapsuleWaitingTask[];
+    failedTasks?: CapsuleFailedTaskSummary[];
     summary: string;
     stepCount: number;
     cacheHitRate?: number;
@@ -59,6 +96,8 @@ export interface AgenticCapsuleData {
     onOpenConsole?: (tab: ConsoleTabId, deepLink: DeepLinkState) => void;
     onCancelTask?: (taskId: string) => void | Promise<void>;
     onResume?: () => void | Promise<void>;
+    onBypassWaiting?: () => void | Promise<void>;
+    onRetryFailed?: () => void | Promise<void>;
 }
 
 const CAPSULE_OBSERVED_ATTRIBUTES = [
@@ -69,6 +108,8 @@ const CAPSULE_OBSERVED_ATTRIBUTES = [
     'theme',
     'data-theme',
     'status',
+    'stage',
+    'stage-label',
     'summary',
     'step-count',
     'cache-hit-rate',
@@ -175,6 +216,7 @@ const CAPSULE_STYLES = `
     border-color: color-mix(in srgb, var(--cap-primary) 38%, var(--cap-border));
 }
 
+.cap-shell[data-status="waiting"],
 .cap-shell[data-status="interrupted"],
 .cap-shell[data-status="retrying"] {
     --cap-accent: var(--cap-warning);
@@ -226,6 +268,8 @@ const CAPSULE_STYLES = `
 .cap-open-btn:focus-visible,
 .cap-badge-btn:focus-visible,
 .cap-cancel-btn:focus-visible,
+.cap-bypass-btn:focus-visible,
+.cap-retry-btn:focus-visible,
 .cap-resume-btn:focus-visible,
 .cap-tasks-toggle:focus-visible {
     outline: 1.5px solid color-mix(in srgb, var(--cap-primary) 70%, transparent);
@@ -488,6 +532,8 @@ const CAPSULE_STYLES = `
     transform: rotate(180deg);
 }
 
+.cap-bypass-btn,
+.cap-retry-btn,
 .cap-resume-btn {
     flex-shrink: 0;
     min-width: 40px;
@@ -505,6 +551,16 @@ const CAPSULE_STYLES = `
     cursor: pointer;
 }
 
+.cap-bypass-btn {
+    color: var(--cap-primary);
+}
+
+.cap-retry-btn {
+    color: var(--cap-error);
+}
+
+.cap-bypass-pill,
+.cap-retry-pill,
 .cap-resume-pill {
     display: inline-flex;
     align-items: center;
@@ -517,10 +573,28 @@ const CAPSULE_STYLES = `
     transition: background-color 0.15s;
 }
 
+.cap-bypass-pill {
+    background: color-mix(in srgb, var(--cap-primary) 16%, transparent);
+}
+
+.cap-retry-pill {
+    background: color-mix(in srgb, var(--cap-error) 16%, transparent);
+}
+
+.cap-bypass-btn:hover:not(:disabled) .cap-bypass-pill {
+    background: color-mix(in srgb, var(--cap-primary) 26%, transparent);
+}
+
+.cap-retry-btn:hover:not(:disabled) .cap-retry-pill {
+    background: color-mix(in srgb, var(--cap-error) 26%, transparent);
+}
+
 .cap-resume-btn:hover:not(:disabled) .cap-resume-pill {
     background: color-mix(in srgb, var(--cap-warning) 26%, transparent);
 }
 
+.cap-bypass-btn:disabled,
+.cap-retry-btn:disabled,
 .cap-resume-btn:disabled {
     opacity: 0.6;
     cursor: wait;
@@ -833,6 +907,17 @@ function createStatusIconSvg(status: CapsuleStatus): SVGSVGElement {
         return svg;
     }
 
+    if (status === 'waiting') {
+        const circle = document.createElementNS(ns, 'circle');
+        circle.setAttribute('cx', '12');
+        circle.setAttribute('cy', '12');
+        circle.setAttribute('r', '9');
+        const hands = document.createElementNS(ns, 'polyline');
+        hands.setAttribute('points', '12 7 12 12 15.5 14');
+        svg.append(circle, hands);
+        return svg;
+    }
+
     if (status === 'done') {
         const poly = document.createElementNS(ns, 'polyline');
         poly.setAttribute('points', '20 6 9 17 4 12');
@@ -847,11 +932,216 @@ function createStatusIconSvg(status: CapsuleStatus): SVGSVGElement {
 }
 
 const RUNNING_STATUSES: ReadonlySet<CapsuleStatus> = new Set<CapsuleStatus>([
+    'waiting',
     'retrieving',
     'streaming',
     'retrying',
     'background-running',
 ]);
+
+const VALID_CAPSULE_STAGES: ReadonlySet<CapsuleStage> = new Set<CapsuleStage>([
+    'preparing',
+    'waiting_barrier',
+    'before_turn',
+    'waiting_response',
+    'waiting_tool_response',
+    'thinking',
+    'preparing_tools',
+    'executing_tools',
+    'waiting_subagent',
+    'streaming',
+    'retrying',
+]);
+
+const SUBAGENT_TOOL_NAMES = new Set([
+    'call_agent',
+    'sub_agent',
+    'run_subagent',
+    'dispatch_agent',
+]);
+
+export function isSubAgentToolName(toolName: string): boolean {
+    const normalized = toolName.trim().toLowerCase();
+    return SUBAGENT_TOOL_NAMES.has(normalized) || normalized.startsWith('delegate_agent_');
+}
+
+export function extractSubAgentDisplayLabel(toolName: string): string {
+    const trimmed = toolName.trim();
+    if (/^delegate_agent_/i.test(trimmed)) {
+        const stripped = trimmed.slice('delegate_agent_'.length).trim();
+        if (stripped) {
+            return stripped;
+        }
+    }
+    return trimmed;
+}
+
+export interface DerivedCapsuleTraceState {
+    mainlineTraces: AgentRunTrace[];
+    latestMainTrace: AgentRunTrace | null;
+    latestByIdentity: Map<string, AgentRunTrace>;
+    unresolvedErrorTraces: AgentRunTrace[];
+    interruptedTraces: AgentRunTrace[];
+    runningTraces: AgentRunTrace[];
+    completedTraces: AgentRunTrace[];
+    allAborted: boolean;
+}
+
+export function getTraceTaskIdentityKeys(trace: AgentRunTrace): string[] {
+    const triggerIds = (trace.triggerId ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+    if (triggerIds.length > 0) {
+        return Array.from(new Set(triggerIds))
+            .sort()
+            .map((id) => `${trace.phase}::${id}`);
+    }
+    if (trace.phase === 'main_turn' && !trace.isSubAgent) {
+        return ['main_turn::main'];
+    }
+    return [`${trace.phase}::${trace.agentProfileId?.trim() || 'main'}`];
+}
+
+export function resolveTraceTaskLabel(trace: AgentRunTrace): string {
+    const triggerLabel = trace.triggerLabel?.trim();
+    if (triggerLabel) {
+        return triggerLabel;
+    }
+    if (trace.phase === 'main_turn') {
+        return trace.agentName?.trim() || t('主回复');
+    }
+    return (
+        trace.agentName?.trim()
+        || trace.triggerId?.trim()
+        || trace.agentProfileId?.trim()
+        || t('后台任务')
+    );
+}
+
+/**
+ * Derive authoritative mainline capsule trace state for a `(messageId, swipeId)` branch:
+ * - Excludes off-mainline traces (`assistant`, `sidegen_once`, `sidegen_session`).
+ * - Groups traces by task identity (`phase::triggerId` or `phase::agentProfileId`).
+ * - Keeps the latest trace per task identity (`startedAt` desc, earlier array index wins ties).
+ * - Reports unresolved error traces so the capsule stays visible until every errored task
+ *   identity's latest run is no longer in `'error'`.
+ */
+export function deriveCapsuleTraceState(
+    traces: readonly AgentRunTrace[],
+    target: MessageTarget,
+): DerivedCapsuleTraceState {
+    const mainlineTraces = traces.filter(
+        (trace) =>
+            !trace.offMainlineKind
+            && trace.target.messageId === target.messageId
+            && trace.target.swipeId === target.swipeId,
+    );
+
+    const latestRecordByIdentity = new Map<string, { trace: AgentRunTrace; index: number }>();
+    let latestMainRecord: { trace: AgentRunTrace; index: number } | null = null;
+
+    for (let i = 0; i < mainlineTraces.length; i += 1) {
+        const trace = mainlineTraces[i];
+        if (trace.phase === 'main_turn' && !trace.isSubAgent) {
+            if (
+                !latestMainRecord
+                || trace.startedAt > latestMainRecord.trace.startedAt
+                || (trace.startedAt === latestMainRecord.trace.startedAt && i < latestMainRecord.index)
+            ) {
+                latestMainRecord = { trace, index: i };
+            }
+        }
+        for (const identityKey of getTraceTaskIdentityKeys(trace)) {
+            const prev = latestRecordByIdentity.get(identityKey);
+            if (
+                !prev
+                || trace.startedAt > prev.trace.startedAt
+                || (trace.startedAt === prev.trace.startedAt && i < prev.index)
+            ) {
+                latestRecordByIdentity.set(identityKey, { trace, index: i });
+            }
+        }
+    }
+
+    const latestByIdentity = new Map<string, AgentRunTrace>();
+    const uniqueLatestTraces: AgentRunTrace[] = [];
+    const seenRunIds = new Set<string>();
+    for (const [identityKey, entry] of latestRecordByIdentity.entries()) {
+        latestByIdentity.set(identityKey, entry.trace);
+        if (!seenRunIds.has(entry.trace.runId)) {
+            seenRunIds.add(entry.trace.runId);
+            uniqueLatestTraces.push(entry.trace);
+        }
+    }
+
+    const unresolvedErrorTraces = uniqueLatestTraces.filter((tr) => tr.status === 'error');
+    const interruptedTraces = uniqueLatestTraces.filter((tr) => tr.status === 'interrupted');
+    const runningTraces = uniqueLatestTraces.filter((tr) => tr.status === 'running');
+    const completedTraces = uniqueLatestTraces.filter((tr) => tr.status === 'completed');
+    const allAborted =
+        uniqueLatestTraces.length > 0
+        && uniqueLatestTraces.every((tr) => tr.status === 'aborted');
+
+    return {
+        mainlineTraces,
+        latestMainTrace: latestMainRecord?.trace ?? null,
+        latestByIdentity,
+        unresolvedErrorTraces,
+        interruptedTraces,
+        runningTraces,
+        completedTraces,
+        allAborted,
+    };
+}
+
+export function deriveUnresolvedErroredBackgroundTasks(
+    tasks: readonly BackgroundTaskStatus[],
+    mainlineTraces: readonly AgentRunTrace[],
+): BackgroundTaskStatus[] {
+    const tracedTaskIds = new Set<string>();
+    for (const tr of mainlineTraces) {
+        if (tr.taskId) {
+            tracedTaskIds.add(tr.taskId);
+        }
+    }
+
+    const latestTaskByIdentity = new Map<string, { task: BackgroundTaskStatus; index: number }>();
+    for (let i = 0; i < tasks.length; i += 1) {
+        const task = tasks[i];
+        if (tracedTaskIds.has(task.taskId)) {
+            // Governed authoritatively by its trace identity in `deriveCapsuleTraceState`.
+            continue;
+        }
+        const key = `${task.phase}::${task.agentProfileId || 'background'}::${task.label || ''}`;
+        const prev = latestTaskByIdentity.get(key);
+        if (
+            !prev
+            || task.startedAt > prev.task.startedAt
+            || (task.startedAt === prev.task.startedAt && i < prev.index)
+        ) {
+            latestTaskByIdentity.set(key, { task, index: i });
+        }
+    }
+
+    const unresolved: BackgroundTaskStatus[] = [];
+    for (const { task } of latestTaskByIdentity.values()) {
+        if (task.state !== 'error') {
+            continue;
+        }
+        const supersededByCompletedTrace = mainlineTraces.some(
+            (tr) =>
+                tr.status === 'completed'
+                && tr.phase === task.phase
+                && tr.agentProfileId === task.agentProfileId
+                && tr.startedAt >= task.startedAt,
+        );
+        if (!supersededByCompletedTrace) {
+            unresolved.push(task);
+        }
+    }
+    return unresolved;
+}
 
 const TASK_PANEL_ID = 'cap-task-panel';
 
@@ -897,6 +1187,157 @@ function joinMeta(parts: string[]): string {
     return parts.filter((p) => p.length > 0).join(' · ');
 }
 
+function formatWaitingHeadline(state: AgenticCapsuleData): string {
+    const waiting = state.waitingTasks ?? [];
+    if (waiting.length === 1) {
+        const label = waiting[0].label?.trim() || t('后台任务');
+        return t('等待上次任务完成 · {label}', { label });
+    }
+    if (waiting.length > 1) {
+        const firstLabel = waiting[0].label?.trim() || t('后台任务');
+        return t('等待上次任务完成 · {label} 等 {count} 项', {
+            label: firstLabel,
+            count: waiting.length,
+        });
+    }
+    if (state.stageLabel?.trim()) {
+        return state.stageLabel.trim();
+    }
+    if (state.currentStep?.trim()) {
+        return t('等待上次任务完成 · {label}', { label: state.currentStep.trim() });
+    }
+    return t('等待上次任务完成');
+}
+
+function normalizeLegacyStepLabel(rawStep: string | undefined): string {
+    const trimmed = rawStep?.trim() ?? '';
+    if (!trimmed) {
+        return '';
+    }
+    if (trimmed === 'Reasoning') {
+        return t('正在思考');
+    }
+    if (trimmed === 'Streaming response' || trimmed === 'Writing /output.md') {
+        return t('正在生成回复');
+    }
+    if (
+        trimmed === 'Starting turn'
+        || trimmed === 'Preparing context'
+        || trimmed === 'Preparing turn context'
+        || trimmed === 'Takeover · Preparing prompt & tools...'
+    ) {
+        return t('正在准备请求...');
+    }
+    if (trimmed === 'Resuming turn') {
+        return t('正在恢复生成...');
+    }
+    if (trimmed === 'Retrying turn') {
+        return t('正在重新生成...');
+    }
+    const toolMatch = /^Tool:\s*(.+)$/i.exec(trimmed);
+    if (toolMatch) {
+        const toolName = toolMatch[1].trim();
+        if (isSubAgentToolName(toolName)) {
+            return t('等待子任务完成 · {label}', { label: extractSubAgentDisplayLabel(toolName) });
+        }
+        return t('正在执行工具 · {tool}', { tool: toolName });
+    }
+    if (/^Finished:\s*(.+)$/i.test(trimmed)) {
+        return t('等待工具调用响应');
+    }
+    if (/^Background tasks running$/i.test(trimmed) || /^\d+\s+background tasks?$/i.test(trimmed)) {
+        return t('正在处理后台任务');
+    }
+    return trimmed;
+}
+
+function formatStageHeadline(state: AgenticCapsuleData): string | null {
+    if (state.stageLabel?.trim()) {
+        return state.stageLabel.trim();
+    }
+    const explicitDetail = state.stageDetail?.trim();
+    const rawDetail = explicitDetail !== undefined ? explicitDetail : (state.currentStep?.trim() ?? '');
+    switch (state.stage) {
+        case 'preparing':
+            return rawDetail && rawDetail !== 'Preparing context' && rawDetail !== 'Preparing turn context' && rawDetail !== 'Starting turn'
+                ? normalizeLegacyStepLabel(rawDetail)
+                : t('正在准备请求...');
+        case 'waiting_barrier':
+            return formatWaitingHeadline(state);
+        case 'before_turn': {
+            if (!rawDetail) {
+                return t('正在执行前置任务');
+            }
+            const prefix = t('正在执行前置任务');
+            if (explicitDetail === undefined && rawDetail.startsWith(prefix)) {
+                return rawDetail;
+            }
+            return t('正在执行前置任务 · {label}', { label: rawDetail });
+        }
+        case 'waiting_response':
+            return t('等待响应');
+        case 'waiting_tool_response':
+            return t('等待工具调用响应');
+        case 'thinking':
+            return t('正在思考');
+        case 'preparing_tools': {
+            if (!rawDetail) {
+                return t('正在准备工具调用');
+            }
+            const prefix = t('正在准备工具调用');
+            if (explicitDetail === undefined && rawDetail.startsWith(prefix)) {
+                return rawDetail;
+            }
+            return t('正在准备工具调用 · {tool}', { tool: rawDetail });
+        }
+        case 'executing_tools': {
+            if (!rawDetail) {
+                return t('正在执行工具');
+            }
+            const prefix = t('正在执行工具');
+            if (explicitDetail === undefined && rawDetail.startsWith(prefix)) {
+                return rawDetail;
+            }
+            if (isSubAgentToolName(rawDetail)) {
+                return t('等待子任务完成 · {label}', {
+                    label: extractSubAgentDisplayLabel(rawDetail),
+                });
+            }
+            return t('正在执行工具 · {tool}', { tool: rawDetail });
+        }
+        case 'waiting_subagent': {
+            if (!rawDetail) {
+                return t('等待子任务完成');
+            }
+            const prefix = t('等待子任务完成');
+            if (explicitDetail === undefined && rawDetail.startsWith(prefix)) {
+                return rawDetail;
+            }
+            return t('等待子任务完成 · {label}', {
+                label: extractSubAgentDisplayLabel(rawDetail),
+            });
+        }
+        case 'streaming':
+            return t('正在生成回复');
+        case 'retrying': {
+            const attempt = state.retryAttempt ?? 1;
+            const maxAttempts = state.retryMaxAttempts;
+            return typeof maxAttempts === 'number' && maxAttempts > 0
+                ? t('响应异常，正在重试 ({attempt}/{max})', { attempt, max: maxAttempts })
+                : t('响应异常，正在重试 ({attempt})', { attempt });
+        }
+        default:
+            return null;
+    }
+}
+
+function isMaxToolRoundsErrorText(errorMessage: string | undefined): boolean {
+    if (!errorMessage) {
+        return false;
+    }
+    return /max[_ ]?tool[_ ]?rounds|工具调用.*上限/i.test(errorMessage);
+}
+
 function buildSummaryParts(state: AgenticCapsuleData): CapsuleSummaryParts {
     const custom = state.summary.trim();
     if (custom) {
@@ -913,48 +1354,126 @@ function buildSummaryParts(state: AgenticCapsuleData): CapsuleSummaryParts {
     const cache = hitText ? t('缓存 {rate}', { rate: hitText }) : '';
 
     switch (state.status) {
-        case 'retrieving':
-            return state.currentStep
-                ? { main: t('正在检索 {step}', { step: state.currentStep }), meta: '' }
-                : {
-                    main: t('正在检索资料'),
-                    meta: t('第 {step} 步', { step: Math.max(1, state.stepCount) }),
-                };
-        case 'streaming':
-            return { main: t('正在生成正文'), meta: joinMeta([steps, cache]) };
+        case 'waiting':
+            return { main: formatWaitingHeadline(state), meta: '' };
+        case 'retrieving': {
+            const stageHeadline = formatStageHeadline(state);
+            if (stageHeadline) {
+                return { main: stageHeadline, meta: '' };
+            }
+            const stepLabel = normalizeLegacyStepLabel(state.currentStep);
+            if (stepLabel) {
+                return { main: stepLabel, meta: '' };
+            }
+            return {
+                main: t('正在准备请求...'),
+                meta: state.stepCount > 0 ? t('第 {step} 步', { step: state.stepCount }) : '',
+            };
+        }
+        case 'streaming': {
+            const stageHeadline = formatStageHeadline(state);
+            if (stageHeadline) {
+                return { main: stageHeadline, meta: joinMeta([steps, cache]) };
+            }
+            if (state.currentStep?.trim() === 'Reasoning') {
+                return { main: t('正在思考'), meta: joinMeta([steps, cache]) };
+            }
+            return { main: t('正在生成回复'), meta: joinMeta([steps, cache]) };
+        }
         case 'retrying': {
             const attempt = state.retryAttempt ?? 1;
             const maxAttempts = state.retryMaxAttempts;
             const main =
                 typeof maxAttempts === 'number' && maxAttempts > 0
-                    ? t('自动重试 {attempt}/{max}', { attempt, max: maxAttempts })
-                    : t('自动重试 {attempt}', { attempt });
+                    ? t('响应异常，正在重试 ({attempt}/{max})', { attempt, max: maxAttempts })
+                    : t('响应异常，正在重试 ({attempt})', { attempt });
             return {
                 main,
-                meta: state.retryReason?.trim() || t('网络/模型异常'),
+                meta: state.retryReason?.trim() || '',
             };
         }
-        case 'background-running':
-            return { main: t('后台任务运行中'), meta: joinMeta([steps, cache]) };
+        case 'background-running': {
+            const activeTasks = state.backgroundTasks.filter(
+                (task) => task.state === 'running' || task.state === 'queued',
+            );
+            if (activeTasks.length === 1) {
+                return {
+                    main: t('正在处理后台任务 · {label}', {
+                        label: activeTasks[0].label?.trim() || t('后台任务'),
+                    }),
+                    meta: joinMeta([steps, cache]),
+                };
+            }
+            if (activeTasks.length > 1) {
+                return {
+                    main: t('正在处理 {count} 个后台任务', { count: activeTasks.length }),
+                    meta: joinMeta([steps, cache]),
+                };
+            }
+            const fallbackLabel =
+                state.stageLabel?.trim()
+                || normalizeLegacyStepLabel(state.currentStep)
+                || t('正在处理后台任务');
+            return { main: fallbackLabel, meta: joinMeta([steps, cache]) };
+        }
         case 'interrupted': {
             const resumable = state.canResume !== false;
             switch (state.interruptedReason) {
                 case 'length':
-                    return { main: t('输出被截断'), meta: resumable ? t('可续写') : '' };
+                    return {
+                        main: resumable ? t('输出达到长度上限，可继续生成') : t('输出达到长度上限'),
+                        meta: '',
+                    };
                 case 'empty_output':
-                    return { main: t('未写入 /output.md'), meta: resumable ? t('可重试') : '' };
+                    return {
+                        main: resumable ? t('回复已中断，可继续生成') : t('回复已中断'),
+                        meta: '',
+                    };
                 case 'error':
-                    return { main: t('连接中断'), meta: resumable ? t('可恢复') : '' };
+                    if (isMaxToolRoundsErrorText(state.errorMessage)) {
+                        return {
+                            main: resumable ? t('工具调用达到上限，可继续执行') : t('工具调用达到上限'),
+                            meta: '',
+                        };
+                    }
+                    return {
+                        main: resumable ? t('回复已中断，可继续生成') : t('回复已中断'),
+                        meta: '',
+                    };
                 case 'user_stop':
                 default:
-                    return { main: t('已暂停'), meta: resumable ? t('可恢复') : '' };
+                    return {
+                        main: resumable ? t('已手动停止，可继续生成') : t('已手动停止'),
+                        meta: '',
+                    };
             }
         }
-        case 'error':
+        case 'error': {
+            const failedTasks = state.failedTasks ?? [];
+            if (failedTasks.length === 1) {
+                const failed = failedTasks[0];
+                return {
+                    main: t('任务出错 · {label}', { label: failed.label }),
+                    meta: failed.error?.trim() || state.errorMessage?.trim() || t('点击查看日志或重试'),
+                };
+            }
+            if (failedTasks.length > 1) {
+                return {
+                    main: t('{count} 个任务出错，点击查看日志或重试', { count: failedTasks.length }),
+                    meta: failedTasks.map((f) => f.label).join('、'),
+                };
+            }
+            if (state.taskLabel?.trim()) {
+                return {
+                    main: t('任务出错 · {label}', { label: state.taskLabel.trim() }),
+                    meta: state.errorMessage?.trim() || t('点击查看日志或重试'),
+                };
+            }
             return {
-                main: t('运行出错'),
-                meta: state.errorMessage?.trim() || t('生成或后台任务发生错误'),
+                main: t('任务出错'),
+                meta: state.errorMessage?.trim() || t('点击查看日志或重试'),
             };
+        }
         case 'done':
             return { main: t('已完成'), meta: joinMeta([steps, cache]) || t('点击查看日志') };
         case 'idle':
@@ -992,9 +1511,12 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     private _store: AppStore | null = null;
     private _storeUnsubscribe: (() => void) | null = null;
     private _eventsUnsubscribe: (() => void) | null = null;
+    private _syncFromStoreFn: (() => void) | null = null;
     private _localeUnsubscribe: (() => void) | null = null;
     private _timerId: ReturnType<typeof setInterval> | null = null;
     private _resumePending = false;
+    private _bypassPending = false;
+    private _retryPending = false;
     private _shadow: ShadowRoot | null = null;
     private _shellEl: HTMLDivElement | null = null;
     private _openBtnEl: HTMLButtonElement | null = null;
@@ -1002,6 +1524,10 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     private _summaryMainEl: HTMLSpanElement | null = null;
     private _summaryMetaEl: HTMLSpanElement | null = null;
     private _badgesEl: HTMLDivElement | null = null;
+    private _bypassBtnEl: HTMLButtonElement | null = null;
+    private _bypassPillEl: HTMLSpanElement | null = null;
+    private _retryBtnEl: HTMLButtonElement | null = null;
+    private _retryPillEl: HTMLSpanElement | null = null;
     private _resumeBtnEl: HTMLButtonElement | null = null;
     private _resumePillEl: HTMLSpanElement | null = null;
     private _taskAreaEl: HTMLDivElement | null = null;
@@ -1087,6 +1613,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             case 'status':
                 if (
                     val === 'idle'
+                    || val === 'waiting'
                     || val === 'retrieving'
                     || val === 'streaming'
                     || val === 'retrying'
@@ -1097,6 +1624,14 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 ) {
                     this._state.status = val;
                 }
+                break;
+            case 'stage':
+                this._state.stage = VALID_CAPSULE_STAGES.has(val as CapsuleStage)
+                    ? (val as CapsuleStage)
+                    : undefined;
+                break;
+            case 'stage-label':
+                this._state.stageLabel = val || undefined;
                 break;
             case 'summary':
                 this._state.summary = val;
@@ -1170,17 +1705,30 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             ...this._state,
             badges: [...this._state.badges],
             backgroundTasks: [...this._state.backgroundTasks],
+            ...(this._state.waitingTasks ? { waitingTasks: [...this._state.waitingTasks] } : {}),
+            ...(this._state.failedTasks ? { failedTasks: [...this._state.failedTasks] } : {}),
         };
     }
 
     setState(patch: Partial<AgenticCapsuleData>): void {
+        const resetStageDetail =
+            ('stage' in patch || 'status' in patch) && !('stageDetail' in patch);
         this._state = {
             ...this._state,
             ...patch,
+            ...(resetStageDetail ? { stageDetail: undefined } : {}),
             badges: patch.badges ? [...patch.badges] : this._state.badges,
             backgroundTasks: patch.backgroundTasks
                 ? [...patch.backgroundTasks]
                 : this._state.backgroundTasks,
+            waitingTasks:
+                patch.waitingTasks !== undefined
+                    ? [...patch.waitingTasks]
+                    : this._state.waitingTasks,
+            failedTasks:
+                patch.failedTasks !== undefined
+                    ? [...patch.failedTasks]
+                    : this._state.failedTasks,
         };
         if (
             patch.position
@@ -1296,8 +1844,23 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         this._store = store;
 
         if (target) {
+            const targetChanged =
+                target.messageId !== this._state.messageId
+                || target.swipeId !== this._state.swipeId;
             this._state.messageId = target.messageId;
             this._state.swipeId = target.swipeId;
+            if (targetChanged) {
+                this._state.status = 'idle';
+                this._state.stage = undefined;
+                this._state.stageDetail = undefined;
+                this._state.stageLabel = undefined;
+                this._state.waitingTasks = [];
+                this._state.onBypassWaiting = undefined;
+                this._state.failedTasks = [];
+                this._bypassPending = false;
+                this._retryPending = false;
+                this._resumePending = false;
+            }
         }
 
         const handleGenerationEvent = (event: GenerationEventPayload) => {
@@ -1307,6 +1870,103 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             ) {
                 return;
             }
+            if (event.trace?.offMainlineKind) {
+                return;
+            }
+
+            const defaultBypass =
+                !this._state.onBypassWaiting && store.services.bypassTurnBarriers
+                    ? () => {
+                        store.bypassTurnBarriers();
+                    }
+                    : undefined;
+
+            if (event.kind === 'waiting_barrier') {
+                const tasks = Array.isArray(event.waitingTasks)
+                    ? event.waitingTasks
+                        .filter((item) => item && typeof item.taskId === 'string')
+                        .map((item) => ({
+                            taskId: item.taskId,
+                            label: item.label || t('后台任务'),
+                            ...(item.phase ? { phase: item.phase } : {}),
+                        }))
+                    : [];
+                if (tasks.length > 0) {
+                    this.setState({
+                        status: 'waiting',
+                        stage: 'waiting_barrier',
+                        stageLabel: undefined,
+                        waitingTasks: tasks,
+                        ...(defaultBypass ? { onBypassWaiting: defaultBypass } : {}),
+                        summary: '',
+                        retryAttempt: undefined,
+                        retryMaxAttempts: undefined,
+                        retryReason: undefined,
+                    });
+                } else if (this._state.status === 'waiting') {
+                    this.setState({
+                        status: 'retrieving',
+                        stage: 'preparing',
+                        stageLabel: undefined,
+                        waitingTasks: [],
+                        onBypassWaiting: undefined,
+                        summary: '',
+                    });
+                }
+                return;
+            }
+
+            if (event.kind === 'stage_changed') {
+                if (event.phase === 'after_turn' || event.phase === 'maintenance') {
+                    return;
+                }
+                const nextStage = event.stage;
+                if (!nextStage || !VALID_CAPSULE_STAGES.has(nextStage)) {
+                    return;
+                }
+                const nextStatus: CapsuleStatus =
+                    nextStage === 'waiting_barrier'
+                        ? 'waiting'
+                        : nextStage === 'retrying'
+                            ? 'retrying'
+                            : nextStage === 'thinking' || nextStage === 'streaming'
+                                ? 'streaming'
+                                : 'retrieving';
+                const waitingTasksPatch =
+                    nextStage === 'waiting_barrier' && Array.isArray(event.waitingTasks)
+                        ? {
+                            waitingTasks: event.waitingTasks
+                                .filter((item) => item && typeof item.taskId === 'string')
+                                .map((item) => ({
+                                    taskId: item.taskId,
+                                    label: item.label || t('后台任务'),
+                                    ...(item.phase ? { phase: item.phase } : {}),
+                                })),
+                            ...(defaultBypass ? { onBypassWaiting: defaultBypass } : {}),
+                        }
+                        : nextStage === 'waiting_barrier'
+                            ? {
+                                ...(defaultBypass ? { onBypassWaiting: defaultBypass } : {}),
+                            }
+                            : { waitingTasks: [], onBypassWaiting: undefined };
+                this.setState({
+                    status: nextStatus,
+                    stage: nextStage,
+                    stageDetail: event.stageDetail,
+                    stageLabel: undefined,
+                    currentStep: event.stageDetail,
+                    ...waitingTasksPatch,
+                    ...(nextStage !== 'retrying'
+                        ? {
+                            retryAttempt: undefined,
+                            retryMaxAttempts: undefined,
+                            retryReason: undefined,
+                        }
+                        : {}),
+                    summary: '',
+                });
+                return;
+            }
 
             if (event.kind === 'turn_retrying') {
                 if (event.phase === 'after_turn' || event.phase === 'maintenance') {
@@ -1314,6 +1974,10 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 }
                 this.setState({
                     status: 'retrying',
+                    stage: 'retrying',
+                    stageLabel: undefined,
+                    waitingTasks: [],
+                    onBypassWaiting: undefined,
                     retryAttempt: event.retryAttempt ?? 1,
                     retryMaxAttempts: event.retryMaxAttempts,
                     retryReason: event.retryReason,
@@ -1322,23 +1986,53 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 return;
             }
 
+            if (
+                event.kind === 'reasoning_delta'
+                && event.phase !== 'after_turn'
+                && event.phase !== 'maintenance'
+                && (this._state.status === 'retrying'
+                    || this._state.status === 'retrieving'
+                    || this._state.status === 'streaming'
+                    || this._state.status === 'waiting')
+            ) {
+                this.setState({
+                    status: 'streaming',
+                    stage: 'thinking',
+                    stageLabel: undefined,
+                    currentStep: 'Reasoning',
+                    waitingTasks: [],
+                    onBypassWaiting: undefined,
+                    retryAttempt: undefined,
+                    retryMaxAttempts: undefined,
+                    retryReason: undefined,
+                    summary: '',
+                });
+                return;
+            }
+
             if (this._state.status === 'retrying') {
-                if (
-                    event.kind === 'text_delta'
-                    || event.kind === 'reasoning_delta'
-                    || event.kind === 'output_preview'
-                ) {
+                if (event.kind === 'text_delta' || event.kind === 'output_preview') {
                     this.setState({
                         status: 'streaming',
+                        stage: 'streaming',
+                        stageLabel: undefined,
+                        waitingTasks: [],
+                        onBypassWaiting: undefined,
                         retryAttempt: undefined,
                         retryMaxAttempts: undefined,
                         retryReason: undefined,
                         summary: '',
                     });
                 } else if (event.kind === 'tool_started') {
+                    const toolName = event.toolStep?.toolName;
+                    const isSubAgent = Boolean(toolName && isSubAgentToolName(toolName));
                     this.setState({
                         status: 'retrieving',
-                        currentStep: event.toolStep ? `Tool: ${event.toolStep.toolName}` : undefined,
+                        stage: isSubAgent ? 'waiting_subagent' : 'executing_tools',
+                        stageLabel: undefined,
+                        currentStep: toolName,
+                        waitingTasks: [],
+                        onBypassWaiting: undefined,
                         retryAttempt: undefined,
                         retryMaxAttempts: undefined,
                         retryReason: undefined,
@@ -1352,53 +2046,133 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             const snap = store.getSnapshot();
             const msgId = this._state.messageId;
             const swId = this._state.swipeId;
+            const currentTarget: MessageTarget = { messageId: msgId, swipeId: swId };
 
             const matchingTasks = snap.backgroundTasks.filter(
-                (t) => t.target.messageId === msgId && t.target.swipeId === swId,
+                (task) => task.target.messageId === msgId && task.target.swipeId === swId,
             );
-            const matchingTraces = snap.traces.filter(
-                (t) => t.target.messageId === msgId && t.target.swipeId === swId,
+            const activeTasks = matchingTasks.filter(
+                (task) => task.state === 'running' || task.state === 'queued',
             );
-            const mainTrace =
-                matchingTraces.find((t) => t.phase === 'main_turn') ?? matchingTraces[0];
+            const hasActiveTasks = activeTasks.length > 0;
 
-            const hasActiveTasks = matchingTasks.some(
-                (t) => t.state === 'running' || t.state === 'queued',
-            );
-            const hasErroredTasks = matchingTasks.some((t) => t.state === 'error');
+            const derived = deriveCapsuleTraceState(snap.traces, currentTarget);
+            const mainTrace = derived.latestMainTrace;
+            const metricsTrace = mainTrace ?? derived.mainlineTraces[0];
 
-            let derivedStatus = this._state.status;
-            if (mainTrace) {
-                if (mainTrace.status === 'error') {
-                    derivedStatus = 'error';
-                } else if (mainTrace.status === 'interrupted') {
-                    derivedStatus = 'interrupted';
-                } else if (hasActiveTasks) {
-                    derivedStatus =
-                        this._state.status === 'retrying' && mainTrace.status === 'running'
-                            ? 'retrying'
-                            : 'background-running';
-                } else if (mainTrace.status === 'completed') {
-                    derivedStatus = 'done';
+            const unresolvedErroredTasks = deriveUnresolvedErroredBackgroundTasks(
+                matchingTasks,
+                derived.mainlineTraces,
+            );
+
+            const failedTasks: CapsuleFailedTaskSummary[] = [
+                ...derived.unresolvedErrorTraces.map((tr) => ({
+                    identityKey: getTraceTaskIdentityKeys(tr)[0] ?? `${tr.phase}::${tr.runId}`,
+                    label: resolveTraceTaskLabel(tr),
+                    error: tr.error,
+                    runId: tr.runId,
+                    taskId: tr.taskId,
+                    phase: tr.phase,
+                    triggerId: tr.triggerId,
+                })),
+                ...unresolvedErroredTasks.map((task) => ({
+                    identityKey: `${task.phase}::${task.agentProfileId || 'background'}::${task.taskId}`,
+                    label: task.label?.trim() || t('后台任务'),
+                    error: task.error,
+                    taskId: task.taskId,
+                    phase: task.phase,
+                })),
+            ];
+            const hasUnresolvedErrors = failedTasks.length > 0;
+            const isLiveWaiting =
+                this._state.status === 'waiting' && (this._state.waitingTasks?.length ?? 0) > 0;
+            const isLiveMainInFlight =
+                this._state.status === 'retrieving'
+                || this._state.status === 'streaming'
+                || this._state.status === 'retrying'
+                || this._state.status === 'waiting';
+
+            let derivedStatus: CapsuleStatus = this._state.status;
+            const isOff = snap.settings.runMode === 'off';
+
+            if (
+                isOff
+                && !hasActiveTasks
+                && derived.runningTraces.length === 0
+                && !hasUnresolvedErrors
+                && derived.interruptedTraces.length === 0
+            ) {
+                derivedStatus = 'idle';
+            } else if (mainTrace?.status === 'running') {
+                if (this._state.status === 'retrying') {
+                    derivedStatus = 'retrying';
+                } else if (isLiveWaiting) {
+                    derivedStatus = 'waiting';
                 } else if (
-                    mainTrace.status === 'running'
-                    && (this._state.status === 'interrupted' || this._state.status === 'idle')
+                    this._state.status === 'retrieving'
+                    || this._state.status === 'streaming'
                 ) {
+                    derivedStatus = this._state.status;
+                } else if (hasActiveTasks) {
+                    derivedStatus = 'background-running';
+                } else {
                     derivedStatus = 'streaming';
                 }
+            } else if (mainTrace?.status === 'interrupted') {
+                derivedStatus = 'interrupted';
             } else if (hasActiveTasks) {
-                derivedStatus = 'background-running';
-            } else if (matchingTasks.length > 0 && this._state.status === 'background-running') {
-                derivedStatus = hasErroredTasks ? 'error' : 'done';
+                derivedStatus = isLiveWaiting ? 'waiting' : 'background-running';
+            } else if (derived.runningTraces.length > 0) {
+                const hasRunningBeforeTurn = derived.runningTraces.some(
+                    (tr) => tr.phase === 'before_turn',
+                );
+                if (isLiveMainInFlight) {
+                    derivedStatus = this._state.status;
+                } else {
+                    derivedStatus = hasRunningBeforeTurn ? 'retrieving' : 'background-running';
+                }
+            } else if (hasUnresolvedErrors) {
+                derivedStatus = 'error';
+            } else if (derived.interruptedTraces.length > 0) {
+                derivedStatus = 'interrupted';
+            } else if (derived.mainlineTraces.length > 0) {
+                derivedStatus = derived.completedTraces.length > 0 ? 'done' : 'idle';
+            } else if (matchingTasks.length > 0) {
+                const hasCompletedTask = matchingTasks.some((task) => task.state === 'completed');
+                if (
+                    hasCompletedTask
+                    && (this._state.status === 'background-running'
+                        || this._state.status === 'error'
+                        || this._state.status === 'done')
+                ) {
+                    derivedStatus = 'done';
+                } else if (matchingTasks.every((task) => task.state === 'aborted')) {
+                    derivedStatus = 'idle';
+                }
+            } else if (this._state.status === 'background-running') {
+                derivedStatus = 'idle';
             }
 
             const clearRetryState = derivedStatus !== 'retrying';
+            const clearWaitingState = derivedStatus !== 'waiting';
+            const primaryInterrupted =
+                mainTrace?.status === 'interrupted'
+                    ? mainTrace
+                    : derived.interruptedTraces[0];
+
+            const nextErrorMessage =
+                derivedStatus === 'error'
+                    ? (failedTasks[0]?.error ?? mainTrace?.error ?? this._state.errorMessage)
+                    : derivedStatus === 'interrupted'
+                        ? (primaryInterrupted?.error ?? this._state.errorMessage)
+                        : undefined;
 
             this.setState({
                 theme: snap.themeMode === 'auto' ? snap.resolvedTheme : snap.themeMode,
                 position: snap.settings.capsulePosition,
                 persistMode: snap.settings.capsulePersistMode,
                 backgroundTasks: matchingTasks,
+                failedTasks: derivedStatus === 'error' ? failedTasks : [],
                 status: derivedStatus,
                 ...(clearRetryState
                     ? {
@@ -1407,28 +2181,36 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                         retryReason: undefined,
                     }
                     : {}),
+                ...(clearWaitingState
+                    ? {
+                        waitingTasks: [],
+                        onBypassWaiting: undefined,
+                    }
+                    : {}),
+                ...(derivedStatus === 'idle' || derivedStatus === 'done'
+                    ? {
+                        stage: undefined,
+                        stageDetail: undefined,
+                        stageLabel: undefined,
+                        currentStep: '',
+                    }
+                    : {}),
                 interruptedReason:
-                    mainTrace?.status === 'interrupted'
-                        ? (mainTrace.interruptedReason ?? this._state.interruptedReason)
-                        : mainTrace?.status === 'completed' || mainTrace?.status === 'running'
-                            ? undefined
-                            : this._state.interruptedReason,
-                errorMessage:
-                    mainTrace?.status === 'error' || mainTrace?.status === 'interrupted'
-                        ? (mainTrace.error ?? this._state.errorMessage)
-                        : mainTrace?.status === 'completed' || mainTrace?.status === 'running'
-                            ? undefined
-                            : this._state.errorMessage,
-                stepCount: mainTrace ? mainTrace.toolSteps.length : this._state.stepCount,
-                cacheHitRate: mainTrace
-                    ? mainTrace.usage.cacheHitRate
-                        ?? (mainTrace.usage.inputTokens > 0
-                            ? mainTrace.usage.cachedTokens / mainTrace.usage.inputTokens
+                    derivedStatus === 'interrupted'
+                        ? (primaryInterrupted?.interruptedReason ?? this._state.interruptedReason)
+                        : undefined,
+                errorMessage: nextErrorMessage,
+                stepCount: metricsTrace ? metricsTrace.toolSteps.length : this._state.stepCount,
+                cacheHitRate: metricsTrace
+                    ? metricsTrace.usage.cacheHitRate
+                        ?? (metricsTrace.usage.inputTokens > 0
+                            ? metricsTrace.usage.cachedTokens / metricsTrace.usage.inputTokens
                             : undefined)
                     : this._state.cacheHitRate,
             });
         };
 
+        this._syncFromStoreFn = syncFromStore;
         syncFromStore();
         this._storeUnsubscribe = store.subscribe(syncFromStore);
         if (store.services?.subscribeEvents) {
@@ -1439,12 +2221,18 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         };
     }
 
+    /** Re-derive capsule state from the connected `AppStore`, if any. */
+    refreshFromStore(): void {
+        this._syncFromStoreFn?.();
+    }
+
     /** Detach any active `AppStore` subscription bound via `connectStore`. */
     disconnectStore(): void {
         this._storeUnsubscribe?.();
         this._storeUnsubscribe = null;
         this._eventsUnsubscribe?.();
         this._eventsUnsubscribe = null;
+        this._syncFromStoreFn = null;
     }
 
     private resolveStore(): AppStore | null {
@@ -1466,30 +2254,9 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
     }
 
     private getActiveBackgroundTasks(): BackgroundTaskStatus[] {
-        const running = this._state.backgroundTasks.filter(
-            (t) => t.state === 'running' || t.state === 'queued',
+        return this._state.backgroundTasks.filter(
+            (task) => task.state === 'running' || task.state === 'queued',
         );
-        if (running.length > 0) {
-            return running;
-        }
-        if (this._state.status === 'background-running') {
-            return [
-                {
-                    taskId: this._state.taskId || `task_${this._state.messageId}_${this._state.swipeId}`,
-                    target: {
-                        messageId: this._state.messageId,
-                        swipeId: this._state.swipeId,
-                    },
-                    phase: 'after_turn',
-                    barrier: 'none',
-                    agentProfileId: 'background',
-                    label: this._state.taskLabel || t('后台任务'),
-                    state: 'running',
-                    startedAt: Date.now(),
-                },
-            ];
-        }
-        return [];
     }
 
     private initShadowDom(): void {
@@ -1525,9 +2292,14 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
 
         openBtn.append(indicator, summary);
         openBtn.addEventListener('click', () => {
+            const firstFailedRunId =
+                this._state.status === 'error'
+                    ? this._state.failedTasks?.find((item) => Boolean(item.runId))?.runId
+                    : undefined;
             this.handleOpenConsole('logs', {
                 messageId: this._state.messageId,
                 swipeId: this._state.swipeId,
+                ...(firstFailedRunId ? { logId: firstFailedRunId } : {}),
             });
         });
 
@@ -1537,12 +2309,44 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         const taskArea = document.createElement('div');
         taskArea.className = 'cap-task-area';
 
+        const bypassBtn = document.createElement('button');
+        bypassBtn.type = 'button';
+        bypassBtn.className = 'cap-bypass-btn';
+        bypassBtn.setAttribute('data-action', 'bypass-waiting');
+        bypassBtn.setAttribute('aria-label', t('跳过等待并立即开始生成'));
+        bypassBtn.title = t('跳过当前等待，不取消后台任务，立即开始主回复生成');
+        const bypassPill = document.createElement('span');
+        bypassPill.className = 'cap-bypass-pill';
+        bypassPill.textContent = t('立即开始');
+        bypassBtn.appendChild(bypassPill);
+        bypassBtn.hidden = true;
+        bypassBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            void this.handleBypassWaiting();
+        });
+
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'cap-retry-btn';
+        retryBtn.setAttribute('data-action', 'retry');
+        retryBtn.setAttribute('aria-label', t('重试出错任务'));
+        retryBtn.title = t('重试当前出错的任务');
+        const retryPill = document.createElement('span');
+        retryPill.className = 'cap-retry-pill';
+        retryPill.textContent = t('重试');
+        retryBtn.appendChild(retryPill);
+        retryBtn.hidden = true;
+        retryBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            void this.handleRetryFailed();
+        });
+
         const resumeBtn = document.createElement('button');
         resumeBtn.type = 'button';
         resumeBtn.className = 'cap-resume-btn';
         resumeBtn.setAttribute('data-action', 'resume');
-        resumeBtn.setAttribute('aria-label', t('恢复生成 /output.md'));
-        resumeBtn.title = t('从中断点继续生成 /output.md');
+        resumeBtn.setAttribute('aria-label', t('继续生成回复'));
+        resumeBtn.title = t('从中断点继续生成');
         const resumePill = document.createElement('span');
         resumePill.className = 'cap-resume-pill';
         resumePill.textContent = t('↻ 恢复');
@@ -1553,7 +2357,7 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             void this.handleResume();
         });
 
-        row.append(openBtn, badges, taskArea, resumeBtn);
+        row.append(openBtn, badges, taskArea, bypassBtn, retryBtn, resumeBtn);
 
         const panel = document.createElement('div');
         panel.className = 'cap-panel';
@@ -1585,6 +2389,10 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         this._summaryMainEl = summaryMain;
         this._summaryMetaEl = summaryMeta;
         this._badgesEl = badges;
+        this._bypassBtnEl = bypassBtn;
+        this._bypassPillEl = bypassPill;
+        this._retryBtnEl = retryBtn;
+        this._retryPillEl = retryPill;
         this._resumeBtnEl = resumeBtn;
         this._resumePillEl = resumePill;
         this._taskAreaEl = taskArea;
@@ -1787,11 +2595,10 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         const target: MessageTarget = { messageId: msgId, swipeId: swId };
 
         const snap = store?.getSnapshot();
-        const matchingTraces = snap
-            ? snap.traces.filter((t) => t.target.messageId === msgId && t.target.swipeId === swId)
-            : [];
-        const mainTrace =
-            matchingTraces.find((t) => t.phase === 'main_turn') ?? matchingTraces[0] ?? null;
+        const derivedTraces = snap
+            ? deriveCapsuleTraceState(snap.traces, target)
+            : null;
+        const mainTrace = derivedTraces?.latestMainTrace ?? derivedTraces?.mainlineTraces[0] ?? null;
         const activeTasks = this.getActiveBackgroundTasks();
 
         type CapMenuAction = {
@@ -1806,11 +2613,26 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
 
         const items: CapMenuAction[] = [];
 
+        if (
+            this._state.status === 'waiting'
+            && (Boolean(this._state.onBypassWaiting) || Boolean(store?.services.bypassTurnBarriers))
+        ) {
+            items.push({
+                id: 'bypass_waiting',
+                label: t('跳过等待，立即开始'),
+                iconPaths: ['M6 3 20 12 6 21 6 3'],
+                onSelect: () => {
+                    void this.handleBypassWaiting();
+                },
+            });
+        }
+
         const isRunningMain =
             mainTrace?.status === 'running'
             || this._state.status === 'streaming'
             || this._state.status === 'retrieving'
-            || this._state.status === 'retrying';
+            || this._state.status === 'retrying'
+            || this._state.status === 'waiting';
 
         if (isRunningMain && ((mainTrace && store?.services.stopTrace) || this._state.taskId)) {
             items.push({
@@ -1857,6 +2679,26 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             });
         }
 
+        if (this._state.status === 'error' && this.canRetryFailed()) {
+            items.push({
+                id: 'retry_failed_tasks',
+                label:
+                    (this._state.failedTasks?.length ?? 0) > 1
+                        ? t('重试全部出错任务 ({count})', {
+                            count: this._state.failedTasks!.length,
+                        })
+                        : t('重试出错任务'),
+                iconPaths: [
+                    'M23 4v6h-6',
+                    'M1 20v-6h6',
+                    'M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15',
+                ],
+                onSelect: () => {
+                    void this.handleRetryFailed();
+                },
+            });
+        }
+
         const isRecoverableTrace = Boolean(
             mainTrace
             && (mainTrace.status === 'error'
@@ -1864,7 +2706,8 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 || mainTrace.status === 'aborted'),
         );
         const isRecoverableCapsule =
-            this._state.status === 'interrupted' || this._state.status === 'error';
+            this._state.status === 'interrupted'
+            || (this._state.status === 'error' && mainTrace?.status === 'error');
 
         if (isRecoverableTrace || isRecoverableCapsule) {
             items.push({
@@ -2195,10 +3038,11 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
             );
             this._state.backgroundTasks = nextTasks;
             if (!stillRunning && this._state.status === 'background-running') {
-                this._state.status = 'done';
+                const hasCompleted = nextTasks.some((t) => t.state === 'completed');
+                this._state.status = hasCompleted ? 'done' : 'idle';
             }
         } else if (this._state.status === 'background-running') {
-            this._state.status = 'done';
+            this._state.status = 'idle';
         }
 
         if (typeof CustomEvent !== 'undefined') {
@@ -2217,6 +3061,160 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
 
         this.render();
         this.syncTicker();
+    }
+
+    private canBypassWaiting(): boolean {
+        return Boolean(
+            this._state.onBypassWaiting || this.resolveStore()?.services.bypassTurnBarriers,
+        );
+    }
+
+    private async handleBypassWaiting(): Promise<void> {
+        if (this._bypassPending || this._state.status !== 'waiting' || !this.canBypassWaiting()) {
+            return;
+        }
+        this._bypassPending = true;
+        if (this._bypassBtnEl) {
+            this._bypassBtnEl.disabled = true;
+        }
+        try {
+            if (typeof CustomEvent !== 'undefined') {
+                this.dispatchEvent(
+                    new CustomEvent('agentic-capsule-bypass-waiting', {
+                        bubbles: true,
+                        composed: true,
+                        detail: {
+                            messageId: this._state.messageId,
+                            swipeId: this._state.swipeId,
+                            waitingTasks: [...(this._state.waitingTasks ?? [])],
+                        },
+                    }),
+                );
+            }
+            const result = this._state.onBypassWaiting
+                ? this._state.onBypassWaiting()
+                : this.resolveStore()?.bypassTurnBarriers();
+            if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+                await result;
+            }
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            this.resolveStore()?.pushToast(t('跳过等待失败：{error}', { error: msg }), 'error');
+        } finally {
+            this._bypassPending = false;
+            if (this._bypassBtnEl) {
+                this._bypassBtnEl.disabled = false;
+            }
+            this.render();
+        }
+    }
+
+    private canRetryFailed(): boolean {
+        if (this._state.onRetryFailed) {
+            return true;
+        }
+        const store = this.resolveStore();
+        if (!store) {
+            return false;
+        }
+        const failed = this._state.failedTasks ?? [];
+        if (failed.length === 0) {
+            return Boolean(store.services.rerunAfterTurn);
+        }
+        return failed.some((item) => {
+            if (item.phase === 'after_turn') {
+                return Boolean(store.services.rerunAfterTurn || store.services.retryTrace);
+            }
+            return Boolean(store.services.retryTrace);
+        });
+    }
+
+    private async handleRetryFailed(): Promise<void> {
+        if (this._retryPending || this._state.status !== 'error' || !this.canRetryFailed()) {
+            return;
+        }
+
+        const target: MessageTarget = {
+            messageId: this._state.messageId,
+            swipeId: this._state.swipeId,
+        };
+
+        this._retryPending = true;
+        if (this._retryBtnEl) {
+            this._retryBtnEl.disabled = true;
+        }
+
+        try {
+            if (typeof CustomEvent !== 'undefined') {
+                this.dispatchEvent(
+                    new CustomEvent('agentic-capsule-retry', {
+                        bubbles: true,
+                        composed: true,
+                        detail: {
+                            messageId: target.messageId,
+                            swipeId: target.swipeId,
+                            failedTasks: [...(this._state.failedTasks ?? [])],
+                        },
+                    }),
+                );
+            }
+
+            if (this._state.onRetryFailed) {
+                await this._state.onRetryFailed();
+                return;
+            }
+
+            const store = this.resolveStore();
+            if (!store) {
+                return;
+            }
+
+            const derived = deriveCapsuleTraceState(store.getSnapshot().traces, target);
+            const erroredTraces = derived.unresolvedErrorTraces;
+            const afterTurnTriggerIds = new Set<string>();
+            const otherTracesToRetry: AgentRunTrace[] = [];
+
+            for (const tr of erroredTraces) {
+                if (tr.phase === 'after_turn' && tr.triggerId) {
+                    for (const id of tr.triggerId.split(',').map((s) => s.trim()).filter(Boolean)) {
+                        afterTurnTriggerIds.add(id);
+                    }
+                } else if (tr.phase === 'after_turn' && !store.services.retryTrace) {
+                    // Fallback: rerun all after_turn triggers on target.
+                } else {
+                    otherTracesToRetry.push(tr);
+                }
+            }
+
+            if (afterTurnTriggerIds.size > 0) {
+                await store.rerunAfterTurn(target, {
+                    triggerIds: Array.from(afterTurnTriggerIds),
+                    force: true,
+                });
+            }
+
+            for (const tr of otherTracesToRetry) {
+                if (store.services.retryTrace) {
+                    await store.services.retryTrace(tr);
+                }
+            }
+
+            if (afterTurnTriggerIds.size === 0 && otherTracesToRetry.length === 0) {
+                await store.rerunAfterTurn(target, { force: true });
+            }
+
+            await store.refreshTraces().catch(() => {});
+            this.refreshFromStore();
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            this.resolveStore()?.pushToast(t('重试任务失败：{error}', { error: msg }), 'error');
+        } finally {
+            this._retryPending = false;
+            if (this._retryBtnEl) {
+                this._retryBtnEl.disabled = false;
+            }
+            this.render();
+        }
     }
 
     private async handleResume(): Promise<void> {
@@ -2367,12 +3365,36 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
         this._openBtnEl.setAttribute('aria-label', t('打开 ST-Agentic 控制台查看生成日志'));
         this._openBtnEl.title = `#${this._state.messageId}#${this._state.swipeId} · ${main}${meta ? ` · ${meta}` : ''}${detailSuffix}`;
 
+        // Dedicated one-shot bypass button when waiting on blocking tasks
+        if (this._bypassBtnEl) {
+            const showBypass = status === 'waiting' && this.canBypassWaiting();
+            this._bypassBtnEl.hidden = !showBypass;
+            this._bypassBtnEl.disabled = this._bypassPending;
+            this._bypassBtnEl.setAttribute('aria-label', t('跳过等待并立即开始生成'));
+            this._bypassBtnEl.title = t('跳过当前等待，不取消后台任务，立即开始主回复生成');
+            if (this._bypassPillEl) {
+                this._bypassPillEl.textContent = t('立即开始');
+            }
+        }
+
+        // Dedicated retry action button when one or more tasks errored
+        if (this._retryBtnEl) {
+            const showRetry = status === 'error' && this.canRetryFailed();
+            this._retryBtnEl.hidden = !showRetry;
+            this._retryBtnEl.disabled = this._retryPending;
+            this._retryBtnEl.setAttribute('aria-label', t('重试出错任务'));
+            this._retryBtnEl.title = t('重试当前出错的任务');
+            if (this._retryPillEl) {
+                this._retryPillEl.textContent = t('重试');
+            }
+        }
+
         // Dedicated resume action button when interrupted
         const showResume = status === 'interrupted' && this._state.canResume !== false;
         this._resumeBtnEl.hidden = !showResume;
         this._resumeBtnEl.disabled = this._resumePending;
-        this._resumeBtnEl.setAttribute('aria-label', t('恢复生成 /output.md'));
-        this._resumeBtnEl.title = t('从中断点继续生成 /output.md');
+        this._resumeBtnEl.setAttribute('aria-label', t('继续生成回复'));
+        this._resumeBtnEl.title = t('从中断点继续生成');
         if (this._resumePillEl) {
             this._resumePillEl.textContent = t('↻ 恢复');
         }

@@ -14,15 +14,20 @@ ST-Agentic 的自动化逻辑可以放在**预设触发器规则（`TriggerRule`
 | `maintenance` | `maintenance` | 水位线维护阶段 | `self` | 高低水位线分块压缩与冷存档维护 |
 
 ### `barrier` 并发与阻塞语义
-- `turn`：**回合屏障**——必须等待该单元彻底执行完毕并提交结果后，后续阶段/主回复才继续（如 `before_turn` 变量修改、`@@variables*`）。
-- `self`：**自屏障**——同一规则/分支串行，但不阻塞主聊天回复先行展示（适合 `after_turn` 后台更新）。
-- `none`：**无阻塞**——后台异步触发，与主流程解耦。
+- `turn`：**回合屏障**——必须等待该单元彻底执行完毕并提交结果后，下一回合（或 `before_turn` 后的主回复）才继续（如默认 `before_turn` 规则与旧版 `@@variables*`）。若下一次主生成开始时仍有上轮 `barrier=turn` 任务尚未完成，底部状态条会提示当前等待的任务名称并提供单次「立即开始」跳过按钮（跳过等待不会取消后台任务）。
+- `self`：**自屏障（不阻塞主生成）**——同一规则/分支串行排队，但**绝不**阻塞主聊天回复或下一次主生成（适合 `after_turn` 后台更新、不需等待前置结果的 `before_turn` 任务，以及标记了 `@@nowait` 的旧版 `@@variables*`）。
+- `none`：**完全无阻塞**——后台完全异步并发执行，不串行排队也不阻塞主流程。
+
+### 非阻塞开关与 `@@nowait` 装饰器
+- **独立装饰器**：在任意触发器条目（含旧版 `@@variables_json` / `@@variables_yaml` / `@@variables_jsonpatch` / `@@replace*` / `@@*_output*` / `@@*_ejs*` 与新版 `@@trigger` / `@@script`）开头加入 `@@nowait`（别名 `@@noblock`、`@@non_blocking`）即可将其改为不阻塞主生成（默认降级为 `barrier=self`；也可写 `@@nowait none` 指定 `barrier=none`）。
+- **行内参数**：支持在任意触发器装饰器行内直接写 `nowait`、`nowait=true`、`nowait=none` 或 `barrier=self|none|turn`（例如 `@@variables_json nowait`、`@@variables_yaml barrier=self`、`@@replace_before nowait`）。未显式指定时保持原有默认屏障以兼容旧世界书。
+- **UI 按任务覆写开关**：在控制台「管线（Pipeline）」视图中可为任意预设触发器或扫描到的世界书触发器直接切换阻塞/不阻塞模式（保存到预设 `triggerBarrierOverrides[ruleId]`，无需修改或克隆原始世界书正文，优先级高于装饰器默认值）。
 
 ### `order` 与 `groupName`（合并与隔离）
-- 同一 `phase` 内按 `order` 升序执行（由 `@@trigger order=10` 或 `@@batch_order 10` 指定；均未指定时默认 `1`，不随世界书条目的插入顺序 `entry.order` 打散）。
+- 同一 `phase` 内按 `order` 升序执行（由 `@@trigger order=10` 或 `@@batch_order 10` 指定；均未指定时默认 `1`，不随世界书条目的插入顺序 `entry.order` 打散）。每个执行单元拥有独立的任务 ID 与中止信号，在日志中停止单个任务不会连带中止同批次或后续批次的其他任务。
 - **默认隔离（`1 Trigger = 1 Run`）**：`@@trigger`、`@@replace*`、`@@append_output*`、`@@replace_output*` 默认各自独立运行。
 - **旧版变量触发器默认自动合并**：同一 `phase`、同 `@@batch_order` 且同 `<tag>` 的旧版 `@@variables*`（如 `@@variables_json` / `yaml` / `jsonpatch` 及其 `*_before`）条目默认自动合组为同一次 Agent 调用（合并各自规则与 `@@zod_schema` / `@@json_schema`）；如需强制单独执行，可显式写 `@@group none` 或 `@@group isolate`（或设置不同的 `<tag>` / `@@batch_order`）。
-- **显式同组打包（含跨类型合组）**：当 `kind === 'agent'`、显式设置了相同的 `groupName`（或 `@@group <name>`），且 `phase`、`order`、`agentProfileId` 一致时，多条触发器（包括旧版 `@@replace*`、`@@*_output*`、`@@variables*` 或混合类型）会合并为同一次 LLM 调用；合并后取最严格的 `barrier`，并自动合并工具与读写权限。`@@script` 与 `@@*_ejs*` 始终独立执行，不参与合并。
+- **显式同组打包与阻塞/非阻塞分桶**：当 `kind === 'agent'`、显式设置了相同的 `groupName`（或 `@@group <name>`），且 `phase`、`order`、`agentProfileId` 一致时，多条触发器会合并为同一次 LLM 调用；但**阻塞规则（`barrier === 'turn'`）与非阻塞规则（`barrier !== 'turn'`）会自动分桶隔离**，确保单条阻塞规则不会把标记了 `@@nowait` 或 UI 关闭阻塞的任务强行拖入阻塞主生成。`@@script` 与 `@@*_ejs*` 始终独立执行，不参与合并。
 
 ---
 
@@ -57,6 +62,7 @@ ST-Agentic 的自动化逻辑可以放在**预设触发器规则（`TriggerRule`
 | `@@script` | `phase=... on=<event[,event2]> order=... barrier=... group=... target=... interval=... regex="..." keys="..."` | 零 Token 确定性 JS 脚本（正文写 JS，支持 ```` ```js ```` 代码块）；支持 `on=<event>` 响应错误恢复/生命周期/宿主事件并可调用 `ctx.agent.run(...)` 启动 Agent；可与 `@@trigger` 同用 |
 | `@@tool` | `<toolName> allowNetwork=true\|false` | 把世界书条目编译为自定义 JS 工具（正文使用 `export default defineTool(...)`） |
 | `@@group` | `<groupName>` | 指定同 `phase`/`order`/`profile` 的 Agent 触发器合并分组名 |
+| `@@nowait` | `[self\|none\|turn]`（别名 `@@noblock`、`@@non_blocking`） | 声明触发器不阻塞主生成（默认 `barrier=self`；支持配合所有新旧触发器装饰器使用，也可在行内写 `nowait` / `nowait=true` / `barrier=self\|none`） |
 | `@@system` | — | 将该世界书条目标记为系统规则层（`system_rule`） |
 | `@@file` | `<path>` 或 `path=<path>`，`perm\|mode=r\|rw\|w`（默认 `r`），`write\|persist=overlay\|permanent`（默认 `overlay`） | 将该世界书条目挂载到自定义 VFS 路径（自动规范化前导 `/` 并拒绝 `..` 与系统保留路径）；非编辑视图下从 `/lorebooks/*` 隐藏并在 `<core-manifest>` / `<lore-hint>` / `{{file::/path}}` 中解析为自定义路径；`overlay` 写入分支隔离的 `worldinfo` 覆写层，`permanent` 经 `HostBridge.author` 永久写回原生条目（自动保留行首 `@@` 装饰器头并禁止 VFS 删除） |
 

@@ -224,6 +224,10 @@ export interface HostBridge {
     // 5. Persistence & hashing primitives
     loadExtensionData<T>(key: string, fallback: T): Promise<T>;
     saveExtensionData<T>(key: string, value: T): Promise<void>;
+    /** Immediately flush pending `extension_settings` writes to the host server when supported. */
+    flushExtensionData?(): Promise<void>;
+    /** Report whether an `extension_settings` save is pending or currently in-flight. */
+    hasPendingExtensionSave?(): boolean;
     hashText(text: string): Promise<string>;
 
     // 6. Optional host UI luminance & event hooks

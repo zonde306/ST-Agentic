@@ -432,6 +432,8 @@ export class STHostBridge implements HostBridge {
         metadataRef: unknown;
     } | null = null;
     private saveChatFlushPromise: Promise<void> | null = null;
+    private extensionSaveDirty = false;
+    private extensionSaveFlushPromise: Promise<void> | null = null;
 
     evaluateOptionalEjs?: EvaluateOptionalEjsHook;
     createPromptInjectionSession?: CreatePromptInjectionSessionHook;
@@ -788,6 +790,7 @@ export class STHostBridge implements HostBridge {
             ? varsContainer.global
             : ((varsContainer.global = {}) as Record<string, unknown>);
         replaceRecordInPlace(globalObj, isPlainRecord(vars) ? vars : {});
+        this.extensionSaveDirty = true;
         saveSettingsDebounced();
     }
 
@@ -1974,7 +1977,74 @@ export class STHostBridge implements HostBridge {
             extSettings[this.extensionKey] = {};
         }
         (extSettings[this.extensionKey] as Record<string, unknown>)[key] = value;
+        this.extensionSaveDirty = true;
         saveSettingsDebounced();
+    }
+
+    /**
+     * Report whether an `extension_settings` write is currently pending or being flushed.
+     */
+    hasPendingExtensionSave(): boolean {
+        return this.extensionSaveDirty || this.extensionSaveFlushPromise !== null;
+    }
+
+    private resolveImmediateSaveSettings(): (() => Promise<void> | void) | undefined {
+        const fromModule = getOptionalModuleExport<() => Promise<void> | void>(
+            stScriptModule,
+            'saveSettings',
+        );
+        if (typeof fromModule === 'function') {
+            return fromModule;
+        }
+        try {
+            const holder = globalThis as {
+                SillyTavern?: {
+                    getContext?: () => { saveSettings?: unknown } | undefined;
+                };
+            };
+            const fromContext = holder.SillyTavern?.getContext?.()?.saveSettings;
+            if (typeof fromContext === 'function') {
+                return fromContext as () => Promise<void> | void;
+            }
+        } catch {
+            // Ignore host context lookup failures and fall back to debounced save.
+        }
+        return undefined;
+    }
+
+    /**
+     * Immediately flush `extension_settings` via SillyTavern's `saveSettings()` export
+     * (falling back to `saveSettingsDebounced()` when unavailable), coalescing overlapping
+     * flush requests cleanly.
+     */
+    async flushExtensionData(): Promise<void> {
+        const saveSettingsFn = this.resolveImmediateSaveSettings();
+        if (!saveSettingsFn) {
+            this.extensionSaveDirty = false;
+            saveSettingsDebounced();
+            return;
+        }
+
+        this.extensionSaveDirty = true;
+
+        if (!this.extensionSaveFlushPromise) {
+            const flushPromise = Promise.resolve().then(async () => {
+                try {
+                    while (this.extensionSaveDirty) {
+                        this.extensionSaveDirty = false;
+                        const latestSaveFn = this.resolveImmediateSaveSettings() ?? saveSettingsFn;
+                        await latestSaveFn();
+                    }
+                } finally {
+                    if (this.extensionSaveFlushPromise === flushPromise) {
+                        this.extensionSaveFlushPromise = null;
+                    }
+                }
+            });
+            this.extensionSaveFlushPromise = flushPromise;
+        }
+
+        await this.extensionSaveFlushPromise;
     }
 
     hashText(text: string): Promise<string> {

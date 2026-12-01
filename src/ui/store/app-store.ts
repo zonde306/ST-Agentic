@@ -371,6 +371,7 @@ export interface AgenticUIServices {
     rerunAfterTurn(target?: MessageTarget, options?: { triggerIds?: string[]; force?: boolean }): Promise<void>;
     resumeTurn?(target: MessageTarget): Promise<void>;
     cancelBackgroundTask(taskId: string): Promise<void>;
+    bypassTurnBarriers?: () => boolean;
 
     // Settings, Preset Import/Export & Migration (Header / View 4-9)
     saveSettings(settings: Settings): Promise<void>;
@@ -1661,6 +1662,10 @@ export class AppStore {
         }
     }
 
+    bypassTurnBarriers(): boolean {
+        return Boolean(this.services.bypassTurnBarriers?.());
+    }
+
     pushToast(
         message: string,
         tone: ToastTone = 'primary',
@@ -1732,6 +1737,9 @@ export class AppStore {
     }
 
     private handleGenerationEvent(event: GenerationEventPayload): void {
+        if (event.kind === 'waiting_barrier' || event.kind === 'stage_changed') {
+            return;
+        }
         if (event.kind === 'trace_recorded' && event.trace) {
             this.upsertTrace(event.trace);
             return;

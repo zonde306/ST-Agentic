@@ -71,8 +71,10 @@ import {
     parseContextOverflowError,
     ROUND_RETRY_ERROR_CODES,
     sanitizeToolCallPairs,
+    type ConcurrencyPriority,
     type ContextOverflowInfo,
     type EphemeralMessagesController,
+    type PrioritizedLLMRequest,
 } from '@/core/llm';
 import { TraceLogger } from '@/core/logger';
 import {
@@ -109,6 +111,7 @@ import type {
     CanonicalToolSchema,
     ChatMessageSnapshot,
     ClassifiedLoreEntry,
+    GenerationStage,
     InterruptedReason,
     MessageTarget,
     PipelinePhase,
@@ -476,6 +479,8 @@ export interface AgentRunInput {
     maxErrorRecoveryAttempts?: number;
     staged?: boolean;
     stream?: boolean;
+    /** Optional LLM transport concurrency priority (defaults to `'high'` for `main_turn`, `'normal'` otherwise). */
+    priority?: ConcurrencyPriority;
     signal?: AbortSignal;
     vars?: Record<string, unknown>;
     macroOverrides?: Record<string, string>;
@@ -503,6 +508,11 @@ export interface AgentRunInput {
     onToolStart?: (step: ToolStepLog) => void;
     onToolComplete?: (step: ToolStepLog) => void;
     onRetrying?: (info: RoundRetryLog) => void;
+    onStageChanged?: (info: {
+        stage: GenerationStage;
+        stageDetail?: string;
+        round?: number;
+    }) => void;
 }
 
 export interface AgentRunResult {
@@ -2056,6 +2066,8 @@ export class AgentRunner {
         const agent = this.resolveAgent(input.agent, preset);
         const connection = input.connection ?? resolveConnection(settings, agent.connectionId);
         const delegationDepth = input.delegationDepth ?? 0;
+        const requestPriority: ConcurrencyPriority =
+            input.priority ?? (input.phase === 'main_turn' ? 'high' : 'normal');
         const isMainOutputMode =
             input.requireOutputFile ?? (input.phase === 'main_turn' && delegationDepth === 0);
 
@@ -2421,10 +2433,13 @@ export class AgentRunner {
         const getEffectiveResponseModel = (): string | undefined =>
             latestResponseModel ?? activeAssistantRound?.responseModel;
 
+        const isSubAgentRun =
+            delegationDepth > 0 || input.promptTriggerContext?.kind === 'subagent';
         const traceTriggerMeta = {
             ...(input.triggerId ? { triggerId: input.triggerId } : {}),
             ...(input.triggerLabel ? { triggerLabel: input.triggerLabel } : {}),
             ...(input.triggerSource ? { triggerSource: input.triggerSource } : {}),
+            ...(isSubAgentRun ? { isSubAgent: true } : {}),
             ...(normalizedLorebookNames.length > 0 ? { lorebookNames: normalizedLorebookNames } : {}),
             ...(input.taskId ? { taskId: input.taskId } : {}),
         };
@@ -2505,11 +2520,52 @@ export class AgentRunner {
         const initialOutput = isMainOutputMode
             ? await this.vfs.readFile(OUTPUT_FILE_PATH, { target, staged }).catch(() => '')
             : '';
+
+        let lastStageKey = '';
+        let activeStageRound = 1;
+        let streamedOutputInAttempt = false;
+        const resetStageDedup = (): void => {
+            lastStageKey = '';
+        };
+        const emitStage = (
+            stage: GenerationStage,
+            stageDetail?: string,
+            round?: number,
+        ): void => {
+            if (signal.aborted) {
+                return;
+            }
+            const key = `${stage}\0${stageDetail ?? ''}\0${round ?? ''}`;
+            if (key === lastStageKey) {
+                return;
+            }
+            lastStageKey = key;
+            const info = {
+                stage,
+                ...(stageDetail !== undefined ? { stageDetail } : {}),
+                ...(round !== undefined ? { round } : {}),
+            };
+            if (delegationDepth === 0) {
+                this.traceLogger.emit({
+                    kind: 'stage_changed',
+                    target: { ...target },
+                    timestamp: Date.now(),
+                    phase: input.phase,
+                    runId,
+                    agentProfileId: agent.id,
+                    ...info,
+                });
+            }
+            input.onStageChanged?.(info);
+        };
+
         const extractor = isMainOutputMode
             ? new IncrementalOutputStreamExtractor({
                 initialOutput,
                 onPreview: (fullText) => {
                     lastOutputPreview = fullText;
+                    streamedOutputInAttempt = true;
+                    emitStage('streaming', undefined, activeStageRound);
                     this.traceLogger.emit({
                         kind: 'output_preview',
                         target: { ...target },
@@ -2528,6 +2584,8 @@ export class AgentRunner {
             strictToolLoop && finishTurnMode === 'return_value' && input.onTextDelta
                 ? new FinishTurnStreamExtractor({
                     onResponseDelta: (delta) => {
+                        streamedOutputInAttempt = true;
+                        emitStage('streaming', undefined, activeStageRound);
                         input.onTextDelta?.(delta);
                     },
                 })
@@ -3721,13 +3779,14 @@ export class AgentRunner {
                         );
                     let attemptLayers: EphemeralMessageLayerIndices = { ...baseLayers };
 
-                    let llmRequest: LLMRequest = {
+                    let llmRequest: PrioritizedLLMRequest = {
                         ...currentAssembled.request,
                         messages: attemptMessages,
                         connectionId: attemptConnection.id,
                         connection: attemptConnection,
                         ...(roundToolChoice ? { toolChoice: roundToolChoice } : {}),
                         stream: attemptStream,
+                        priority: requestPriority,
                         signal,
                     };
 
@@ -3922,13 +3981,29 @@ export class AgentRunner {
                     };
                     publishRunningTrace();
 
-                    const onToolCallDelta =
-                        extractor || finishExtractor
-                            ? (idx: number, delta: ToolCallDeltaInput) => {
-                                extractor?.feedToolCallDelta(idx, delta);
-                                finishExtractor?.feedToolCallDelta(idx, delta);
-                            }
-                            : undefined;
+                    const currentRound = roundIndexForTurn + 1;
+                    activeStageRound = currentRound;
+                    streamedOutputInAttempt = false;
+                    let activeStreamingToolName: string | undefined;
+                    resetStageDedup();
+                    emitStage(
+                        currentRound === 1 && toolSteps.length === 0
+                            ? 'waiting_response'
+                            : 'waiting_tool_response',
+                        undefined,
+                        currentRound,
+                    );
+
+                    const onToolCallDelta = (idx: number, delta: ToolCallDeltaInput) => {
+                        if (delta.name && delta.name.trim()) {
+                            activeStreamingToolName = delta.name.trim();
+                        }
+                        extractor?.feedToolCallDelta(idx, delta);
+                        finishExtractor?.feedToolCallDelta(idx, delta);
+                        if (!streamedOutputInAttempt) {
+                            emitStage('preparing_tools', activeStreamingToolName, currentRound);
+                        }
+                    };
 
                     let lastAttemptDiag:
                         | {
@@ -3952,12 +4027,16 @@ export class AgentRunner {
                                 isMainOutputMode || strictToolLoop ? undefined : input.onTextDelta,
                             onReasoningDelta: input.onReasoningDelta,
                             onInternalTextDelta: (delta) => {
+                                if (!isMainOutputMode && !strictToolLoop) {
+                                    emitStage('streaming', undefined, currentRound);
+                                }
                                 if (activeAssistantRound) {
                                     activeAssistantRound.content = `${activeAssistantRound.content ?? ''}${delta}`;
                                     publishRunningTrace();
                                 }
                             },
                             onInternalReasoningDelta: (delta) => {
+                                emitStage('thinking', undefined, currentRound);
                                 if (activeAssistantRound) {
                                     activeAssistantRound.reasoning = `${activeAssistantRound.reasoning ?? ''}${delta}`;
                                     publishRunningTrace();
@@ -4670,11 +4749,13 @@ export class AgentRunner {
                                 phase: input.phase,
                                 runId,
                                 agentProfileId: agent.id,
+                                round: roundIndexForTurn + 1,
                                 retryAttempt: roundRetriesUsed,
                                 retryMaxAttempts: maxRoundRetries,
                                 retryDelayMs,
                                 retryReason,
                             });
+                            emitStage('retrying', retryReason, roundIndexForTurn + 1);
                             input.onRetrying?.(canonicalClone(retryEntry));
 
                             if (recoveryOverride) {
@@ -4906,11 +4987,13 @@ export class AgentRunner {
                                     phase: input.phase,
                                     runId,
                                     agentProfileId: agent.id,
+                                    round: roundIndexForTurn + 1,
                                     retryAttempt: errorRecoveryAttemptsUsed,
                                     retryMaxAttempts: maxErrorRecoveryAttempts,
                                     retryDelayMs: recoveryDelayMs,
                                     retryReason: recoveryReason,
                                 });
+                                emitStage('retrying', recoveryReason, roundIndexForTurn + 1);
                                 input.onRetrying?.(canonicalClone(recoveryRetryEntry));
 
                                 if (recoveryDelayMs > 0) {
@@ -5433,6 +5516,27 @@ export class AgentRunner {
                     try {
                         activeToolStep = startedStep;
                         publishRunningTrace(stepStartedAt);
+
+                        const isSubAgentTool =
+                            toolCall.name === 'call_agent'
+                            || toolCall.name.startsWith('delegate_agent_');
+                        const subAgentDetail = isSubAgentTool
+                            ? toolCall.name === 'call_agent'
+                                && typeof parsedArgs === 'object'
+                                && parsedArgs !== null
+                                && !Array.isArray(parsedArgs)
+                                && typeof parsedArgs.agent === 'string'
+                                && parsedArgs.agent.trim().length > 0
+                                ? parsedArgs.agent.trim()
+                                : toolCall.name.startsWith('delegate_agent_')
+                                    ? toolCall.name.slice('delegate_agent_'.length)
+                                    : toolCall.name
+                            : undefined;
+                        emitStage(
+                            isSubAgentTool ? 'waiting_subagent' : 'executing_tools',
+                            isSubAgentTool ? subAgentDetail : toolCall.name,
+                            roundIndexForTurn + 1,
+                        );
 
                         this.traceLogger.emit({
                             kind: 'tool_started',
@@ -6579,8 +6683,20 @@ export class AgentRunner {
             const summary = childResult.content.trim();
             return summary || `Sub-agent "${desc.name}" completed with an empty response.`;
         } catch (error) {
-            if (isAbortError(error) || ctx.signal.aborted) {
+            if (ctx.signal.aborted) {
                 throw error instanceof Error && isAbortError(error) ? error : createAbortError();
+            }
+            if (isAbortError(error)) {
+                const msg =
+                    error instanceof Error && error.message
+                        ? error.message
+                        : `Sub-agent "${desc.name}" was stopped.`;
+                return JSON.stringify({
+                    ok: false,
+                    aborted: true,
+                    agent: desc.name,
+                    error: msg,
+                });
             }
             const msg = error instanceof Error ? error.message : String(error);
             return JSON.stringify({
