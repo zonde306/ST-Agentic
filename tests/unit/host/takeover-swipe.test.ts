@@ -123,6 +123,7 @@ const stMocks = vi.hoisted(() => {
 
     const event_types = {
         GENERATION_STOPPED: 'generation_stopped',
+        MESSAGE_SWIPED: 'message_swiped',
         MESSAGE_RECEIVED: 'message_received',
         MESSAGE_UPDATED: 'message_updated',
         MESSAGE_DELETED: 'message_deleted',
@@ -269,7 +270,7 @@ vi.mock('@st/scripts/slash-commands/SlashCommandAbortController.js', () => ({
     },
 }));
 
-import { TurnInterruptedError } from '@/core/agents';
+import { MaxToolRoundsError, TurnInterruptedError } from '@/core/agents';
 import { createDefaultSettings } from '@/core/config';
 import type { PipelineOrchestrator, RunTurnInput, RunTurnResult } from '@/core/triggers';
 import type { MessageTarget, Settings } from '@/core/types';
@@ -528,9 +529,146 @@ describe('Takeover swipe lifecycle and consistency', () => {
         expect(msg.mes).toBe('s2');
         expect(msg.swipes).toEqual(['s0', 's1', 's2']);
         expect(stMocks.fns.syncSwipeToMes).toHaveBeenCalledWith(1, 2);
+        expect(stMocks.fns.eventEmit).toHaveBeenCalledWith(stMocks.event_types.MESSAGE_SWIPED, 1);
+        expect(stMocks.fns.eventEmit).toHaveBeenCalledWith(
+            stMocks.event_types.CHARACTER_MESSAGE_RENDERED,
+            1,
+            'swipe',
+        );
         expect(appStore.setActiveTarget).toHaveBeenLastCalledWith({ messageId: 1, swipeId: 2 });
 
         handle.dispose();
+    });
+
+    it('preserves created swipe and message when aborted or hitting MaxToolRoundsError after /output.md was written directly to host slot', async () => {
+        stMocks.state.chat.push(
+            { name: 'Tester', is_user: true, mes: 'Hi' },
+            {
+                name: 'Alice',
+                is_user: false,
+                mes: 's1',
+                swipe_id: 1,
+                swipes: ['s0', 's1'],
+                swipe_info: [{}, {}],
+            },
+        );
+
+        const settings: Settings = { ...createDefaultSettings(), runMode: 'takeover' };
+        const bridge = new STHostBridge({ getSettings: () => settings });
+        const appStore = createMinimalAppStore();
+
+        // 1. Swipe abort where write_file wrote directly to swipes[2] (with NO outputPreview callback) preserves swipes[2]!
+        const orchestratorSwipeAbort = createFakePipeline(async (input) => {
+            const targetMsg = stMocks.state.chat[input.target.messageId] as {
+                swipes: string[];
+                mes: string;
+            };
+            targetMsg.swipes[input.target.swipeId] = 'Direct /output.md swipe draft';
+            targetMsg.mes = 'Direct /output.md swipe draft';
+            return await new Promise<RunTurnResult>((_resolve, reject) => {
+                input.signal?.addEventListener('abort', () => {
+                    const err = new Error('Stopped by user');
+                    err.name = 'AbortError';
+                    reject(err);
+                });
+            });
+        });
+
+        const handleAbort = createAgenticInterceptor({
+            bridge,
+            orchestrator: orchestratorSwipeAbort,
+            getSettings: () => settings,
+            getAppStore: () => appStore,
+            registerGlobal: false,
+        });
+
+        const msg = stMocks.state.chat[1] as { swipe_id: number; swipes: string[]; mes: string };
+        msg.swipe_id = 2;
+
+        const abortSwipePromise = handleAbort.interceptor(stMocks.state.chat, 4096, () => {}, 'swipe');
+        await Promise.resolve();
+        await Promise.resolve();
+        await stMocks.fns.eventEmit(stMocks.event_types.GENERATION_STOPPED);
+        await abortSwipePromise;
+
+        expect(msg.swipe_id).toBe(2);
+        expect(msg.swipes).toEqual(['s0', 's1', 'Direct /output.md swipe draft']);
+        expect(msg.mes).toBe('Direct /output.md swipe draft');
+        expect(stMocks.fns.eventEmit).toHaveBeenCalledWith(
+            stMocks.event_types.CHARACTER_MESSAGE_RENDERED,
+            1,
+            'swipe',
+        );
+        handleAbort.dispose();
+
+        // 2. Normal takeover hitting MaxToolRoundsError with checkpoint & host /output.md preserves floor #2 and does not rollback
+        const rollbackSpy = vi.fn();
+        const orchestratorMaxRounds = {
+            store: { rollbackStagedData: rollbackSpy },
+            trajectoryStore: { getInterruptedCheckpoint: vi.fn(() => undefined) },
+            runTurn: vi.fn(async (input: RunTurnInput) => {
+                const targetMsg = stMocks.state.chat[input.target.messageId] as {
+                    swipes: string[];
+                    mes: string;
+                };
+                targetMsg.swipes[input.target.swipeId] = 'Half-written story in /output.md';
+                targetMsg.mes = 'Half-written story in /output.md';
+                const errTrace = {
+                    runId: 'run-max',
+                    target: input.target,
+                    agentProfileId: 'main',
+                    agentName: 'Main',
+                    connectionId: 'conn-1',
+                    model: 'gpt-test',
+                    phase: 'main_turn' as const,
+                    status: 'error' as const,
+                    startedAt: Date.now(),
+                    durationMs: 25,
+                    toolSteps: [
+                        {
+                            stepIndex: 0,
+                            toolCallId: 'tc1',
+                            toolName: 'write_file',
+                            args: {},
+                            result: 'ok',
+                            ok: true,
+                            durationMs: 5,
+                            startedAt: Date.now(),
+                        },
+                    ],
+                    usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, totalTokens: 15 },
+                };
+                throw new MaxToolRoundsError(3, errTrace, {
+                    target: input.target,
+                    agentId: 'main',
+                    reason: 'error',
+                    completedTurnMessages: [],
+                    readSetSnapshot: {},
+                    stagedSnapshot: {},
+                    errorMessage: 'exceeded maxToolRounds (3)',
+                    createdAt: Date.now(),
+                });
+            }),
+            resumeTurn: vi.fn(),
+        } as unknown as PipelineOrchestrator;
+
+        const handleMax = createAgenticInterceptor({
+            bridge,
+            orchestrator: orchestratorMaxRounds,
+            getSettings: () => settings,
+            getAppStore: () => appStore,
+            registerGlobal: false,
+        });
+
+        await handleMax.interceptor(stMocks.state.chat, 4096, () => {}, 'normal');
+        expect(rollbackSpy).not.toHaveBeenCalled();
+        expect(stMocks.state.chat).toHaveLength(3);
+        expect(stMocks.state.chat[2]?.mes).toBe('Half-written story in /output.md');
+        expect(appStore.pushToast).toHaveBeenCalledWith(
+            expect.stringContaining('已保存断点'),
+            'warning',
+        );
+        handleMax.dispose();
     });
 
     it('preserves new swipe slot and salvaged text when swipe takeover throws TurnInterruptedError', async () => {

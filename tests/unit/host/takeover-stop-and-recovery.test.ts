@@ -105,6 +105,7 @@ const stMocks = vi.hoisted(() => {
         GENERATION_STOPPED: 'generation_stopped',
         CHAT_CHANGED: 'chat_id_changed',
         MESSAGE_RECEIVED: 'message_received',
+        MESSAGE_SWIPED: 'message_swiped',
         MESSAGE_UPDATED: 'message_updated',
         MESSAGE_DELETED: 'message_deleted',
         CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
@@ -585,8 +586,22 @@ describe('Instant native Stop, pre-interceptor latch, swipe watchdog, and resume
             expect(abortSpy).toHaveBeenCalledWith(true);
             expect(runTurnSpy).not.toHaveBeenCalled();
             expect(handle.isTakeoverActive()).toBe(false);
-            // Out-of-bounds swipe_id (5) was clamped safely to 1 so ST endSwipe() never throws
+            // Out-of-bounds swipe_id (5) was clamped safely to 1 so ST endSwipe() never throws,
+            // and swipe + render events fired so JS-Slash-Runner re-renders the restored swipe.
             expect(stMocks.state.chat[1]?.swipe_id).toBe(1);
+            expect(stMocks.state.chat[1]?.mes).toBe('s1');
+            expect(stMocks.fns.syncSwipeToMes).toHaveBeenCalledWith(1, 1);
+            expect(stMocks.fns.updateMessageBlock).toHaveBeenCalledWith(
+                1,
+                expect.objectContaining({ mes: 's1', swipe_id: 1 }),
+                { rerenderMessage: true },
+            );
+            expect(stMocks.fns.eventEmit).toHaveBeenCalledWith(stMocks.event_types.MESSAGE_SWIPED, 1);
+            expect(stMocks.fns.eventEmit).toHaveBeenCalledWith(
+                stMocks.event_types.CHARACTER_MESSAGE_RENDERED,
+                1,
+                'swipe',
+            );
             expect(dispatchHostEventSpy).toHaveBeenCalledWith(
                 'turn_aborted',
                 expect.objectContaining({ phase: 'main_turn' }),
@@ -753,7 +768,7 @@ describe('Instant native Stop, pre-interceptor latch, swipe watchdog, and resume
         expect(setStateSpy).toHaveBeenCalledWith(expect.objectContaining({ stepCount: 4 }));
         renderer.onToolStart('read_file');
         expect(setStateSpy).toHaveBeenLastCalledWith(
-            expect.objectContaining({ stepCount: 5, currentStep: '正在执行工具 · read_file' }),
+            expect.objectContaining({ stepCount: 5, currentStep: '执行工具 read_file 中' }),
         );
         await renderer.abort({ wasUserStop: true });
 
@@ -818,7 +833,7 @@ describe('Instant native Stop, pre-interceptor latch, swipe watchdog, and resume
             // Derived from cp.priorToolSteps (3) -> first resumed tool is step 4
             await handle.resumeTakeoverTurn({ messageId: 1, swipeId: 0 });
             expect(setStateSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ stepCount: 4, currentStep: '正在执行工具 · edit_file' }),
+                expect.objectContaining({ stepCount: 4, currentStep: '执行工具 edit_file 中' }),
             );
 
             // Rollback resume derives from previousRoundSnapshot.toolStepsSnapshot (1) -> first tool is step 2
@@ -828,7 +843,7 @@ describe('Instant native Stop, pre-interceptor latch, swipe watchdog, and resume
                 { rollbackLastToolRound: true },
             );
             expect(setStateSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ stepCount: 2, currentStep: '正在执行工具 · edit_file' }),
+                expect.objectContaining({ stepCount: 2, currentStep: '执行工具 edit_file 中' }),
             );
         } finally {
             handle.dispose();

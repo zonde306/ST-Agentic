@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultMainAgent, createDefaultPreset } from '@/core/config';
 import { WIClassifier } from '@/core/lore';
+import { ChatDataStore } from '@/core/store';
 import { DecoratorCompiler, groupTriggersForExecution } from '@/core/triggers';
 import type { RawLoreEntry, TriggerRule } from '@/core/types';
-import { VirtualFileSystem } from '@/core/vfs';
+import { ScopedToolGuard, VirtualFileSystem } from '@/core/vfs';
 import { inferRuleFromLoreEntry } from '@/ui/studio/PipelineView';
 import { MemoryHostBridge } from '../../mocks';
 
@@ -744,5 +745,65 @@ describe('DecoratorCompiler & Trigger Grouping', () => {
         expect(legacyScript.phase).toBe('before_turn');
         expect(legacyScript.barrier).toBe('turn');
         expect(legacyScript.events).toBeUndefined();
+    });
+
+    it('grants derived trigger agents read access across /** (including /character/*) while keeping write paths strict', async () => {
+        const compiler = new DecoratorCompiler();
+        const compiled = compiler.compile([
+            makeEntry({
+                uid: 501,
+                comment: '变量维护触发器',
+                content: '@@trigger phase=after order=2 target=/state/variables.json\n读取角色卡设定并更新变量。',
+            }),
+            makeEntry({
+                uid: 502,
+                comment: '旧版变量维护',
+                content: '@@variables_json\n根据角色描述维护变量。',
+            }),
+            makeEntry({
+                uid: 503,
+                comment: '条目维护',
+                content: '@@replace\n参考角色设定更新条目。',
+            }),
+        ]);
+
+        const varsTrigger = compiled.triggers.find((t) => t.label === '变量维护触发器')!;
+        const legacyVarsTrigger = compiled.triggers.find((t) => t.label === '旧版变量维护')!;
+        const replaceTrigger = compiled.triggers.find((t) => t.label === '条目维护')!;
+
+        const bridge = new MemoryHostBridge({
+            chat: [
+                { id: 0, name: 'User', isUser: true, mes: 'Hi', swipeId: 0 },
+                { id: 1, name: 'Alice', isUser: false, mes: 'Hello', swipeId: 0, swipes: ['Hello'] },
+            ],
+            characterFields: {
+                description: 'Alice is an alchemist from Silver Harbor.',
+            },
+        });
+        const store = new ChatDataStore(bridge);
+        const vfs = new VirtualFileSystem({ bridge, store });
+
+        for (const [rule, expectedWrite] of [
+            [varsTrigger, ['/state/variables.json']],
+            [legacyVarsTrigger, ['/state/variables.json']],
+            [replaceTrigger, [replaceTrigger.targetPath!]],
+        ] as const) {
+            const agent = compiled.derivedAgents[rule.agentProfileId];
+            expect(agent.permissions.read).toContain('/**');
+            expect(agent.permissions.write).toEqual(expectedWrite);
+            expect(agent.enabledTools).toContain('list_dir');
+            expect(agent.enabledTools).toContain('read_file');
+
+            const guard = new ScopedToolGuard(vfs, agent.permissions, {
+                target: { messageId: 1, swipeId: 0 },
+                staged: true,
+            });
+            await expect(guard.read('/character/description.md')).resolves.toContain(
+                'Alice is an alchemist from Silver Harbor.',
+            );
+            await expect(guard.write('/memory/forbidden.md', 'nope')).rejects.toThrow(
+                /Unauthorized VFS write access/i,
+            );
+        }
     });
 });

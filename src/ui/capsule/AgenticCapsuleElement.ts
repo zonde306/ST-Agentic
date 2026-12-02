@@ -77,6 +77,7 @@ export interface AgenticCapsuleData {
     stage?: CapsuleStage;
     stageDetail?: string;
     stageLabel?: string;
+    round?: number;
     waitingTasks?: CapsuleWaitingTask[];
     failedTasks?: CapsuleFailedTaskSummary[];
     summary: string;
@@ -1240,15 +1241,73 @@ function normalizeLegacyStepLabel(rawStep: string | undefined): string {
         if (isSubAgentToolName(toolName)) {
             return t('等待子任务完成 · {label}', { label: extractSubAgentDisplayLabel(toolName) });
         }
-        return t('正在执行工具 · {tool}', { tool: toolName });
+        return t('执行工具 {tool} 中', { tool: toolName });
     }
     if (/^Finished:\s*(.+)$/i.test(trimmed)) {
-        return t('等待工具调用响应');
+        return t('等待下一轮响应');
     }
     if (/^Background tasks running$/i.test(trimmed) || /^\d+\s+background tasks?$/i.test(trimmed)) {
         return t('正在处理后台任务');
     }
     return trimmed;
+}
+
+/**
+ * Condense internal retry codes or verbose HTTP/network errors into a short
+ * localized hint suitable for the capsule retry indicator line.
+ */
+export function formatBriefRetryReason(raw?: string): string {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) {
+        return t('响应异常');
+    }
+    if (/EMPTY_RESPONSE|\bempty[_ ]?response\b/i.test(trimmed)) {
+        return t('空响应');
+    }
+    if (/MALFORMED_TOOL_CALL|malformed[_ ]?tool|invalid tool[_ ]?(call|args|arguments)/i.test(trimmed)) {
+        return t('工具参数格式错误');
+    }
+    if (/TOOL_CHOICE_VIOLATION|tool[_ ]?choice/i.test(trimmed)) {
+        return t('未按要求调用工具');
+    }
+    if (/OUTPUT_VALIDATION_RETRY|output[_ ]?validation/i.test(trimmed)) {
+        return t('输出校验未通过');
+    }
+    if (/\b429\b|rate.?limit|too many requests/i.test(trimmed)) {
+        return t('请求限流 (429)');
+    }
+    if (/\b408\b|\b504\b|timeout|timed out|ETIMEDOUT/i.test(trimmed)) {
+        return t('请求超时');
+    }
+    const statusMatch = /\b(5\d\d)\b/.exec(trimmed);
+    if (statusMatch) {
+        return t('上游服务异常 ({status})', { status: statusMatch[1] });
+    }
+    if (/ECONN|ENOTFOUND|EAI_AGAIN|socket|network|failed to fetch|fetch failed/i.test(trimmed)) {
+        return t('网络异常');
+    }
+    if (/\bsse\b|stream|unexpected end|\beof\b/i.test(trimmed)) {
+        return t('流连接中断');
+    }
+
+    let cleaned = trimmed
+        .replace(/^\[[A-Z0-9_:-]+\]\s*/i, '')
+        .replace(/^[A-Z][A-Z0-9_]+:\s*/g, '')
+        .replace(/\{[\s\S]*$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned) {
+        return t('响应异常');
+    }
+    if (cleaned.length > 24) {
+        cleaned = `${cleaned.slice(0, 24).trimEnd()}…`;
+    }
+    return cleaned;
+}
+
+function isFormattedTemplateLabel(rawText: string, templatePrefix: string): boolean {
+    const cleanPrefix = templatePrefix.trim();
+    return Boolean(cleanPrefix && rawText.startsWith(cleanPrefix));
 }
 
 function formatStageHeadline(state: AgenticCapsuleData): string | null {
@@ -1275,27 +1334,33 @@ function formatStageHeadline(state: AgenticCapsuleData): string | null {
             return t('正在执行前置任务 · {label}', { label: rawDetail });
         }
         case 'waiting_response':
-            return t('等待响应');
+            if (typeof state.round === 'number' && Number.isFinite(state.round) && state.round > 1) {
+                return t('等待第 {round} 轮响应', { round: Math.floor(state.round) });
+            }
+            return t('等待首轮响应');
         case 'waiting_tool_response':
-            return t('等待工具调用响应');
+            if (typeof state.round === 'number' && Number.isFinite(state.round) && state.round >= 2) {
+                return t('等待第 {round} 轮响应', { round: Math.floor(state.round) });
+            }
+            return t('等待下一轮响应');
         case 'thinking':
             return t('正在思考');
         case 'preparing_tools': {
             if (!rawDetail) {
-                return t('正在准备工具调用');
+                return t('正在准备调用工具');
             }
-            const prefix = t('正在准备工具调用');
-            if (explicitDetail === undefined && rawDetail.startsWith(prefix)) {
+            const prepHead = t('正在准备调用 {tool}', { tool: '__X__' }).split('__X__')[0];
+            if (explicitDetail === undefined && isFormattedTemplateLabel(rawDetail, prepHead)) {
                 return rawDetail;
             }
-            return t('正在准备工具调用 · {tool}', { tool: rawDetail });
+            return t('正在准备调用 {tool}', { tool: rawDetail });
         }
         case 'executing_tools': {
             if (!rawDetail) {
-                return t('正在执行工具');
+                return t('执行工具中');
             }
-            const prefix = t('正在执行工具');
-            if (explicitDetail === undefined && rawDetail.startsWith(prefix)) {
+            const execHead = t('执行工具 {tool} 中', { tool: '__X__' }).split('__X__')[0];
+            if (explicitDetail === undefined && isFormattedTemplateLabel(rawDetail, execHead)) {
                 return rawDetail;
             }
             if (isSubAgentToolName(rawDetail)) {
@@ -1303,7 +1368,7 @@ function formatStageHeadline(state: AgenticCapsuleData): string | null {
                     label: extractSubAgentDisplayLabel(rawDetail),
                 });
             }
-            return t('正在执行工具 · {tool}', { tool: rawDetail });
+            return t('执行工具 {tool} 中', { tool: rawDetail });
         }
         case 'waiting_subagent': {
             if (!rawDetail) {
@@ -1321,10 +1386,8 @@ function formatStageHeadline(state: AgenticCapsuleData): string | null {
             return t('正在生成回复');
         case 'retrying': {
             const attempt = state.retryAttempt ?? 1;
-            const maxAttempts = state.retryMaxAttempts;
-            return typeof maxAttempts === 'number' && maxAttempts > 0
-                ? t('响应异常，正在重试 ({attempt}/{max})', { attempt, max: maxAttempts })
-                : t('响应异常，正在重试 ({attempt})', { attempt });
+            const reason = formatBriefRetryReason(state.retryReason ?? rawDetail);
+            return t('第 {attempt} 次重试，原因 {reason}', { attempt, reason });
         }
         default:
             return null;
@@ -1382,14 +1445,10 @@ function buildSummaryParts(state: AgenticCapsuleData): CapsuleSummaryParts {
         }
         case 'retrying': {
             const attempt = state.retryAttempt ?? 1;
-            const maxAttempts = state.retryMaxAttempts;
-            const main =
-                typeof maxAttempts === 'number' && maxAttempts > 0
-                    ? t('响应异常，正在重试 ({attempt}/{max})', { attempt, max: maxAttempts })
-                    : t('响应异常，正在重试 ({attempt})', { attempt });
+            const reason = formatBriefRetryReason(state.retryReason ?? state.stageDetail);
             return {
-                main,
-                meta: state.retryReason?.trim() || '',
+                main: t('第 {attempt} 次重试，原因 {reason}', { attempt, reason }),
+                meta: '',
             };
         }
         case 'background-running': {
@@ -1949,11 +2008,18 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                                 ...(defaultBypass ? { onBypassWaiting: defaultBypass } : {}),
                             }
                             : { waitingTasks: [], onBypassWaiting: undefined };
+                const nextRound =
+                    typeof event.round === 'number' && Number.isFinite(event.round) && event.round >= 1
+                        ? Math.floor(event.round)
+                        : nextStage === 'waiting_response'
+                            ? 1
+                            : this._state.round;
                 this.setState({
                     status: nextStatus,
                     stage: nextStage,
                     stageDetail: event.stageDetail,
                     stageLabel: undefined,
+                    round: nextRound,
                     currentStep: event.stageDetail,
                     ...waitingTasksPatch,
                     ...(nextStage !== 'retrying'
@@ -1972,10 +2038,15 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 if (event.phase === 'after_turn' || event.phase === 'maintenance') {
                     return;
                 }
+                const nextRound =
+                    typeof event.round === 'number' && Number.isFinite(event.round) && event.round >= 1
+                        ? Math.floor(event.round)
+                        : this._state.round;
                 this.setState({
                     status: 'retrying',
                     stage: 'retrying',
                     stageLabel: undefined,
+                    round: nextRound,
                     waitingTasks: [],
                     onBypassWaiting: undefined,
                     retryAttempt: event.retryAttempt ?? 1,
@@ -2026,10 +2097,18 @@ export class AgenticCapsuleElement extends BaseHTMLElement {
                 } else if (event.kind === 'tool_started') {
                     const toolName = event.toolStep?.toolName;
                     const isSubAgent = Boolean(toolName && isSubAgentToolName(toolName));
+                    const toolRound =
+                        typeof event.toolStep?.roundIndex === 'number'
+                        && Number.isFinite(event.toolStep.roundIndex)
+                        && event.toolStep.roundIndex >= 0
+                            ? Math.floor(event.toolStep.roundIndex) + 1
+                            : this._state.round;
                     this.setState({
                         status: 'retrieving',
                         stage: isSubAgent ? 'waiting_subagent' : 'executing_tools',
+                        stageDetail: toolName,
                         stageLabel: undefined,
+                        round: toolRound,
                         currentStep: toolName,
                         waitingTasks: [],
                         onBypassWaiting: undefined,

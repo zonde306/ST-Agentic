@@ -768,11 +768,11 @@ export class DecoratorCompiler {
             if (!existingProfile) {
                 const tools =
                     targetPath === '/state/variables.json'
-                        ? ['read_variables', 'patch_variables', 'read_file']
+                        ? ['read_variables', 'patch_variables', 'read_file', 'list_dir']
                         : targetPath === '/output.md'
-                            ? ['read_file', 'edit_file', 'append_file', 'write_file', 'read_variables']
+                            ? ['read_file', 'list_dir', 'edit_file', 'append_file', 'write_file', 'read_variables']
                             : targetPath
-                                ? ['read_file', 'edit_file', 'write_file', 'read_variables']
+                                ? ['read_file', 'list_dir', 'edit_file', 'write_file', 'read_variables']
                                 : [
                                     'list_dir',
                                     'search_files',
@@ -784,11 +784,11 @@ export class DecoratorCompiler {
                                 ];
                 const permissions: ScopedPermissions =
                     targetPath === '/state/variables.json'
-                        ? { read: ['/state/variables.json', '/lorebooks/**', '/memory/**'], write: ['/state/variables.json'] }
+                        ? { read: ['/**'], write: ['/state/variables.json'] }
                         : targetPath === '/output.md'
                             ? { read: ['/**', '/state/variables.json'], write: ['/output.md'] }
                             : targetPath
-                                ? { read: [targetPath, '/state/variables.json', '/lorebooks/**'], write: [targetPath] }
+                                ? { read: ['/**'], write: [targetPath] }
                                 : { read: ['/**'], write: ['/memory/**', '/scratch/**', '/lorebooks/**', '/state/variables.json'] };
 
                 derivedAgent = buildDerivedTriggerAgent({
@@ -850,9 +850,9 @@ export class DecoratorCompiler {
                     `You maintain the World Info entry stored at "${vfsPath}".`,
                     'First inspect the current content via read_file, then apply surgical updates via edit_file or full updates via write_file ONLY to that target path.',
                 ].join('\n'),
-                enabledTools: ['read_file', 'edit_file', 'write_file', 'read_variables'],
+                enabledTools: ['read_file', 'list_dir', 'edit_file', 'write_file', 'read_variables'],
                 permissions: {
-                    read: [vfsPath, '/state/variables.json'],
+                    read: ['/**'],
                     write: [vfsPath],
                 },
             });
@@ -910,9 +910,9 @@ export class DecoratorCompiler {
                     'Complete all variable update tasks listed in the prompt and ignore any legacy instructions asking to output raw JSON/YAML text instead of calling patch_variables.',
                     'If patch_variables reports a schema validation error, inspect the failing field paths and fix them in the same turn.',
                 ].join('\n'),
-                enabledTools: ['read_variables', 'patch_variables', 'read_file'],
+                enabledTools: ['read_variables', 'patch_variables', 'read_file', 'list_dir'],
                 permissions: {
-                    read: ['/state/variables.json', '/lorebooks/**', '/memory/**'],
+                    read: ['/**'],
                     write: ['/state/variables.json'],
                 },
             });

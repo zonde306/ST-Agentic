@@ -62,6 +62,7 @@ export interface AwaitTurnBarriersOptions {
 
 interface InternalTaskRecord {
     status: BackgroundTaskStatus;
+    chatId?: string;
     controller: AbortController;
     promise: Promise<unknown>;
     targetPath?: string;
@@ -260,8 +261,10 @@ export class BarrierCoordinator {
             resolveQueueTail = res;
         });
 
+        const taskChatId = this.traceLogger?.getActiveChat();
         const record: InternalTaskRecord = {
             status,
+            ...(taskChatId ? { chatId: taskChatId } : {}),
             controller,
             promise: Promise.resolve(),
             ...(descriptor.targetPath ? { targetPath: descriptor.targetPath } : {}),
@@ -277,7 +280,7 @@ export class BarrierCoordinator {
             }
         }
 
-        this.emitTaskUpdated(record.status);
+        this.emitTaskUpdated(record.status, record.chatId);
 
         const execCtx: BarrierTaskExecutionContext = {
             taskId,
@@ -288,7 +291,7 @@ export class BarrierCoordinator {
                     return;
                 }
                 record.status.currentStep = step;
-                this.emitTaskUpdated(record.status);
+                this.emitTaskUpdated(record.status, record.chatId);
             },
         };
 
@@ -304,7 +307,7 @@ export class BarrierCoordinator {
                     await racePredecessorsWithAbort(predecessors, controller.signal, taskId);
                     if (!record.finalized && record.status.state === 'queued') {
                         record.status.state = 'running';
-                        this.emitTaskUpdated(record.status);
+                        this.emitTaskUpdated(record.status, record.chatId);
                     }
                 }
 
@@ -598,6 +601,19 @@ export class BarrierCoordinator {
         return count;
     }
 
+    /**
+     * Abort all active tasks and clear all retained task history when switching chats
+     * so stale task statuses from the previous chat do not leak into the new chat's UI.
+     */
+    resetForChatChange(reason = 'chat_changed'): number {
+        const aborted = this.abortAll(reason);
+        this.tasks.clear();
+        this.activeTurnTasks.clear();
+        this.selfQueueTails.clear();
+        this.notifyTurnTasksChanged();
+        return aborted;
+    }
+
     private buildSelfQueueKeys(
         agentProfileId: string,
         targetPath?: string,
@@ -656,12 +672,13 @@ export class BarrierCoordinator {
         } else {
             delete record.status.error;
         }
-        this.emitTaskUpdated(record.status);
+        this.emitTaskUpdated(record.status, record.chatId);
     }
 
-    private emitTaskUpdated(status: BackgroundTaskStatus): void {
+    private emitTaskUpdated(status: BackgroundTaskStatus, chatId?: string): void {
         this.traceLogger?.emit({
             kind: 'background_task_updated',
+            ...(chatId ? { chatId } : {}),
             target: { ...status.target },
             timestamp: Date.now(),
             phase: status.phase,

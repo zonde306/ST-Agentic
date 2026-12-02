@@ -75,6 +75,7 @@ export type EjsEvaluatorStub = (
 export type SlashCommandStub = (command: string, signal?: AbortSignal) => Promise<string> | string;
 
 export interface MemoryHostBridgeInit {
+    chatId?: string | null;
     chat?: ChatMessageSnapshot[];
     metadata?: Record<string, unknown>;
     identity?: Partial<HostIdentity>;
@@ -215,8 +216,10 @@ export class MemoryHostBridge implements HostBridge {
     public admin?: HostAdminBridge;
 
     private slashHandler?: SlashCommandStub;
+    private chatId: string | null;
 
     constructor(init: MemoryHostBridgeInit = {}) {
+        this.chatId = init.chatId ?? null;
         this.chat = init.chat ? [...init.chat] : [];
         this.metadata = init.metadata ? { ...init.metadata } : {};
         this.ejsFeatures = init.ejsFeatures ?? { invertEnabled: false };
@@ -1267,6 +1270,14 @@ export class MemoryHostBridge implements HostBridge {
         }
         this.reportedCompatCodes.add(code);
         this.compatWarnings.push({ code, message });
+    }
+
+    getChatId(): string | null {
+        return this.chatId;
+    }
+
+    setChatId(chatId: string | null): void {
+        this.chatId = chatId;
     }
 
     setSlashHandler(fn?: SlashCommandStub): void {

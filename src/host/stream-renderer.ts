@@ -37,6 +37,7 @@ import type {
 import {
     AgenticCapsuleElement,
     extractSubAgentDisplayLabel,
+    formatBriefRetryReason,
     isSubAgentToolName,
     placeAgenticCapsule,
     registerAgenticCapsuleElement,
@@ -66,6 +67,7 @@ export interface StreamSessionAbortOptions {
     reason?: string;
     errorMessage?: string;
     wasUserStop?: boolean;
+    onResume?: () => void | Promise<void>;
 }
 
 export interface StreamSessionInterruptedOptions {
@@ -396,6 +398,7 @@ export class StreamRenderer {
     private reasoningStartMs?: number;
     private reasoningEndMs?: number;
     private stepCount = 0;
+    private currentRound = 1;
 
     private rafHandle: number | null = null;
     private needsFlush = false;
@@ -850,13 +853,19 @@ export class StreamRenderer {
     /**
      * Update `<agentic-capsule>` with a structured generation stage and plain localized label.
      */
-    setStage(stage: StreamStage, detail?: string): void {
+    setStage(stage: StreamStage, detail?: string, round?: number): void {
         if (this.finalized) {
             return;
+        }
+        if (typeof round === 'number' && Number.isFinite(round) && round >= 1) {
+            this.currentRound = Math.floor(round);
+        } else if (stage === 'waiting_response') {
+            this.currentRound = 1;
         }
         const trimmedDetail = detail?.trim() ?? '';
         let status: 'retrieving' | 'streaming' | 'retrying' = 'retrieving';
         let currentStep = '';
+        const roundForState = this.currentRound;
 
         switch (stage) {
             case 'preparing':
@@ -871,12 +880,24 @@ export class StreamRenderer {
                 break;
             case 'waiting_response':
                 status = 'retrieving';
-                currentStep = t('等待响应');
+                currentStep =
+                    roundForState > 1
+                        ? t('等待第 {round} 轮响应', { round: roundForState })
+                        : t('等待首轮响应');
                 break;
-            case 'waiting_tool_response':
+            case 'waiting_tool_response': {
                 status = 'retrieving';
-                currentStep = t('等待工具调用响应');
+                const resolvedRound =
+                    typeof round === 'number' && Number.isFinite(round) && round >= 2
+                        ? Math.floor(round)
+                        : roundForState >= 2
+                            ? roundForState
+                            : undefined;
+                currentStep = resolvedRound
+                    ? t('等待第 {round} 轮响应', { round: resolvedRound })
+                    : t('等待下一轮响应');
                 break;
+            }
             case 'thinking':
                 status = 'streaming';
                 currentStep = t('正在思考');
@@ -884,14 +905,14 @@ export class StreamRenderer {
             case 'preparing_tools':
                 status = 'retrieving';
                 currentStep = trimmedDetail
-                    ? t('正在准备工具调用 · {tool}', { tool: trimmedDetail })
-                    : t('正在准备工具调用');
+                    ? t('正在准备调用 {tool}', { tool: trimmedDetail })
+                    : t('正在准备调用工具');
                 break;
             case 'executing_tools':
                 status = 'retrieving';
                 currentStep = trimmedDetail
-                    ? t('正在执行工具 · {tool}', { tool: trimmedDetail })
-                    : t('正在执行工具');
+                    ? t('执行工具 {tool} 中', { tool: trimmedDetail })
+                    : t('执行工具中');
                 break;
             case 'waiting_subagent':
                 status = 'retrieving';
@@ -905,7 +926,10 @@ export class StreamRenderer {
                 break;
             case 'retrying':
                 status = 'retrying';
-                currentStep = trimmedDetail || t('响应异常，正在重试');
+                currentStep = t('第 {attempt} 次重试，原因 {reason}', {
+                    attempt: 1,
+                    reason: formatBriefRetryReason(trimmedDetail),
+                });
                 break;
         }
 
@@ -914,6 +938,7 @@ export class StreamRenderer {
             stage,
             stageDetail: trimmedDetail || undefined,
             stageLabel: undefined,
+            round: roundForState,
             waitingTasks: [],
             onBypassWaiting: undefined,
             currentStep,
@@ -1007,7 +1032,7 @@ export class StreamRenderer {
                     Array.isArray(event.waitingTasks) ? event.waitingTasks : [],
                 );
             } else if (event.stage) {
-                this.setStage(event.stage, event.stageDetail);
+                this.setStage(event.stage, event.stageDetail, event.round);
             }
         }
     }
@@ -1025,10 +1050,10 @@ export class StreamRenderer {
             typeof options.maxAttempts === 'number' && options.maxAttempts > 0
                 ? Math.floor(options.maxAttempts)
                 : undefined;
-        const retryStep =
-            maxAttempts !== undefined
-                ? t('响应异常，正在重试 ({attempt}/{max})', { attempt, max: maxAttempts })
-                : t('响应异常，正在重试 ({attempt})', { attempt });
+        const retryStep = t('第 {attempt} 次重试，原因 {reason}', {
+            attempt,
+            reason: formatBriefRetryReason(options.reason),
+        });
 
         this.currentRoundText = '';
         this.pendingToolReset = false;
@@ -1042,6 +1067,7 @@ export class StreamRenderer {
             status: 'retrying',
             stage: 'retrying',
             stageLabel: undefined,
+            round: this.currentRound,
             waitingTasks: [],
             onBypassWaiting: undefined,
             currentStep: retryStep,
@@ -1137,9 +1163,12 @@ export class StreamRenderer {
     }
 
     /** Handle tool start mid-turn: mark round reset boundary and reflect active tool in capsule. */
-    onToolStart(toolName: string, detailLabel?: string): void {
+    onToolStart(toolName: string, detailLabel?: string, round?: number): void {
         if (this.finalized) {
             return;
+        }
+        if (typeof round === 'number' && Number.isFinite(round) && round >= 1) {
+            this.currentRound = Math.floor(round);
         }
         if (OUTPUT_MUTATION_TOOLS.has(toolName)) {
             this.cancelScheduledFlush();
@@ -1154,11 +1183,12 @@ export class StreamRenderer {
             stage: isSubAgent ? 'waiting_subagent' : 'executing_tools',
             stageDetail: displayLabel,
             stageLabel: undefined,
+            round: this.currentRound,
             waitingTasks: [],
             onBypassWaiting: undefined,
             currentStep: isSubAgent
                 ? t('等待子任务完成 · {label}', { label: displayLabel })
-                : t('正在执行工具 · {tool}', { tool: displayLabel }),
+                : t('执行工具 {tool} 中', { tool: displayLabel }),
             stepCount: this.stepCount,
             summary: '',
             retryAttempt: undefined,
@@ -1168,10 +1198,17 @@ export class StreamRenderer {
     }
 
     /** Handle tool completion mid-turn. */
-    onToolComplete(toolName: string): void {
+    onToolComplete(toolName: string, round?: number): void {
         if (this.finalized) {
             return;
         }
+        const nextRound = Math.max(
+            2,
+            (typeof round === 'number' && Number.isFinite(round) && round >= 1
+                ? Math.floor(round)
+                : this.currentRound) + 1,
+        );
+        this.currentRound = nextRound;
         if (OUTPUT_MUTATION_TOOLS.has(toolName)) {
             // Cancel any queued streaming preview frame so it cannot overwrite freshly rendered host DOM/iframes.
             this.cancelScheduledFlush();
@@ -1201,9 +1238,10 @@ export class StreamRenderer {
             stage: 'waiting_tool_response',
             stageDetail: undefined,
             stageLabel: undefined,
+            round: nextRound,
             waitingTasks: [],
             onBypassWaiting: undefined,
-            currentStep: t('等待工具调用响应'),
+            currentStep: t('等待第 {round} 轮响应', { round: nextRound }),
             stepCount: this.stepCount,
             summary: '',
             retryAttempt: undefined,
@@ -1269,6 +1307,39 @@ export class StreamRenderer {
         return this.currentRoundText;
     }
 
+    /** Read `/output.md` content already committed into the host target message/swipe slot. */
+    getCommittedHostOutput(): string {
+        return this.readHostTargetOutput();
+    }
+
+    private readHostTargetOutput(msg?: Record<string, unknown>): string {
+        const targetMsg = msg ?? this.getChatMessage();
+        if (!targetMsg) {
+            return '';
+        }
+        const swipes = Array.isArray(targetMsg.swipes) ? (targetMsg.swipes as unknown[]) : undefined;
+        if (this.action === 'swipe') {
+            if (
+                swipes
+                && this.target.swipeId >= 0
+                && this.target.swipeId < swipes.length
+                && typeof swipes[this.target.swipeId] === 'string'
+            ) {
+                return swipes[this.target.swipeId] as string;
+            }
+            return '';
+        }
+        if (
+            swipes
+            && this.target.swipeId >= 0
+            && this.target.swipeId < swipes.length
+            && typeof swipes[this.target.swipeId] === 'string'
+        ) {
+            return swipes[this.target.swipeId] as string;
+        }
+        return typeof targetMsg.mes === 'string' ? targetMsg.mes : '';
+    }
+
     /**
      * Commit the final assistant text, persist chat & swipe state, render `display` regex/overrides,
      * and emit native SillyTavern events.
@@ -1325,6 +1396,7 @@ export class StreamRenderer {
             status: options.hasBackgroundTasks ? 'background-running' : 'done',
             stage: undefined,
             stageLabel: undefined,
+            round: undefined,
             waitingTasks: [],
             onBypassWaiting: undefined,
             currentStep: options.hasBackgroundTasks ? t('正在处理后台任务') : '',
@@ -1360,8 +1432,12 @@ export class StreamRenderer {
         const msg = this.getChatMessage();
         if (msg) {
             this.ensureMesElementAttached(msg, { scroll: false });
+            const effectiveOutput =
+                options.currentOutput.trim().length > 0
+                    ? options.currentOutput
+                    : this.readHostTargetOutput(msg);
             const { visibleText, reasoningText } = splitStreamingReasoning(
-                options.currentOutput,
+                effectiveOutput,
                 this.explicitReasoningText,
             );
             await this.persistCommittedOutput(msg, visibleText, reasoningText, {
@@ -1386,6 +1462,7 @@ export class StreamRenderer {
             status: 'interrupted',
             stage: undefined,
             stageLabel: undefined,
+            round: undefined,
             waitingTasks: [],
             onBypassWaiting: undefined,
             canResume: true,
@@ -1416,16 +1493,20 @@ export class StreamRenderer {
 
         const isUserStop = Boolean(options.wasUserStop);
         const partialRaw = this.hasOutputPreview ? this.outputPreviewText : this.currentRoundText;
-        const hasPartialText = partialRaw.trim().length > 0;
         const msg = this.getChatMessage();
+        const hostOutput = msg ? this.readHostTargetOutput(msg) : '';
+        const effectivePartialRaw = partialRaw.trim().length > 0 ? partialRaw : hostOutput;
+        const hasPartialText = effectivePartialRaw.trim().length > 0;
 
         if (this.action === 'continue') {
             if (msg) {
                 const combined = this.hasOutputPreview
                     ? partialRaw
-                    : hasPartialText
+                    : partialRaw.trim().length > 0
                       ? `${this.existingContent}${partialRaw}`
-                      : this.existingContent;
+                      : hostOutput.trim().length > 0
+                        ? hostOutput
+                        : this.existingContent;
                 const { visibleText, reasoningText } = splitStreamingReasoning(
                     combined,
                     this.explicitReasoningText,
@@ -1433,15 +1514,43 @@ export class StreamRenderer {
                 await this.persistCommittedOutput(msg, visibleText, reasoningText, {
                     nonBlockingSave: isUserStop,
                 });
+                if (visibleText.trim().length > 0) {
+                    if (isUserStop) {
+                        void emitMessageRenderedEvent(this.target.messageId, msg).catch(() => {});
+                    } else {
+                        await emitMessageRenderedEvent(this.target.messageId, msg);
+                    }
+                }
             }
         } else if (hasPartialText && msg) {
             const { visibleText, reasoningText } = splitStreamingReasoning(
-                partialRaw,
+                effectivePartialRaw,
                 this.explicitReasoningText,
             );
             await this.persistCommittedOutput(msg, visibleText, reasoningText, {
+                showSwipeFallback: this.action === 'swipe',
                 nonBlockingSave: isUserStop,
             });
+            if (this.action === 'swipe') {
+                if (typeof updateSwipeCounter === 'function') {
+                    if (isUserStop) {
+                        void Promise.resolve(updateSwipeCounter(this.target.messageId)).catch(() => {});
+                    } else {
+                        await updateSwipeCounter(this.target.messageId);
+                    }
+                }
+                if (typeof refreshSwipeButtons === 'function') {
+                    refreshSwipeButtons(true);
+                }
+            }
+            if (visibleText.trim().length > 0) {
+                const renderType = this.action === 'swipe' ? 'swipe' : undefined;
+                if (isUserStop) {
+                    void emitMessageRenderedEvent(this.target.messageId, msg, renderType).catch(() => {});
+                } else {
+                    await emitMessageRenderedEvent(this.target.messageId, msg, renderType);
+                }
+            }
         } else if (this.createdNewMessage) {
             if (Array.isArray(chat) && this.target.messageId === chat.length - 1) {
                 chat.pop();
@@ -1483,6 +1592,7 @@ export class StreamRenderer {
                     status: 'idle',
                     stage: undefined,
                     stageLabel: undefined,
+                    round: undefined,
                     waitingTasks: [],
                     onBypassWaiting: undefined,
                     currentStep: '',
@@ -1501,6 +1611,19 @@ export class StreamRenderer {
                 }
             }
             this.detachEventListener();
+            const swipeEventName = (event_types as Record<string, string | undefined>)?.MESSAGE_SWIPED;
+            if (swipeEventName && typeof eventSource?.emit === 'function') {
+                if (isUserStop) {
+                    void eventSource.emit(swipeEventName, this.target.messageId).catch(() => {});
+                } else {
+                    await eventSource.emit(swipeEventName, this.target.messageId);
+                }
+            }
+            if (isUserStop) {
+                void emitMessageRenderedEvent(this.target.messageId, msg, 'swipe').catch(() => {});
+            } else {
+                await emitMessageRenderedEvent(this.target.messageId, msg, 'swipe');
+            }
             return;
         }
 
@@ -1510,11 +1633,32 @@ export class StreamRenderer {
 
         this.ensureCapsuleMounted();
         if (this.capsuleEl) {
-            if (options.errorMessage) {
+            if (options.onResume) {
+                const interruptReason: InterruptedReason = isUserStop ? 'user_stop' : 'error';
+                this.capsuleEl.setState({
+                    status: 'interrupted',
+                    stage: undefined,
+                    stageLabel: undefined,
+                    round: undefined,
+                    waitingTasks: [],
+                    onBypassWaiting: undefined,
+                    canResume: true,
+                    interruptedReason: interruptReason,
+                    summary: formatInterruptedSummary(interruptReason, options.errorMessage),
+                    errorMessage: options.errorMessage ?? '',
+                    currentStep: '',
+                    retryAttempt: undefined,
+                    retryMaxAttempts: undefined,
+                    retryReason: undefined,
+                    stepCount: this.stepCount,
+                    onResume: options.onResume,
+                });
+            } else if (options.errorMessage) {
                 this.capsuleEl.setState({
                     status: 'error',
                     stage: undefined,
                     stageLabel: undefined,
+                    round: undefined,
                     waitingTasks: [],
                     onBypassWaiting: undefined,
                     errorMessage: options.errorMessage,
@@ -1530,6 +1674,7 @@ export class StreamRenderer {
                     status: options.wasUserStop ? 'idle' : 'done',
                     stage: undefined,
                     stageLabel: undefined,
+                    round: undefined,
                     waitingTasks: [],
                     onBypassWaiting: undefined,
                     currentStep: '',
@@ -1979,4 +2124,40 @@ export class StreamRenderer {
             );
         }
     }
+}
+
+/**
+ * Restore message text, DOM block, and emit native swipe/render events when a swipe takeover
+ * was aborted before `StreamRenderer.beginPlaceholder()` ran (e.g. `preInterceptorAborted`).
+ */
+export function restorePreAbortedSwipeView(messageId: number): void {
+    if (!Array.isArray(chat) || messageId < 0 || messageId >= chat.length) {
+        return;
+    }
+    const msg = chat[messageId] as Record<string, unknown> | undefined;
+    if (!msg || msg.is_user || msg.is_system) {
+        return;
+    }
+    const swipes = Array.isArray(msg.swipes) ? (msg.swipes as unknown[]) : undefined;
+    const rawSwipeId =
+        typeof msg.swipe_id === 'number' && Number.isFinite(msg.swipe_id)
+            ? Math.trunc(msg.swipe_id)
+            : 0;
+    const clampedSwipeId =
+        swipes && swipes.length > 0 ? Math.max(0, Math.min(rawSwipeId, swipes.length - 1)) : 0;
+    msg.swipe_id = clampedSwipeId;
+    if (swipes && typeof swipes[clampedSwipeId] === 'string') {
+        msg.mes = swipes[clampedSwipeId];
+    }
+    if (typeof syncSwipeToMes === 'function') {
+        syncSwipeToMes(messageId, clampedSwipeId);
+    }
+    if (typeof updateMessageBlock === 'function') {
+        updateMessageBlock(messageId, msg, { rerenderMessage: true });
+    }
+    const swipeEventName = (event_types as Record<string, string | undefined>)?.MESSAGE_SWIPED;
+    if (swipeEventName && typeof eventSource?.emit === 'function') {
+        void eventSource.emit(swipeEventName, messageId).catch(() => {});
+    }
+    void emitMessageRenderedEvent(messageId, msg, 'swipe').catch(() => {});
 }

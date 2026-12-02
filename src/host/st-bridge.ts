@@ -601,6 +601,10 @@ export class STHostBridge implements HostBridge {
         saveChatDebounced();
     }
 
+    getChatId(): string | null {
+        return this.captureActiveChatKey();
+    }
+
     private captureActiveChatKey(): string | null {
         const currentId = typeof getCurrentChatId === 'function' ? getCurrentChatId() : undefined;
         if (typeof currentId === 'string' && currentId) {

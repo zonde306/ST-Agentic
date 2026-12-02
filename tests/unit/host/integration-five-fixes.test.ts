@@ -1332,4 +1332,126 @@ describe('Cross-cutting integration wiring for all five fixes', () => {
             interceptor.dispose();
         }
     });
+
+    it('mounts indicator capsule under auto_hide when manual triggers run on user or assistant floors and preserves live takeover status', async () => {
+        const fakeMes0 = new FakeMesBlock();
+        const fakeMes1 = new FakeMesBlock();
+        (globalThis as { document?: unknown }).document = {
+            querySelector: (sel: string) => {
+                if (sel === '#chat .mes[mesid="0"]') return fakeMes0;
+                if (sel === '#chat .mes[mesid="1"]') return fakeMes1;
+                return null;
+            },
+            createElement: (tag: string) => {
+                if (tag === 'agentic-capsule') {
+                    const cap = new AgenticCapsuleElement();
+                    const capAny = cap as unknown as Record<string, unknown>;
+                    const attrs = new Map<string, string>();
+                    capAny.setAttribute = (k: string, v: string) => attrs.set(k, v);
+                    capAny.getAttribute = (k: string) => attrs.get(k) ?? null;
+                    capAny.hasAttribute = (k: string) => attrs.has(k);
+                    capAny.remove = () => {
+                        fakeMes0.removeChild(capAny);
+                        fakeMes1.removeChild(capAny);
+                    };
+                    return cap;
+                }
+                return {};
+            },
+        };
+
+        const settings = createDefaultSettings({
+            runMode: 'takeover',
+            capsulePersistMode: 'auto_hide',
+        });
+        const traceLogger = new TraceLogger();
+        const barrierCoordinator = new BarrierCoordinator({ traceLogger });
+        const trajectoryStore = new TrajectoryStore();
+        const uiServices = createMockUIServices();
+        const appStore = new AppStore({
+            initialSettings: settings,
+            initialTraces: [],
+            initialBackgroundTasks: [],
+            services: uiServices,
+        });
+        const chatMessages = [
+            { is_user: true, is_system: false, swipe_id: 0, mes: 'user prompt' },
+            { is_user: false, is_system: false, swipe_id: 0, mes: 'assistant reply' },
+        ];
+        let takeoverActive = false;
+        const runRehydrate = (msgId?: number) =>
+            rehydrateMessageCapsulesForHost(
+                {
+                    getSettings: () => settings,
+                    trajectoryStore,
+                    barrierCoordinator,
+                    traceLogger,
+                    appStore,
+                    uiServices,
+                    isTakeoverActive: () => takeoverActive,
+                    chatMessages,
+                },
+                msgId,
+            );
+
+        // 1. Running manual trigger trace (even on user floor #0 or assistant floor #1) mounts capsule in 'background-running'
+        traceLogger.recordTrace(
+            makeTrace({
+                runId: 'run_manual_user_floor',
+                target: { messageId: 0, swipeId: 0 },
+                phase: 'after_turn',
+                triggerId: 'tr_manual',
+                triggerLabel: '手动变量维护',
+                status: 'running',
+            }),
+        );
+        appStore.setTraces(traceLogger.listTraces());
+        runRehydrate(0);
+        const userCap = fakeMes0.querySelector('agentic-capsule') as AgenticCapsuleElement | null;
+        expect(userCap).not.toBeNull();
+        expect(userCap?.getState().status).toBe('background-running');
+        expect(userCap?.getState().stageLabel).toContain('手动变量维护');
+
+        // 2. Completing that manual trigger removes the user-floor capsule cleanly
+        traceLogger.recordTrace(
+            makeTrace({
+                runId: 'run_manual_user_floor',
+                target: { messageId: 0, swipeId: 0 },
+                phase: 'after_turn',
+                triggerId: 'tr_manual',
+                triggerLabel: '手动变量维护',
+                status: 'completed',
+                endedAt: Date.now(),
+            }),
+        );
+        appStore.setTraces(traceLogger.listTraces());
+        runRehydrate(0);
+        expect(fakeMes0.querySelector('agentic-capsule')).toBeNull();
+
+        // 3. Active takeover capsule on floor #1 ('retrieving'/'streaming') is NOT clobbered to 'background-running' when main_turn starts
+        const liveTakeoverCap = new AgenticCapsuleElement();
+        liveTakeoverCap.setState({
+            messageId: 1,
+            swipeId: 0,
+            status: 'retrieving',
+            stage: 'waiting_response',
+            round: 1,
+            currentStep: '等待首轮响应',
+        });
+        fakeMes1.appendChild(liveTakeoverCap as unknown as Record<string, unknown>);
+        takeoverActive = true;
+        traceLogger.recordTrace(
+            makeTrace({
+                runId: 'run_takeover_1',
+                target: { messageId: 1, swipeId: 0 },
+                phase: 'main_turn',
+                status: 'running',
+            }),
+        );
+        appStore.setTraces(traceLogger.listTraces());
+        runRehydrate(1);
+        expect(liveTakeoverCap.getState().status).toBe('retrieving');
+        expect(liveTakeoverCap.getState().stage).toBe('waiting_response');
+        appStore.dispose();
+    });
 });

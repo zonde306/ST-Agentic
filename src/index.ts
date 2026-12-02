@@ -489,6 +489,7 @@ export interface RuntimeServicesDeps {
     getAppStore: () => AppStore | undefined;
     getInterceptorHandle: () => AgenticInterceptorHandle | undefined;
     isSuppressingSave: () => boolean;
+    onRehydrateCapsules?: (messageId?: number) => void;
 }
 
 export function emitOffMainlineGenerationError(
@@ -996,12 +997,14 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
     ): Promise<void> => {
         const storeUi = getAppStore();
         storeUi?.setBackgroundTasks(barrierCoordinator.listTasks());
+        deps.onRehydrateCapsules?.(target.messageId);
         const settled = await Promise.allSettled(handles.map((handle) => handle.promise));
         trajectoryStore.saveToHost(bridge);
         storeUi?.setBackgroundTasks(barrierCoordinator.listTasks());
         if (storeUi) {
             await storeUi.refreshTraces();
         }
+        deps.onRehydrateCapsules?.(target.messageId);
         const firstNonAbortRejection = settled.find(
             (res): res is PromiseRejectedResult =>
                 res.status === 'rejected' && !isAbortError(res.reason),
@@ -2673,7 +2676,7 @@ export function rehydrateMessageCapsulesForHost(
         const rawMsg = chatMessages[messageId] as
             | { is_user?: unknown; is_system?: unknown; swipe_id?: unknown }
             | undefined;
-        if (!rawMsg || rawMsg.is_user || rawMsg.is_system) {
+        if (!rawMsg || rawMsg.is_system) {
             continue;
         }
 
@@ -2711,6 +2714,34 @@ export function rehydrateMessageCapsulesForHost(
         const existingCapsule =
             mesElement.querySelector<AgenticCapsuleElement>('agentic-capsule');
 
+        if (
+            rawMsg.is_user
+            && !interruptedCp
+            && !hasActiveTasks
+            && !hasRunningTrace
+            && !hasUnresolvedErrors
+        ) {
+            if (existingCapsule) {
+                clearAndRemoveCapsule(existingCapsule);
+            }
+            continue;
+        }
+
+        const existingCapsuleState = existingCapsule?.getState();
+        const isLiveTakeoverOnSameSwipe = Boolean(
+            existingCapsule
+            && existingCapsuleState
+            && existingCapsuleState.messageId === messageId
+            && existingCapsuleState.swipeId === swipeId
+            && isTakeoverActive()
+            && (
+                existingCapsuleState.status === 'waiting'
+                || existingCapsuleState.status === 'retrieving'
+                || existingCapsuleState.status === 'streaming'
+                || existingCapsuleState.status === 'retrying'
+            ),
+        );
+
         if (interruptedCp) {
             const capsule =
                 existingCapsule
@@ -2735,7 +2766,21 @@ export function rehydrateMessageCapsulesForHost(
             continue;
         }
 
-        if (hasActiveTasks) {
+        if (hasActiveTasks || hasRunningTrace) {
+            if (isLiveTakeoverOnSameSwipe) {
+                continue;
+            }
+            const runningFallbackLabel = !hasActiveTasks
+                ? (derived.runningTraces.length === 1
+                    ? t('正在处理后台任务 · {label}', {
+                        label: resolveTraceTaskLabel(derived.runningTraces[0]),
+                    })
+                    : derived.runningTraces.length > 1
+                        ? t('正在处理 {count} 个后台任务', {
+                            count: derived.runningTraces.length,
+                        })
+                        : undefined)
+                : undefined;
             const capsule =
                 existingCapsule
                 ?? (document.createElement('agentic-capsule') as AgenticCapsuleElement);
@@ -2747,6 +2792,9 @@ export function rehydrateMessageCapsulesForHost(
             capsule.connectStore(appStore, msgTarget);
             capsule.setState({
                 status: 'background-running',
+                stage: undefined,
+                stageDetail: undefined,
+                stageLabel: runningFallbackLabel,
                 canResume: false,
                 interruptedReason: undefined,
                 failedTasks: [],
@@ -3012,6 +3060,7 @@ jQuery(async () => {
         runtimeRefs.vfs = vfs;
 
         const traceLogger = new TraceLogger();
+        traceLogger.setActiveChat(bridge.getChatId?.());
         const sandboxLifecycle = new SandboxLifecycleManager();
         const sandbox = new IframeJsSandbox({ lifecycle: sandboxLifecycle });
         const mainlineSpillStore = new TransientToolSpillStore();
@@ -3124,6 +3173,7 @@ jQuery(async () => {
             getSettings: () => currentSettings,
             resolveConnection: resolveConnectionById,
             defaultDelivery: currentSettings.offMainline?.defaultDelivery,
+            getActiveChatId: () => traceLogger.getActiveChat(),
             onTrace: (trace) => {
                 traceLogger.recordTrace(trace, true);
             },
@@ -3451,6 +3501,7 @@ jQuery(async () => {
             getAppStore: () => runtimeRefs.appStore,
             getInterceptorHandle: () => runtimeRefs.interceptorHandle,
             isSuppressingSave: () => suppressNextSave,
+            onRehydrateCapsules: (messageId) => runtimeRefs.rehydrateCapsules?.(messageId),
         });
 
         await syncCustomAndLoreTools();
@@ -3577,12 +3628,14 @@ jQuery(async () => {
                 trajectoryStore.saveToHost(bridge);
             }
             if (
-                event.kind === 'trace_recorded'
-                && event.trace
-                && !event.trace.offMainlineKind
-                && event.trace.status !== 'running'
+                (event.kind === 'background_task_updated' && event.task)
+                || (
+                    event.kind === 'trace_recorded'
+                    && event.trace
+                    && !event.trace.offMainlineKind
+                )
             ) {
-                runtimeRefs.rehydrateCapsules?.(event.trace.target.messageId);
+                runtimeRefs.rehydrateCapsules?.(event.target.messageId);
             }
             if (event.kind === 'turn_completed') {
                 scheduleSideGenUiRefresh(event.target);
@@ -3632,6 +3685,9 @@ jQuery(async () => {
 
         const handleChatChanged = async (): Promise<void> => {
             bridge.notifyChatChanged();
+            interceptorHandle.abortActiveTakeover('chat_changed');
+            traceLogger.setActiveChat(bridge.getChatId?.());
+            barrierCoordinator.resetForChatChange('chat_changed');
             loreTimedEffects.clear();
             appStore?.abortAssistantStream(undefined, { silentToast: true, chatChanged: true });
             assistantRunner.onChatChanged();

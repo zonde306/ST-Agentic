@@ -72,7 +72,10 @@ import type {
     GenerationEventPayload,
 } from '@/core/types';
 import { StreamRenderer } from '@/host/stream-renderer';
-import { AgenticCapsuleElement } from '@/ui/capsule/AgenticCapsuleElement';
+import {
+    AgenticCapsuleElement,
+    formatBriefRetryReason,
+} from '@/ui/capsule/AgenticCapsuleElement';
 import { setLocale } from '@/ui/i18n';
 import { AppStore, createMockUIServices } from '@/ui/store';
 
@@ -324,11 +327,13 @@ describe('Capsule plain Chinese stage prompts, waiting barriers, and error retry
 
         // Round 1 waiting for response
         h.capsule.setState({ status: 'retrieving', stage: 'waiting_response', currentStep: '' });
-        expect(h.mainEl()?.textContent).toBe('等待响应');
+        expect(h.mainEl()?.textContent).toBe('等待首轮响应');
 
         // Round 2+ waiting for tool response
-        h.capsule.setState({ status: 'retrieving', stage: 'waiting_tool_response', currentStep: '' });
-        expect(h.mainEl()?.textContent).toBe('等待工具调用响应');
+        h.capsule.setState({ status: 'retrieving', stage: 'waiting_tool_response', round: undefined, currentStep: '' });
+        expect(h.mainEl()?.textContent).toBe('等待下一轮响应');
+        h.capsule.setState({ status: 'retrieving', stage: 'waiting_tool_response', round: 2, currentStep: '' });
+        expect(h.mainEl()?.textContent).toBe('等待第 2 轮响应');
 
         // Thinking via stage AND via legacy currentStep: 'Reasoning' (regression fix!)
         h.capsule.setState({ status: 'streaming', stage: 'thinking', currentStep: 'Reasoning' });
@@ -339,13 +344,15 @@ describe('Capsule plain Chinese stage prompts, waiting barriers, and error retry
 
         // Streaming tool call arguments
         h.capsule.setState({ status: 'retrieving', stage: 'preparing_tools', currentStep: '' });
-        expect(h.mainEl()?.textContent).toBe('正在准备工具调用');
+        expect(h.mainEl()?.textContent).toBe('正在准备调用工具');
+        h.capsule.setState({ status: 'retrieving', stage: 'preparing_tools', stageDetail: 'read_file', currentStep: 'read_file' });
+        expect(h.mainEl()?.textContent).toBe('正在准备调用 read_file');
 
         // Executing regular tool vs sub-agent tool
-        h.capsule.setState({ status: 'retrieving', stage: 'executing_tools', currentStep: 'read_file' });
-        expect(h.mainEl()?.textContent).toBe('正在执行工具 · read_file');
+        h.capsule.setState({ status: 'retrieving', stage: 'executing_tools', stageDetail: undefined, currentStep: 'read_file' });
+        expect(h.mainEl()?.textContent).toBe('执行工具 read_file 中');
 
-        h.capsule.setState({ status: 'retrieving', stage: 'waiting_subagent', currentStep: '剧情导演' });
+        h.capsule.setState({ status: 'retrieving', stage: 'waiting_subagent', stageDetail: undefined, currentStep: '剧情导演' });
         expect(h.mainEl()?.textContent).toBe('等待子任务完成 · 剧情导演');
 
         // Streaming final reply
@@ -360,8 +367,8 @@ describe('Capsule plain Chinese stage prompts, waiting barriers, and error retry
             retryMaxAttempts: 2,
             retryReason: 'HTTP 502',
         });
-        expect(h.mainEl()?.textContent).toBe('响应异常，正在重试 (1/2)');
-        expect(h.metaEl()?.textContent).toBe('HTTP 502');
+        expect(h.mainEl()?.textContent).toBe('第 1 次重试，原因 上游服务异常 (502)');
+        expect(h.metaEl()?.textContent).toBe('');
 
         // Background tasks: 1 vs multiple
         const bg1: BackgroundTaskStatus = {
@@ -634,20 +641,20 @@ describe('Capsule plain Chinese stage prompts, waiting barriers, and error retry
         expect(h.mainEl()?.textContent).toBe('正在执行前置任务 · 前置记忆检索');
 
         renderer.setStage('waiting_response');
-        expect(h.mainEl()?.textContent).toBe('等待响应');
+        expect(h.mainEl()?.textContent).toBe('等待首轮响应');
 
         renderer.appendReasoningDelta('let me think...');
         expect(h.capsule.getState().status).toBe('streaming');
         expect(h.mainEl()?.textContent).toBe('正在思考');
 
         renderer.setStage('preparing_tools');
-        expect(h.mainEl()?.textContent).toBe('正在准备工具调用');
+        expect(h.mainEl()?.textContent).toBe('正在准备调用工具');
 
         renderer.onToolStart('read_file');
-        expect(h.mainEl()?.textContent).toBe('正在执行工具 · read_file');
+        expect(h.mainEl()?.textContent).toBe('执行工具 read_file 中');
 
         renderer.onToolComplete('read_file');
-        expect(h.mainEl()?.textContent).toBe('等待工具调用响应');
+        expect(h.mainEl()?.textContent).toBe('等待第 2 轮响应');
 
         renderer.onToolStart('call_agent', '剧情规划助手');
         expect(h.mainEl()?.textContent).toBe('等待子任务完成 · 剧情规划助手');
@@ -721,6 +728,80 @@ describe('Capsule plain Chinese stage prompts, waiting barriers, and error retry
         } finally {
             disconnect();
             store.dispose();
+            h.capsule.disconnectedCallback();
+        }
+    });
+
+    it('renders exact round progression and brief retry hints across retries and tool rounds', async () => {
+        stMocks.chat.push(
+            { name: 'User', is_user: true, mes: 'Hi' },
+            { name: 'Alice', is_user: false, mes: '', swipes: [''], swipe_id: 0, swipe_info: [{}] },
+        );
+        const h = mountCapsuleHarness();
+        const fakeMesBlock = {
+            classList: { contains: (cls: string) => cls === 'mes_block' },
+            children: [],
+            querySelector: () => null,
+            appendChild: () => {},
+            prepend: () => {},
+        };
+        const fakeMesEl = {
+            querySelector: (sel: string) => {
+                if (sel === '.mes_block') return fakeMesBlock;
+                if (sel === 'agentic-capsule') return h.capsule;
+                return null;
+            },
+        };
+        (globalThis as { document?: unknown }).document = {
+            createElement: (tag: string) => createMiniDomNode(tag),
+            createElementNS: (_ns: string, tag: string) => createMiniDomNode(tag),
+            querySelector: (sel: string) => (sel.includes('[mesid="1"]') ? fakeMesEl : null),
+        };
+
+        const renderer = StreamRenderer.bindExisting(
+            { messageId: 1, swipeId: 0 },
+            {
+                getSettings: () => createDefaultSettings({ runMode: 'takeover' }),
+                getStore: () => undefined,
+                substituteMacros: (s) => s,
+                identity: {
+                    userName: 'Tester',
+                    charName: 'Alice',
+                    characterAvatar: 'char.png',
+                    personaAvatar: 'user.png',
+                },
+            },
+        );
+
+        try {
+            renderer.setStage('waiting_response', undefined, 1);
+            expect(h.mainEl()?.textContent).toBe('等待首轮响应');
+
+            renderer.setStage('preparing_tools', 'write_file', 1);
+            expect(h.mainEl()?.textContent).toBe('正在准备调用 write_file');
+
+            renderer.onToolStart('write_file', 'write_file', 1);
+            expect(h.mainEl()?.textContent).toBe('执行工具 write_file 中');
+
+            renderer.onToolComplete('write_file', 1);
+            expect(h.mainEl()?.textContent).toBe('等待第 2 轮响应');
+
+            renderer.setStage('waiting_tool_response', undefined, 3);
+            expect(h.mainEl()?.textContent).toBe('等待第 3 轮响应');
+
+            renderer.onTurnRetrying({ attempt: 1, maxAttempts: 3, reason: '[RATE_LIMIT] HTTP 429 Too Many Requests' });
+            expect(h.mainEl()?.textContent).toBe('第 1 次重试，原因 请求限流 (429)');
+            expect(h.metaEl()?.textContent).toBe('');
+
+            renderer.onTurnRetrying({ attempt: 2, maxAttempts: 3, reason: 'EMPTY_RESPONSE: model returned 0 tokens' });
+            expect(h.mainEl()?.textContent).toBe('第 2 次重试，原因 空响应');
+
+            expect(formatBriefRetryReason('Request timed out after 30000ms')).toBe('请求超时');
+            expect(formatBriefRetryReason('ECONNRESET socket hang up')).toBe('网络异常');
+            expect(formatBriefRetryReason('HTTP 503 Service Unavailable')).toBe('上游服务异常 (503)');
+
+            await renderer.abort({ wasUserStop: true });
+        } finally {
             h.capsule.disconnectedCallback();
         }
     });

@@ -11,7 +11,9 @@ import { selected_group } from '@st/scripts/group-chats.js';
 
 import { isAbortError as isCoreAbortError } from '@/core/tools';
 import {
+    AgentExecutionError,
     type GenerationAction,
+    MaxToolRoundsError,
     type PipelineOrchestrator,
     type ResumeTurnInput,
     type RunTurnInput,
@@ -20,6 +22,7 @@ import {
 } from '@/core/triggers';
 import type {
     GenerationStage,
+    InterruptedReason,
     MessageTarget,
     Settings,
     ToolStepLog,
@@ -30,7 +33,11 @@ import { t } from '@/ui/i18n';
 import type { AppStore } from '@/ui/store';
 
 import type { STHostBridge } from './st-bridge';
-import { StreamRenderer, type StreamRendererDependencies } from './stream-renderer';
+import {
+    restorePreAbortedSwipeView,
+    StreamRenderer,
+    type StreamRendererDependencies,
+} from './stream-renderer';
 
 const TAKEOVER_ACTIONS = new Set<GenerationAction>([
     'normal',
@@ -100,6 +107,14 @@ function isAbortError(error: unknown, signal: AbortSignal): boolean {
         return true;
     }
     return error instanceof Error && error.name === 'AbortError';
+}
+
+function resolveStepRound(step: ToolStepLog): number | undefined {
+    return typeof step.roundIndex === 'number'
+        && Number.isFinite(step.roundIndex)
+        && step.roundIndex >= 0
+        ? Math.floor(step.roundIndex) + 1
+        : undefined;
 }
 
 function resolveToolStepDetailLabel(step: ToolStepLog): string | undefined {
@@ -726,7 +741,7 @@ export function createAgenticInterceptor(
             });
             return;
         }
-        activeRenderer.setStage(info.stage, info.stageDetail);
+        activeRenderer.setStage(info.stage, info.stageDetail, info.round);
     };
 
     const finalizeTurnSession = async (
@@ -795,6 +810,64 @@ export function createAgenticInterceptor(
             return;
         }
 
+        const checkpointedExecError =
+            (error instanceof MaxToolRoundsError || error instanceof AgentExecutionError)
+            && error.checkpoint
+                ? error
+                : undefined;
+        if (checkpointedExecError) {
+            const reason: InterruptedReason = isAbortError(error, controller.signal)
+                ? 'user_stop'
+                : 'error';
+            if (renderer) {
+                const hostOut = renderer.getCommittedHostOutput();
+                const currentOutput =
+                    hostOut.trim().length > 0 ? hostOut : renderer.getAccumulatedText();
+                await renderer.markInterrupted({
+                    reason,
+                    errorMessage: checkpointedExecError.message,
+                    currentOutput,
+                    stepCount: checkpointedExecError.trace.toolSteps.length,
+                    cacheHitRate: resolveCacheHitRate(checkpointedExecError.trace.usage),
+                    onResume: () => resumeTakeoverTurn(renderer.target),
+                });
+            }
+            if (reason === 'error') {
+                getAppStore?.()?.pushToast(
+                    `生成因错误中断（已保存断点，可点击恢复）：${checkpointedExecError.message}`,
+                    'warning',
+                );
+            }
+            return;
+        }
+
+        const existingCp = renderer
+            ? orchestrator.trajectoryStore?.getInterruptedCheckpoint?.(renderer.target)
+            : undefined;
+        if (renderer && existingCp) {
+            const reason: InterruptedReason = isAbortError(error, controller.signal)
+                ? 'user_stop'
+                : 'error';
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            const hostOut = renderer.getCommittedHostOutput();
+            const currentOutput =
+                hostOut.trim().length > 0 ? hostOut : renderer.getAccumulatedText();
+            await renderer.markInterrupted({
+                reason,
+                errorMessage,
+                currentOutput,
+                stepCount: existingCp.priorToolSteps?.length,
+                onResume: () => resumeTakeoverTurn(renderer.target),
+            });
+            if (reason === 'error') {
+                getAppStore?.()?.pushToast(
+                    `生成因错误中断（已保存断点，可点击恢复）：${errorMessage}`,
+                    'warning',
+                );
+            }
+            return;
+        }
+
         if (renderer) {
             orchestrator.store.rollbackStagedData(renderer.target);
         }
@@ -806,6 +879,24 @@ export function createAgenticInterceptor(
             getAppStore?.()?.pushToast(`${failurePrefix}: ${message}`, 'error');
             await renderer?.abort({ errorMessage: message });
         }
+    };
+
+    const handlePostRunAbort = async (
+        activeRenderer: StreamRenderer,
+        result: RunTurnResult,
+    ): Promise<void> => {
+        const hostOut = activeRenderer.getCommittedHostOutput();
+        if (result.content.trim().length > 0 && hostOut.trim().length === 0) {
+            activeRenderer.setOutputPreview(result.content);
+        }
+        if (result.content.trim().length === 0 && hostOut.trim().length === 0) {
+            orchestrator.store.rollbackStagedData(activeRenderer.target);
+        }
+        await activeRenderer.abort({
+            wasUserStop: true,
+            reason: 'Generation stopped',
+        });
+        fireNonBlockingHostAbortHook(activeRenderer.target, 'Generation stopped');
     };
 
     const fireNonBlockingHostAbortHook = (target: MessageTarget, reason: string): void => {
@@ -914,8 +1005,13 @@ export function createAgenticInterceptor(
                 onOutputPreview: (preview) => activeRenderer.setOutputPreview(preview),
                 onReasoningDelta: (delta) => activeRenderer.appendReasoningDelta(delta),
                 onToolStart: (step: ToolStepLog) =>
-                    activeRenderer.onToolStart(step.toolName, resolveToolStepDetailLabel(step)),
-                onToolComplete: (step: ToolStepLog) => activeRenderer.onToolComplete(step.toolName),
+                    activeRenderer.onToolStart(
+                        step.toolName,
+                        resolveToolStepDetailLabel(step),
+                        resolveStepRound(step),
+                    ),
+                onToolComplete: (step: ToolStepLog) =>
+                    activeRenderer.onToolComplete(step.toolName, resolveStepRound(step)),
                 onWaitingBarriers: (tasks) =>
                     activeRenderer.setWaitingBarriers(tasks, () => {
                         invokeBypassTurnBarriers();
@@ -928,12 +1024,7 @@ export function createAgenticInterceptor(
             const result = await orchestrator.resumeTurn(resumeInput);
 
             if (controller.signal.aborted) {
-                orchestrator.store.rollbackStagedData(target);
-                await activeRenderer.abort({
-                    wasUserStop: true,
-                    reason: 'Generation stopped',
-                });
-                fireNonBlockingHostAbortHook(activeRenderer.target, 'Generation stopped');
+                await handlePostRunAbort(activeRenderer, result);
                 return;
             }
 
@@ -1029,8 +1120,13 @@ export function createAgenticInterceptor(
                 onOutputPreview: (preview) => activeRenderer.setOutputPreview(preview),
                 onReasoningDelta: (delta) => activeRenderer.appendReasoningDelta(delta),
                 onToolStart: (step: ToolStepLog) =>
-                    activeRenderer.onToolStart(step.toolName, resolveToolStepDetailLabel(step)),
-                onToolComplete: (step: ToolStepLog) => activeRenderer.onToolComplete(step.toolName),
+                    activeRenderer.onToolStart(
+                        step.toolName,
+                        resolveToolStepDetailLabel(step),
+                        resolveStepRound(step),
+                    ),
+                onToolComplete: (step: ToolStepLog) =>
+                    activeRenderer.onToolComplete(step.toolName, resolveStepRound(step)),
                 onWaitingBarriers: (tasks) =>
                     activeRenderer.setWaitingBarriers(tasks, () => {
                         invokeBypassTurnBarriers();
@@ -1040,12 +1136,7 @@ export function createAgenticInterceptor(
             const result = await orchestrator.runTurn(retryRunInput);
 
             if (controller.signal.aborted) {
-                orchestrator.store.rollbackStagedData(activeRenderer.target);
-                await activeRenderer.abort({
-                    wasUserStop: true,
-                    reason: 'Generation stopped',
-                });
-                fireNonBlockingHostAbortHook(activeRenderer.target, 'Generation stopped');
+                await handlePostRunAbort(activeRenderer, result);
                 return;
             }
 
@@ -1107,8 +1198,13 @@ export function createAgenticInterceptor(
                 onOutputPreview: (preview) => activeRenderer.setOutputPreview(preview),
                 onReasoningDelta: (delta) => activeRenderer.appendReasoningDelta(delta),
                 onToolStart: (step: ToolStepLog) =>
-                    activeRenderer.onToolStart(step.toolName, resolveToolStepDetailLabel(step)),
-                onToolComplete: (step: ToolStepLog) => activeRenderer.onToolComplete(step.toolName),
+                    activeRenderer.onToolStart(
+                        step.toolName,
+                        resolveToolStepDetailLabel(step),
+                        resolveStepRound(step),
+                    ),
+                onToolComplete: (step: ToolStepLog) =>
+                    activeRenderer.onToolComplete(step.toolName, resolveStepRound(step)),
                 onWaitingBarriers: (tasks) =>
                     activeRenderer.setWaitingBarriers(tasks, () => {
                         invokeBypassTurnBarriers();
@@ -1118,12 +1214,7 @@ export function createAgenticInterceptor(
             const result = await orchestrator.runTurn(runInput);
 
             if (controller.signal.aborted) {
-                orchestrator.store.rollbackStagedData(activeRenderer.target);
-                await activeRenderer.abort({
-                    wasUserStop: true,
-                    reason: 'Generation stopped',
-                });
-                fireNonBlockingHostAbortHook(activeRenderer.target, 'Generation stopped');
+                await handlePostRunAbort(activeRenderer, result);
                 return;
             }
 
@@ -1176,6 +1267,9 @@ export function createAgenticInterceptor(
                 isSwipeAbort: rawAction === 'swipe',
                 messageId: Array.isArray(chat) && chat.length > 0 ? tailMsgId : undefined,
             });
+            if (rawAction === 'swipe' && Array.isArray(chat) && chat.length > 0) {
+                restorePreAbortedSwipeView(tailMsgId);
+            }
             fireNonBlockingHostAbortHook(
                 { messageId: tailMsgId, swipeId: tailSwipeId },
                 'Stopped before interceptor',

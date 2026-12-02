@@ -2127,6 +2127,7 @@ export class AgentRunner {
         }
 
         this.runSequence += 1;
+        const runChatId = this.traceLogger.getActiveChat();
         const resumeState = input.resumeTraceState;
         const requestedResumeRunId = resumeState?.runId?.trim();
         const runId = requestedResumeRunId || `run_${target.messageId}_${target.swipeId}_${this.runSequence}`;
@@ -2456,6 +2457,7 @@ export class AgentRunner {
             this.traceLogger.recordTrace(
                 {
                     runId,
+                    chatId: runChatId,
                     target: { ...target },
                     phase: input.phase,
                     agentProfileId: agent.id,
@@ -2483,6 +2485,7 @@ export class AgentRunner {
 
         this.traceLogger.emit({
             kind: 'phase_started',
+            chatId: runChatId,
             target: { ...target },
             timestamp: runStartedAt,
             phase: input.phase,
@@ -2548,6 +2551,7 @@ export class AgentRunner {
             if (delegationDepth === 0) {
                 this.traceLogger.emit({
                     kind: 'stage_changed',
+                    chatId: runChatId,
                     target: { ...target },
                     timestamp: Date.now(),
                     phase: input.phase,
@@ -2568,6 +2572,7 @@ export class AgentRunner {
                     emitStage('streaming', undefined, activeStageRound);
                     this.traceLogger.emit({
                         kind: 'output_preview',
+                        chatId: runChatId,
                         target: { ...target },
                         timestamp: Date.now(),
                         phase: input.phase,
@@ -2666,6 +2671,7 @@ export class AgentRunner {
             const failTrace = this.traceLogger.recordTrace(
                 {
                     runId,
+                    chatId: runChatId,
                     target: { ...target },
                     phase: input.phase,
                     agentProfileId: agent.id,
@@ -2721,6 +2727,7 @@ export class AgentRunner {
                 });
                 this.traceLogger.emit({
                     kind: 'output_preview',
+                    chatId: runChatId,
                     target: { ...target },
                     timestamp: Date.now(),
                     phase: input.phase,
@@ -2770,6 +2777,7 @@ export class AgentRunner {
             const interruptedTrace = this.traceLogger.recordTrace(
                 {
                     runId,
+                    chatId: runChatId,
                     target: { ...target },
                     phase: input.phase,
                     agentProfileId: agent.id,
@@ -3600,6 +3608,7 @@ export class AgentRunner {
                 const finalTrace = this.traceLogger.recordTrace(
                     {
                         runId,
+                        chatId: runChatId,
                         target: { ...target },
                         phase: input.phase,
                         agentProfileId: agent.id,
@@ -3629,6 +3638,7 @@ export class AgentRunner {
 
                 this.traceLogger.emit({
                     kind: 'phase_completed',
+                    chatId: runChatId,
                     target: { ...target },
                     timestamp: endedAt,
                     phase: input.phase,
@@ -3669,6 +3679,7 @@ export class AgentRunner {
                 const errorTrace = this.traceLogger.recordTrace(
                     {
                         runId,
+                        chatId: runChatId,
                         target: { ...target },
                         phase: input.phase,
                         agentProfileId: agent.id,
@@ -3987,7 +3998,7 @@ export class AgentRunner {
                     let activeStreamingToolName: string | undefined;
                     resetStageDedup();
                     emitStage(
-                        currentRound === 1 && toolSteps.length === 0
+                        currentRound <= 1
                             ? 'waiting_response'
                             : 'waiting_tool_response',
                         undefined,
@@ -4018,6 +4029,7 @@ export class AgentRunner {
                         turnOutput = await this.invokeLLM({
                             request: llmRequest,
                             useStream: Boolean(llmRequest.stream),
+                            chatId: runChatId,
                             target,
                             phase: input.phase,
                             runId,
@@ -4731,6 +4743,7 @@ export class AgentRunner {
                                 extractor.resetRound(committedOutput);
                                 this.traceLogger.emit({
                                     kind: 'output_preview',
+                                    chatId: runChatId,
                                     target: { ...target },
                                     timestamp: Date.now(),
                                     phase: input.phase,
@@ -4744,6 +4757,7 @@ export class AgentRunner {
 
                             this.traceLogger.emit({
                                 kind: 'turn_retrying',
+                                chatId: runChatId,
                                 target: { ...target },
                                 timestamp: retryTimestamp,
                                 phase: input.phase,
@@ -4982,6 +4996,7 @@ export class AgentRunner {
 
                                 this.traceLogger.emit({
                                     kind: 'turn_retrying',
+                                    chatId: runChatId,
                                     target: { ...target },
                                     timestamp: recoveryTs,
                                     phase: input.phase,
@@ -5540,6 +5555,7 @@ export class AgentRunner {
 
                         this.traceLogger.emit({
                             kind: 'tool_started',
+                            chatId: runChatId,
                             target: { ...target },
                             timestamp: stepStartedAt,
                             phase: input.phase,
@@ -5834,6 +5850,7 @@ export class AgentRunner {
 
                     this.traceLogger.emit({
                         kind: 'tool_completed',
+                        chatId: runChatId,
                         target: { ...target },
                         timestamp: stepCompletedAt,
                         phase: input.phase,
@@ -5944,6 +5961,7 @@ export class AgentRunner {
     private async invokeLLM(params: {
         request: LLMRequest;
         useStream: boolean;
+        chatId?: string;
         target: MessageTarget;
         phase: PipelinePhase;
         runId: string;
@@ -6059,6 +6077,7 @@ export class AgentRunner {
                         content += delta;
                         this.traceLogger.emit({
                             kind: 'text_delta',
+                            ...(params.chatId ? { chatId: params.chatId } : {}),
                             target: { ...params.target },
                             timestamp: Date.now(),
                             phase: params.phase,
@@ -6073,6 +6092,7 @@ export class AgentRunner {
                         reasoningContent += delta;
                         this.traceLogger.emit({
                             kind: 'reasoning_delta',
+                            ...(params.chatId ? { chatId: params.chatId } : {}),
                             target: { ...params.target },
                             timestamp: Date.now(),
                             phase: params.phase,

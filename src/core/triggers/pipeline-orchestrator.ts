@@ -539,11 +539,13 @@ export class PipelineOrchestrator {
 
         const settings = this.settingsProvider();
         const preset = resolveActivePreset(settings);
+        const runChatId = this.traceLogger.getActiveChat();
         const rawUserText = contentToPlainText(input.userInput);
         const turnNumber = this.resolveTurnNumber(target.messageId, input.turnNumber);
 
         this.traceLogger.emit({
             kind: 'turn_started',
+            chatId: runChatId,
             target: { ...target },
             timestamp: Date.now(),
         });
@@ -747,17 +749,26 @@ export class PipelineOrchestrator {
             });
         } catch (error) {
             if (error instanceof TurnInterruptedError) {
-                return await this.handleTurnInterrupted(target, error);
+                return await this.handleTurnInterrupted(target, error, runChatId);
             }
 
-            // Roll back uncommitted staged data if before_turn / main_turn failed or aborted
-            this.store.rollbackStagedData(target);
+            const hasResumableCheckpoint =
+                (error instanceof MaxToolRoundsError || error instanceof AgentExecutionError)
+                && Boolean(error.checkpoint);
+            if (hasResumableCheckpoint && error.checkpoint) {
+                this.trajectoryStore.saveInterruptedCheckpoint(error.checkpoint);
+                this.trajectoryStore.saveToHost(this.bridge);
+            } else {
+                // Roll back uncommitted staged data if before_turn / main_turn failed or aborted without a checkpoint
+                this.store.rollbackStagedData(target);
+            }
 
             const aborted = isAbortError(error) || turnSignal.aborted;
             if (aborted) {
                 const abortMessage = error instanceof Error ? error.message : 'Turn aborted';
                 this.traceLogger.emit({
                     kind: 'turn_aborted',
+                    chatId: runChatId,
                     target: { ...target },
                     timestamp: Date.now(),
                     error: abortMessage,
@@ -775,6 +786,7 @@ export class PipelineOrchestrator {
             const errMessage = error instanceof Error ? error.message : String(error);
             this.traceLogger.emit({
                 kind: 'turn_error',
+                chatId: runChatId,
                 target: { ...target },
                 timestamp: Date.now(),
                 error: errMessage,
@@ -808,11 +820,13 @@ export class PipelineOrchestrator {
 
         const settings = this.settingsProvider();
         const preset = resolveActivePreset(settings);
+        const runChatId = this.traceLogger.getActiveChat();
         const turnNumber = this.resolveTurnNumber(target.messageId);
         const { userText: rawUserText } = this.readTurnExchangeText(target);
 
         this.traceLogger.emit({
             kind: 'turn_resumed',
+            chatId: runChatId,
             target: { ...target },
             timestamp: Date.now(),
             agentProfileId: cp.agentId,
@@ -932,7 +946,15 @@ export class PipelineOrchestrator {
             });
         } catch (error) {
             if (error instanceof TurnInterruptedError) {
-                return await this.handleTurnInterrupted(target, error);
+                return await this.handleTurnInterrupted(target, error, runChatId);
+            }
+
+            if (
+                (error instanceof MaxToolRoundsError || error instanceof AgentExecutionError)
+                && error.checkpoint
+            ) {
+                this.trajectoryStore.saveInterruptedCheckpoint(error.checkpoint);
+                this.trajectoryStore.saveToHost(this.bridge);
             }
 
             const aborted = isAbortError(error) || turnSignal.aborted;
@@ -940,6 +962,7 @@ export class PipelineOrchestrator {
                 const abortMessage = error instanceof Error ? error.message : 'Turn resume aborted';
                 this.traceLogger.emit({
                     kind: 'turn_aborted',
+                    chatId: runChatId,
                     target: { ...target },
                     timestamp: Date.now(),
                     error: abortMessage,
@@ -957,6 +980,7 @@ export class PipelineOrchestrator {
 
             this.traceLogger.emit({
                 kind: 'turn_error',
+                chatId: runChatId,
                 target: { ...target },
                 timestamp: Date.now(),
                 error: error instanceof Error ? error.message : String(error),
@@ -998,8 +1022,10 @@ export class PipelineOrchestrator {
                     waitingTasks.length > 0
                         ? waitingTasks.map((t) => t.label).join('、')
                         : undefined;
+                const barrierChatId = this.traceLogger.getActiveChat();
                 this.traceLogger.emit({
                     kind: 'waiting_barrier',
+                    chatId: barrierChatId,
                     target: { ...target },
                     timestamp: Date.now(),
                     stage: 'waiting_barrier',
@@ -1009,6 +1035,7 @@ export class PipelineOrchestrator {
                 if (waitingTasks.length > 0) {
                     this.traceLogger.emit({
                         kind: 'stage_changed',
+                        chatId: barrierChatId,
                         target: { ...target },
                         timestamp: Date.now(),
                         stage: 'waiting_barrier',
@@ -1095,12 +1122,15 @@ export class PipelineOrchestrator {
     private async handleTurnInterrupted(
         target: MessageTarget,
         error: TurnInterruptedError,
+        chatId?: string,
     ): Promise<never> {
+        const resolvedChatId = chatId ?? this.traceLogger.getActiveChat();
         this.trajectoryStore.saveInterruptedCheckpoint(error.checkpoint);
         this.trajectoryStore.saveToHost(this.bridge);
         const now = Date.now();
         this.traceLogger.emit({
             kind: 'turn_interrupted',
+            chatId: resolvedChatId,
             target: { ...target },
             timestamp: now,
             agentProfileId: error.checkpoint.agentId,
@@ -1221,8 +1251,13 @@ export class PipelineOrchestrator {
             loreEntries: params.env.loreEntries,
         });
 
+        const resolvedChatId =
+            params.mainRun.trace?.chatId
+            ?? this.bridge.getChatId?.()
+            ?? this.traceLogger.getActiveChat();
         this.traceLogger.emit({
             kind: 'turn_completed',
+            chatId: resolvedChatId,
             target: { ...params.target },
             timestamp: Date.now(),
         });
@@ -1588,6 +1623,7 @@ export class PipelineOrchestrator {
 
         this.traceLogger.emit({
             kind: 'turn_resumed',
+            chatId: this.traceLogger.getActiveChat(),
             target: { ...target },
             timestamp: Date.now(),
             phase: checkpointPhase,
@@ -3004,6 +3040,7 @@ export class PipelineOrchestrator {
                 const stageDetail = beforeLabels.join('、');
                 this.traceLogger.emit({
                     kind: 'stage_changed',
+                    chatId: this.traceLogger.getActiveChat(),
                     target: { ...ctx.target },
                     timestamp: Date.now(),
                     phase: 'before_turn',
@@ -3679,6 +3716,7 @@ export class PipelineOrchestrator {
         }
 
         const startedAt = Date.now();
+        const unitChatId = this.traceLogger.getActiveChat();
         const profile =
             (ctx.overrideAgentProfileId
                 ? ctx.preset.agents[ctx.overrideAgentProfileId]
@@ -3719,6 +3757,7 @@ export class PipelineOrchestrator {
                 this.traceLogger.recordTrace(
                     {
                         runId: `trigger_prep_${triggerIds.join('_') || unit.unitId}_${ctx.target.messageId}_${ctx.target.swipeId}_${startedAt}`,
+                        chatId: unitChatId,
                         target: { ...ctx.target },
                         phase: unit.phase,
                         agentProfileId: profile.id,
@@ -3872,6 +3911,7 @@ export class PipelineOrchestrator {
     ): Promise<TriggerExecutionResult> {
         const rule = unit.triggers[0];
         const startedAt = Date.now();
+        const scriptChatId = this.traceLogger.getActiveChat();
         this.scriptRunSequence += 1;
         const runId = `script_${rule.id}_${ctx.target.messageId}_${ctx.target.swipeId}_${startedAt}_${this.scriptRunSequence}`;
         const code = rule.scriptCode ?? rule.instructionTemplate ?? '';
@@ -3995,6 +4035,7 @@ export class PipelineOrchestrator {
                 this.traceLogger.recordTrace(
                     {
                         runId,
+                        chatId: scriptChatId,
                         target: { ...ctx.target },
                         phase: unit.phase,
                         agentProfileId: rule.agentProfileId || 'script',
@@ -4046,6 +4087,7 @@ export class PipelineOrchestrator {
                 this.traceLogger.recordTrace(
                     {
                         runId,
+                        chatId: scriptChatId,
                         target: { ...ctx.target },
                         phase: unit.phase,
                         agentProfileId: rule.agentProfileId || 'script',

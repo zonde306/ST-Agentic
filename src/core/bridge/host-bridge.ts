@@ -230,7 +230,8 @@ export interface HostBridge {
     hasPendingExtensionSave?(): boolean;
     hashText(text: string): Promise<string>;
 
-    // 6. Optional host UI luminance & event hooks
+    // 6. Optional host UI luminance, chat identity & event hooks
+    getChatId?(): string | null;
     getHostLuminance?(): 'dark' | 'light';
     emitHostEvent?(event: string, payload?: unknown): void;
     /** Optional fallback prompt configured in SillyTavern (`oai_settings.send_if_empty`). */

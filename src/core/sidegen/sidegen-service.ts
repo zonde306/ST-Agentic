@@ -132,6 +132,7 @@ export interface SideGenServiceOptions {
     defaultWatermark?: { high: number; low: number };
     summarizeCompaction?: SideCompactionSummarizer;
     roundRetry?: SideGenRoundRetryOptions;
+    getActiveChatId?: () => string | null;
     onTrace?: (trace: AgentRunTrace) => void;
     now?: () => number;
     generateId?: () => string;
@@ -576,6 +577,7 @@ export class SideGenService implements ToolSideGenApi {
     private readonly defaultWatermark: { high: number; low: number };
     private readonly summarizeCompactionFn?: SideCompactionSummarizer;
     private readonly roundRetryOptions?: SideGenRoundRetryOptions;
+    private readonly getActiveChatIdFn?: () => string | null;
     private readonly onTraceFn?: (trace: AgentRunTrace) => void;
     private readonly nowFn: () => number;
     private readonly generateIdFn: () => string;
@@ -628,6 +630,7 @@ export class SideGenService implements ToolSideGenApi {
         );
         this.summarizeCompactionFn = options.summarizeCompaction;
         this.roundRetryOptions = options.roundRetry;
+        this.getActiveChatIdFn = options.getActiveChatId;
         this.onTraceFn = options.onTrace;
         this.nowFn = options.now ?? (() => Date.now());
         this.generateIdFn =
@@ -761,6 +764,7 @@ export class SideGenService implements ToolSideGenApi {
      */
     async runOnce(opts: ScopedSideGenOnceOptions): Promise<SideGenResult> {
         const startedAt = this.nowFn();
+        const runChatId = this.getActiveChatIdFn?.() ?? this.bridge.getChatId?.() ?? undefined;
         const startAnchor = this.resolveCurrentAnchor();
         const startMetadataRef = this.bridge.getMetadata();
         const runId = opts.runId?.trim() || this.generateIdFn();
@@ -841,6 +845,7 @@ export class SideGenService implements ToolSideGenApi {
             const durationMs = Math.max(0, Math.floor(this.nowFn() - startedAt));
             this.emitTrace({
                 runId,
+                ...(runChatId ? { chatId: runChatId } : {}),
                 kind: 'sidegen_once',
                 target: startAnchor,
                 connectionId,
@@ -957,6 +962,7 @@ export class SideGenService implements ToolSideGenApi {
         }
 
         const startedAt = this.nowFn();
+        const runChatId = this.getActiveChatIdFn?.() ?? this.bridge.getChatId?.() ?? undefined;
         const startAnchor = this.resolveCurrentAnchor();
         const startMetadataRef = this.bridge.getMetadata();
         const runId = opts.runId?.trim() || this.generateIdFn();
@@ -1169,6 +1175,7 @@ export class SideGenService implements ToolSideGenApi {
             const durationMs = Math.max(0, Math.floor(this.nowFn() - startedAt));
             this.emitTrace({
                 runId,
+                ...(runChatId ? { chatId: runChatId } : {}),
                 kind: 'sidegen_session',
                 sessionId: updatedConfig.id,
                 target: startAnchor,
@@ -2816,6 +2823,7 @@ export class SideGenService implements ToolSideGenApi {
 
     private emitTrace(params: {
         runId?: string;
+        chatId?: string;
         kind: 'sidegen_once' | 'sidegen_session';
         sessionId?: string;
         target: MessageTarget;
@@ -2832,6 +2840,7 @@ export class SideGenService implements ToolSideGenApi {
         }
         this.onTraceFn({
             runId: params.runId || this.generateIdFn(),
+            ...(params.chatId ? { chatId: params.chatId } : {}),
             target: { ...params.target },
             phase: 'maintenance',
             agentProfileId: params.sessionId ? toSideThreadId(params.sessionId) : 'sidegen:once',

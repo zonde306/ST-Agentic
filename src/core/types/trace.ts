@@ -81,6 +81,7 @@ export interface ResumeSegmentLog {
 
 export interface AgentRunTrace {
     runId: string;
+    chatId?: string;
     target: MessageTarget;
     phase: PipelinePhase;
     agentProfileId: string;
@@ -178,6 +179,7 @@ export type GenerationEventKind =
 
 export interface GenerationEventPayload {
     kind: GenerationEventKind;
+    chatId?: string;
     target: MessageTarget;
     timestamp: number;
     phase?: PipelinePhase;
