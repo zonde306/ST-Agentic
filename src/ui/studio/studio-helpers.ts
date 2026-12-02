@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useRef, useState } from 'preact/hooks';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { getPromptTriggerDisplay, isPlainRecord } from '@/core/config';
 import type { AgentProfile, PromptBlock, TriggerRule } from '@/core/types';
@@ -199,6 +199,10 @@ export function parseGlobLines(text: string): string[] {
 /**
  * Focus-preserving text draft hook: keeps user's typing buffer stable across
  * async store normalization without stealing cursor position.
+ *
+ * Uses synchronous render-phase reconciliation instead of deferred `useEffect`
+ * so Preact 11's async `_pendingEffects` flush can never roll back rapid
+ * keystrokes or interrupt IME composition.
  */
 export function useDraftString(
     resetKey: string,
@@ -209,25 +213,33 @@ export function useDraftString(
     const allowEmpty = options.allowEmpty ?? true;
     const [draft, setDraft] = useState(externalValue);
     const prevKeyRef = useRef(resetKey);
+    const prevExternalRef = useRef(externalValue);
     const lastCommittedRef = useRef(externalValue);
     const onCommitRef = useRef(onCommit);
     onCommitRef.current = onCommit;
 
-    useEffect(() => {
-        if (prevKeyRef.current !== resetKey) {
-            prevKeyRef.current = resetKey;
-            lastCommittedRef.current = externalValue;
+    let effectiveDraft = draft;
+    if (prevKeyRef.current !== resetKey) {
+        prevKeyRef.current = resetKey;
+        prevExternalRef.current = externalValue;
+        lastCommittedRef.current = externalValue;
+        effectiveDraft = externalValue;
+        if (draft !== externalValue) {
             setDraft(externalValue);
-            return;
         }
+    } else if (prevExternalRef.current !== externalValue) {
+        prevExternalRef.current = externalValue;
         if (
             externalValue !== lastCommittedRef.current
             && externalValue !== lastCommittedRef.current.trim()
         ) {
             lastCommittedRef.current = externalValue;
-            setDraft(externalValue);
+            effectiveDraft = externalValue;
+            if (draft !== externalValue) {
+                setDraft(externalValue);
+            }
         }
-    }, [resetKey, externalValue]);
+    }
 
     const handleInput = useCallback(
         (next: string) => {
@@ -254,7 +266,7 @@ export function useDraftString(
         [allowEmpty, externalValue],
     );
 
-    return { value: draft, onInput: handleInput, onChange: handleChange };
+    return { value: effectiveDraft, onInput: handleInput, onChange: handleChange };
 }
 
 /**
@@ -276,22 +288,30 @@ export function useDraftTagList(
     const nextSig = externalTags.join('\0');
     const [draft, setDraft] = useState(serialized);
     const prevKeyRef = useRef(resetKey);
+    const prevSigRef = useRef(nextSig);
     const lastCommittedSignatureRef = useRef(nextSig);
     const onCommitRef = useRef(onCommit);
     onCommitRef.current = onCommit;
 
-    useEffect(() => {
-        if (prevKeyRef.current !== resetKey) {
-            prevKeyRef.current = resetKey;
-            lastCommittedSignatureRef.current = nextSig;
+    let effectiveDraft = draft;
+    if (prevKeyRef.current !== resetKey) {
+        prevKeyRef.current = resetKey;
+        prevSigRef.current = nextSig;
+        lastCommittedSignatureRef.current = nextSig;
+        effectiveDraft = serialized;
+        if (draft !== serialized) {
             setDraft(serialized);
-            return;
         }
+    } else if (prevSigRef.current !== nextSig) {
+        prevSigRef.current = nextSig;
         if (nextSig !== lastCommittedSignatureRef.current) {
             lastCommittedSignatureRef.current = nextSig;
-            setDraft(serialized);
+            effectiveDraft = serialized;
+            if (draft !== serialized) {
+                setDraft(serialized);
+            }
         }
-    }, [resetKey, serialized, nextSig]);
+    }
 
     const handleInput = useCallback((raw: string) => {
         setDraft(raw);
@@ -307,7 +327,7 @@ export function useDraftTagList(
         onCommitRef.current(parsed);
     }, []);
 
-    return { value: draft, onInput: handleInput, onChange: handleChange };
+    return { value: effectiveDraft, onInput: handleInput, onChange: handleChange };
 }
 
 /**
@@ -327,22 +347,32 @@ export function useDraftNumber(
     const formatNum = (val: number) => (Number.isFinite(val) ? String(val) : '0');
     const [draft, setDraft] = useState(() => formatNum(externalValue));
     const prevKeyRef = useRef(resetKey);
+    const prevExternalRef = useRef(externalValue);
     const lastCommittedRef = useRef(externalValue);
     const onCommitRef = useRef(onCommit);
     onCommitRef.current = onCommit;
 
-    useEffect(() => {
-        if (prevKeyRef.current !== resetKey) {
-            prevKeyRef.current = resetKey;
-            lastCommittedRef.current = externalValue;
-            setDraft(formatNum(externalValue));
-            return;
+    let effectiveDraft = draft;
+    if (prevKeyRef.current !== resetKey) {
+        prevKeyRef.current = resetKey;
+        prevExternalRef.current = externalValue;
+        lastCommittedRef.current = externalValue;
+        const formatted = formatNum(externalValue);
+        effectiveDraft = formatted;
+        if (draft !== formatted) {
+            setDraft(formatted);
         }
+    } else if (!Object.is(prevExternalRef.current, externalValue)) {
+        prevExternalRef.current = externalValue;
         if (!Object.is(externalValue, lastCommittedRef.current)) {
             lastCommittedRef.current = externalValue;
-            setDraft(formatNum(externalValue));
+            const formatted = formatNum(externalValue);
+            effectiveDraft = formatted;
+            if (draft !== formatted) {
+                setDraft(formatted);
+            }
         }
-    }, [resetKey, externalValue]);
+    }
 
     const handleInput = useCallback(
         (raw: string) => {
@@ -376,7 +406,7 @@ export function useDraftNumber(
         [integer, max, min],
     );
 
-    return { value: draft, onInput: handleInput, onChange: handleChange };
+    return { value: effectiveDraft, onInput: handleInput, onChange: handleChange };
 }
 
 /** Update a single `AgentProfile` inside a `Preset` immutably. */

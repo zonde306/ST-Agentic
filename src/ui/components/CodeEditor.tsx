@@ -2,6 +2,7 @@ import type {
     ComponentChild,
     TargetedCompositionEvent,
     TargetedEvent,
+    TargetedFocusEvent,
     TargetedKeyboardEvent,
 } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -125,6 +126,9 @@ export function CodeEditor({
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const highlightRef = useRef<HTMLPreElement | null>(null);
     const isComposingRef = useRef<boolean>(false);
+    const lastCompositionEndValueRef = useRef<string | null>(null);
+    const hasMountedRef = useRef<boolean>(false);
+    const lastSyncedValueRef = useRef<string>(value);
     const [copied, setCopied] = useState(false);
     // Live mirror of the DOM value (including in-flight IME composition text) for the overlay.
     const [mirror, setMirror] = useState<string>(value);
@@ -138,6 +142,31 @@ export function CodeEditor({
         () => (highlightLang ? renderHighlightedNodes(mirror, highlightLang) : null),
         [mirror, highlightLang],
     );
+
+    // Seed initial DOM value and sync external `value` prop synchronously during commit
+    // without using `defaultValue` (which would leave stale child textContent in `<textarea>`).
+    useLayoutEffect(() => {
+        const el = textareaRef.current;
+        if (!el || isComposingRef.current) {
+            return;
+        }
+        if (!hasMountedRef.current) {
+            hasMountedRef.current = true;
+            lastSyncedValueRef.current = value;
+            if (el.value !== value) {
+                el.value = value;
+            }
+            return;
+        }
+        if (value === lastSyncedValueRef.current) {
+            return;
+        }
+        lastSyncedValueRef.current = value;
+        if (el.value !== value) {
+            el.value = value;
+        }
+        setMirror(el.value);
+    }, [value]);
 
     /** Keeps the overlay box equal to the textarea's padding box (excludes scrollbars) and scroll-locked. */
     const syncOverlay = useCallback(() => {
@@ -170,41 +199,63 @@ export function CodeEditor({
         return () => observer.disconnect();
     }, [highlightLang, syncOverlay]);
 
-    // Sync external `value` prop only when user is NOT mid-IME composition.
-    // The mount pass is skipped (`defaultValue` already seeded the DOM): Preact runs pending
-    // effects lazily, so a mount-time sync could otherwise clobber keystrokes typed before it ran.
-    const lastSyncedValueRef = useRef<string>(value);
-    useEffect(() => {
-        const el = textareaRef.current;
-        if (!el || isComposingRef.current || value === lastSyncedValueRef.current) {
-            return;
-        }
-        lastSyncedValueRef.current = value;
-        if (el.value !== value) {
-            el.value = value;
-        }
-        setMirror(el.value);
-    }, [value]);
-
     const handleCompositionStart = () => {
         isComposingRef.current = true;
+        lastCompositionEndValueRef.current = null;
     };
 
     const handleCompositionEnd = (event: TargetedCompositionEvent<HTMLTextAreaElement>) => {
         isComposingRef.current = false;
-        setMirror(event.currentTarget.value);
-        onChange(event.currentTarget.value);
+        const next = event.currentTarget.value;
+        lastCompositionEndValueRef.current = next;
+        queueMicrotask(() => {
+            if (lastCompositionEndValueRef.current === next) {
+                lastCompositionEndValueRef.current = null;
+            }
+        });
+        lastSyncedValueRef.current = next;
+        setMirror(next);
+        onChange(next);
     };
 
     const handleInput = (event: TargetedEvent<HTMLTextAreaElement, Event>) => {
         // The overlay must follow every keystroke, including uncommitted IME text,
         // because the textarea's own glyphs are transparent while highlighting.
-        setMirror(event.currentTarget.value);
+        const next = event.currentTarget.value;
+        setMirror(next);
         const nativeEvt = event as unknown as { isComposing?: boolean };
         if (isComposingRef.current || nativeEvt.isComposing) {
             return;
         }
-        onChange(event.currentTarget.value);
+        if (
+            lastCompositionEndValueRef.current !== null
+            && next === lastCompositionEndValueRef.current
+        ) {
+            lastCompositionEndValueRef.current = null;
+            return;
+        }
+        lastCompositionEndValueRef.current = null;
+        lastSyncedValueRef.current = next;
+        onChange(next);
+    };
+
+    const handleBlur = (event: TargetedFocusEvent<HTMLTextAreaElement>) => {
+        if (!isComposingRef.current) {
+            return;
+        }
+        isComposingRef.current = false;
+        const next = event.currentTarget.value;
+        setMirror(next);
+        if (next !== lastSyncedValueRef.current) {
+            lastCompositionEndValueRef.current = next;
+            queueMicrotask(() => {
+                if (lastCompositionEndValueRef.current === next) {
+                    lastCompositionEndValueRef.current = null;
+                }
+            });
+            lastSyncedValueRef.current = next;
+            onChange(next);
+        }
     };
 
     const applyEdit = useCallback(
@@ -224,6 +275,7 @@ export function CodeEditor({
             el.value = nextText;
             el.focus();
             el.setSelectionRange(nextStart, nextEnd);
+            lastSyncedValueRef.current = nextText;
             setMirror(nextText);
             onChange(nextText);
         },
@@ -398,7 +450,6 @@ export function CodeEditor({
                 <textarea
                     ref={textareaRef}
                     id={id}
-                    defaultValue={value}
                     rows={rows}
                     placeholder={placeholder}
                     readOnly={readOnly}
@@ -416,6 +467,7 @@ export function CodeEditor({
                     onCompositionStart={handleCompositionStart}
                     onCompositionEnd={handleCompositionEnd}
                     onInput={handleInput}
+                    onBlur={handleBlur}
                     onKeyDown={handleKeyDown}
                     onScroll={highlightLang ? syncOverlay : undefined}
                 />

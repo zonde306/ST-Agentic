@@ -245,24 +245,32 @@ function PromptBlockCard({
     );
     const [contentText, setContentText] = useState(block.content);
     const prevContentKeyRef = useRef(resetKey);
+    const prevExternalContentRef = useRef(block.content);
     const lastCommittedContentRef = useRef(block.content);
 
-    useEffect(() => {
-        if (prevContentKeyRef.current !== resetKey) {
-            prevContentKeyRef.current = resetKey;
-            lastCommittedContentRef.current = block.content;
+    let effectiveContentText = contentText;
+    if (prevContentKeyRef.current !== resetKey) {
+        prevContentKeyRef.current = resetKey;
+        prevExternalContentRef.current = block.content;
+        lastCommittedContentRef.current = block.content;
+        effectiveContentText = block.content;
+        if (contentText !== block.content) {
             setContentText(block.content);
-            return;
         }
+    } else if (prevExternalContentRef.current !== block.content) {
+        prevExternalContentRef.current = block.content;
         if (block.content !== lastCommittedContentRef.current) {
             lastCommittedContentRef.current = block.content;
-            setContentText(block.content);
+            effectiveContentText = block.content;
+            if (contentText !== block.content) {
+                setContentText(block.content);
+            }
         }
-    }, [block.content, resetKey]);
+    }
 
     const customValidation = useMemo(
-        () => (block.role === 'custom' ? validateCustomPromptBlock(contentText) : null),
-        [block.role, contentText],
+        () => (block.role === 'custom' ? validateCustomPromptBlock(effectiveContentText) : null),
+        [block.role, effectiveContentText],
     );
 
     const handleContentChange = (next: string) => {
@@ -501,9 +509,9 @@ function PromptBlockCard({
                                 value={block.role}
                                 options={getPromptRoleOptions()}
                                 onChange={(role) => {
-                                    if (role !== 'custom' && contentText !== lastCommittedContentRef.current) {
-                                        lastCommittedContentRef.current = contentText;
-                                        onUpdate({ role, content: contentText });
+                                    if (role !== 'custom' && effectiveContentText !== lastCommittedContentRef.current) {
+                                        lastCommittedContentRef.current = effectiveContentText;
+                                        onUpdate({ role, content: effectiveContentText });
                                     } else {
                                         onUpdate({ role });
                                     }
@@ -553,7 +561,7 @@ function PromptBlockCard({
                                 ? t('输入合法 JSON 消息对象 {...}、消息数组 [{...}] 或外层 EJS 控制流模板...')
                                 : undefined
                         }
-                        value={contentText}
+                        value={effectiveContentText}
                         onChange={handleContentChange}
                     />
 

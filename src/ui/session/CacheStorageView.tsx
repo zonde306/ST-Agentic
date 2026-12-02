@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { CompactionReport, StorageSettings } from '@/core/types';
 import {
     Badge,
@@ -188,17 +188,39 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
     const [keepDepthDraft, setKeepDepthDraft] = useState<string>(() =>
         String(storageSettings.keepDepth),
     );
+    const prevKeepDepthRef = useRef(storageSettings.keepDepth);
+    const lastCommittedKeepDepthRef = useRef(storageSettings.keepDepth);
+    let effectiveKeepDepthDraft = keepDepthDraft;
+    if (!Object.is(prevKeepDepthRef.current, storageSettings.keepDepth)) {
+        prevKeepDepthRef.current = storageSettings.keepDepth;
+        if (!Object.is(storageSettings.keepDepth, lastCommittedKeepDepthRef.current)) {
+            lastCommittedKeepDepthRef.current = storageSettings.keepDepth;
+            const formatted = String(storageSettings.keepDepth);
+            effectiveKeepDepthDraft = formatted;
+            if (keepDepthDraft !== formatted) {
+                setKeepDepthDraft(formatted);
+            }
+        }
+    }
+
+    const externalThresholdKb = Math.max(1, Math.round(storageSettings.sizeThreshold / 1024));
     const [thresholdKbDraft, setThresholdKbDraft] = useState<string>(() =>
-        String(Math.max(1, Math.round(storageSettings.sizeThreshold / 1024))),
+        String(externalThresholdKb),
     );
-
-    useEffect(() => {
-        setKeepDepthDraft(String(storageSettings.keepDepth));
-    }, [storageSettings.keepDepth]);
-
-    useEffect(() => {
-        setThresholdKbDraft(String(Math.max(1, Math.round(storageSettings.sizeThreshold / 1024))));
-    }, [storageSettings.sizeThreshold]);
+    const prevThresholdBytesRef = useRef(storageSettings.sizeThreshold);
+    const lastCommittedThresholdBytesRef = useRef(storageSettings.sizeThreshold);
+    let effectiveThresholdKbDraft = thresholdKbDraft;
+    if (!Object.is(prevThresholdBytesRef.current, storageSettings.sizeThreshold)) {
+        prevThresholdBytesRef.current = storageSettings.sizeThreshold;
+        if (!Object.is(storageSettings.sizeThreshold, lastCommittedThresholdBytesRef.current)) {
+            lastCommittedThresholdBytesRef.current = storageSettings.sizeThreshold;
+            const formatted = String(externalThresholdKb);
+            effectiveThresholdKbDraft = formatted;
+            if (thresholdKbDraft !== formatted) {
+                setThresholdKbDraft(formatted);
+            }
+        }
+    }
 
     const loadTelemetry = useCallback(async () => {
         setLoading(true);
@@ -241,6 +263,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
         if (Number.isFinite(parsed) && parsed >= 1) {
             const nextDepth = Math.round(parsed);
             if (nextDepth !== storageSettings.keepDepth) {
+                lastCommittedKeepDepthRef.current = nextDepth;
                 void updateStoragePatch({ keepDepth: nextDepth });
             }
         }
@@ -252,6 +275,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
         if (Number.isFinite(parsed) && parsed >= 16) {
             const nextBytes = Math.round(parsed) * 1024;
             if (nextBytes !== storageSettings.sizeThreshold) {
+                lastCommittedThresholdBytesRef.current = nextBytes;
                 void updateStoragePatch({ sizeThreshold: nextBytes });
             }
         }
@@ -579,7 +603,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     type="number"
                                     min={1}
                                     step={1}
-                                    value={keepDepthDraft}
+                                    value={effectiveKeepDepthDraft}
                                     ariaLabel={t('保留最近完整分支的楼层数')}
                                     onInput={handleKeepDepthCommit}
                                     onChange={handleKeepDepthCommit}
@@ -597,7 +621,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     type="number"
                                     min={16}
                                     step={16}
-                                    value={thresholdKbDraft}
+                                    value={effectiveThresholdKbDraft}
                                     ariaLabel={t('自动清理体积阈值 KiB')}
                                     onInput={handleThresholdKbCommit}
                                     onChange={handleThresholdKbCommit}

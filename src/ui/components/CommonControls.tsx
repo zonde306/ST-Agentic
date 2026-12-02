@@ -1,4 +1,12 @@
-import { type ComponentChildren, Fragment, type TargetedMouseEvent } from 'preact';
+import {
+    type ComponentChildren,
+    Fragment,
+    type RefObject,
+    type TargetedCompositionEvent,
+    type TargetedEvent,
+    type TargetedFocusEvent,
+    type TargetedMouseEvent,
+} from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useI18n } from '../i18n';
 import type { ToastItem, ToastTone } from '../store/app-store';
@@ -190,6 +198,97 @@ export function FormField({
     );
 }
 
+/**
+ * IME-safe input/textarea binding that avoids overwriting `dom.value` during
+ * active composition (`compositionstart` .. `compositionend`) and prevents
+ * redundant `onInput` commits for intermediate phonetic characters.
+ */
+function useImeSafeInput<El extends HTMLInputElement | HTMLTextAreaElement>(
+    value: string,
+    onInput?: (value: string) => void,
+    onChange?: (value: string) => void,
+    syncKey?: unknown,
+    externalRef?: RefObject<El | null>,
+) {
+    const internalRef = useRef<El | null>(null);
+    const elRef = externalRef ?? internalRef;
+    const isComposingRef = useRef(false);
+    const lastCompositionEndValueRef = useRef<string | null>(null);
+
+    useLayoutEffect(() => {
+        const el = elRef.current;
+        if (!el || isComposingRef.current) {
+            return;
+        }
+        if (el.value !== value) {
+            el.value = value;
+        }
+    }, [elRef, value, syncKey]);
+
+    const handleCompositionStart = () => {
+        isComposingRef.current = true;
+        lastCompositionEndValueRef.current = null;
+    };
+
+    const handleCompositionEnd = (event: TargetedCompositionEvent<El>) => {
+        isComposingRef.current = false;
+        const next = event.currentTarget.value;
+        lastCompositionEndValueRef.current = next;
+        queueMicrotask(() => {
+            if (lastCompositionEndValueRef.current === next) {
+                lastCompositionEndValueRef.current = null;
+            }
+        });
+        onInput?.(next);
+    };
+
+    const handleInput = (event: TargetedEvent<El, Event>) => {
+        const nativeEvt = event as unknown as { isComposing?: boolean };
+        if (isComposingRef.current || nativeEvt.isComposing) {
+            return;
+        }
+        const next = event.currentTarget.value;
+        if (
+            lastCompositionEndValueRef.current !== null
+            && next === lastCompositionEndValueRef.current
+        ) {
+            lastCompositionEndValueRef.current = null;
+            return;
+        }
+        lastCompositionEndValueRef.current = null;
+        onInput?.(next);
+    };
+
+    const handleBlur = (event: TargetedFocusEvent<El>) => {
+        if (isComposingRef.current) {
+            isComposingRef.current = false;
+            const next = event.currentTarget.value;
+            if (next !== value) {
+                lastCompositionEndValueRef.current = next;
+                queueMicrotask(() => {
+                    if (lastCompositionEndValueRef.current === next) {
+                        lastCompositionEndValueRef.current = null;
+                    }
+                });
+                onInput?.(next);
+            }
+        }
+    };
+
+    const handleChange = (event: TargetedEvent<El, Event>) => {
+        onChange?.(event.currentTarget.value);
+    };
+
+    return {
+        elRef,
+        onCompositionStart: handleCompositionStart,
+        onCompositionEnd: handleCompositionEnd,
+        onInput: handleInput,
+        onBlur: handleBlur,
+        onChange: handleChange,
+    };
+}
+
 export interface TextInputProps {
     id?: string;
     type?: 'text' | 'password' | 'number' | 'search' | 'url';
@@ -221,11 +320,14 @@ export function TextInput({
     onInput,
     onChange,
 }: TextInputProps) {
+    const stringValue = value === undefined || value === null ? '' : String(value);
+    const ime = useImeSafeInput<HTMLInputElement>(stringValue, onInput, onChange, type);
+
     return (
         <input
+            ref={ime.elRef}
             id={id}
             type={type as 'text'}
-            value={value}
             placeholder={placeholder}
             disabled={disabled}
             readOnly={readOnly}
@@ -234,8 +336,11 @@ export function TextInput({
             step={step}
             aria-label={ariaLabel}
             class={className ? `ag-input ${className}` : 'ag-input'}
-            onInput={(e) => onInput?.(e.currentTarget.value)}
-            onChange={(e) => onChange?.(e.currentTarget.value)}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onInput={ime.onInput}
+            onBlur={ime.onBlur}
+            onChange={ime.onChange}
         />
     );
 }
@@ -308,18 +413,24 @@ export function TextAreaInput({
     onInput,
     onChange,
 }: TextAreaInputProps) {
+    const stringValue = value ?? '';
+    const ime = useImeSafeInput<HTMLTextAreaElement>(stringValue, onInput, onChange);
+
     return (
         <textarea
+            ref={ime.elRef}
             id={id}
-            value={value}
             rows={rows}
             placeholder={placeholder}
             disabled={disabled}
             readOnly={readOnly}
             aria-label={ariaLabel}
             class={className ? `ag-textarea ${className}` : 'ag-textarea'}
-            onInput={(e) => onInput?.(e.currentTarget.value)}
-            onChange={(e) => onChange?.(e.currentTarget.value)}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onInput={ime.onInput}
+            onBlur={ime.onBlur}
+            onChange={ime.onChange}
         />
     );
 }
@@ -1152,6 +1263,7 @@ export function CollapsibleSearchBar({
     const inputRef = useRef<HTMLInputElement | null>(null);
     const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
     const prevOpenRef = useRef(isOpen);
+    const ime = useImeSafeInput<HTMLInputElement>(value, onChange, undefined, isOpen, inputRef);
 
     const setOpen = useCallback(
         (next: boolean) => {
@@ -1250,10 +1362,12 @@ export function CollapsibleSearchBar({
                     ref={inputRef}
                     type="search"
                     class="ag-input ag-search-bar-input"
-                    value={value}
                     placeholder={resolvedPlaceholder}
                     aria-label={resolvedAriaLabel}
-                    onInput={(e) => onChange(e.currentTarget.value)}
+                    onCompositionStart={ime.onCompositionStart}
+                    onCompositionEnd={ime.onCompositionEnd}
+                    onInput={ime.onInput}
+                    onBlur={ime.onBlur}
                     onKeyDown={handleKeyDown}
                 />
                 <button

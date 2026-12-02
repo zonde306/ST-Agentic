@@ -2073,8 +2073,16 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
         },
 
         async saveSettings(nextSettings: Settings): Promise<void> {
-            setSettings(nextSettings, !isSuppressingSave());
-            await syncTools();
+            const prevCustomToolsJson = JSON.stringify(
+                resolveActivePreset(getSettings()).customTools,
+            );
+            const updated = setSettings(nextSettings, !isSuppressingSave());
+            const nextCustomToolsJson = JSON.stringify(
+                resolveActivePreset(updated).customTools,
+            );
+            if (prevCustomToolsJson !== nextCustomToolsJson) {
+                await syncTools();
+            }
         },
 
         async importPresetOrConfig(

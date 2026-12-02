@@ -126,22 +126,34 @@ function YamlRecordEditor({
     const [text, setText] = useState(serialized);
     const [parseError, setParseError] = useState<string | null>(null);
     const prevKeyRef = useRef(resetKey);
+    const prevSerializedRef = useRef(serialized);
     const lastCommittedRef = useRef(serialized);
 
-    useEffect(() => {
-        if (prevKeyRef.current !== resetKey) {
-            prevKeyRef.current = resetKey;
-            lastCommittedRef.current = serialized;
+    let effectiveText = text;
+    if (prevKeyRef.current !== resetKey) {
+        prevKeyRef.current = resetKey;
+        prevSerializedRef.current = serialized;
+        lastCommittedRef.current = serialized;
+        effectiveText = serialized;
+        if (text !== serialized) {
             setText(serialized);
-            setParseError(null);
-            return;
         }
+        if (parseError !== null) {
+            setParseError(null);
+        }
+    } else if (prevSerializedRef.current !== serialized) {
+        prevSerializedRef.current = serialized;
         if (serialized !== lastCommittedRef.current) {
             lastCommittedRef.current = serialized;
-            setText(serialized);
-            setParseError(null);
+            effectiveText = serialized;
+            if (text !== serialized) {
+                setText(serialized);
+            }
+            if (parseError !== null) {
+                setParseError(null);
+            }
         }
-    }, [resetKey, serialized]);
+    }
 
     const handleChange = (nextText: string) => {
         setText(nextText);
@@ -165,7 +177,7 @@ function YamlRecordEditor({
                 minHeight="108px"
                 showToolbar={false}
                 placeholder={placeholder}
-                value={text}
+                value={effectiveText}
                 onChange={handleChange}
             />
             {parseError ? (
