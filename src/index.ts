@@ -1750,7 +1750,9 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
 
         async clearTraces(): Promise<void> {
             traceLogger.clear();
-            getAppStore()?.setTraces([]);
+            // Keep in-flight runs visible: `TraceLogger.clear()` preserves `running` traces.
+            const remaining = traceLogger.listTraces();
+            getAppStore()?.setTraces(remaining);
         },
 
         stopTrace(trace: AgentRunTrace): boolean {

@@ -320,25 +320,46 @@ export class TraceLogger {
         };
     }
 
-    /** Clear traces in the active (or specified) chat bucket, or across all chats if `allChats` is set. */
+    /**
+     * Clear traces in the active (or specified) chat bucket, or across all chats if `allChats` is set.
+     * Traces whose status is still `running` are never removed, so a clear action cannot
+     * drop an in-flight run (it keeps streaming updates into its original slot).
+     * Returns the number of traces removed.
+     */
     clear(filter?: {
         target?: Partial<MessageTarget>;
         messageId?: number;
         chatId?: string;
         allChats?: boolean;
-    }): void {
+    }): number {
         if (filter?.allChats) {
-            this.buckets.clear();
-            return;
+            let removed = 0;
+            for (const [key, bucket] of Array.from(this.buckets.entries())) {
+                const kept = bucket.filter((item) => item.status === 'running');
+                removed += bucket.length - kept.length;
+                if (kept.length === 0) {
+                    this.buckets.delete(key);
+                } else {
+                    this.buckets.set(key, kept);
+                }
+            }
+            return removed;
         }
         const bucketId = normalizeChatId(filter?.chatId) ?? this.activeChatId;
         const bucket = this.buckets.get(bucketId);
         if (!bucket) {
-            return;
+            return 0;
         }
+
+        const before = bucket.length;
         if (filter === undefined || (filter.target === undefined && filter.messageId === undefined)) {
-            this.buckets.delete(bucketId);
-            return;
+            const kept = bucket.filter((item) => item.status === 'running');
+            if (kept.length === 0) {
+                this.buckets.delete(bucketId);
+            } else {
+                this.buckets.set(bucketId, kept);
+            }
+            return before - kept.length;
         }
 
         const msgId = filter.target?.messageId ?? filter.messageId;
@@ -346,6 +367,9 @@ export class TraceLogger {
 
         for (let i = bucket.length - 1; i >= 0; i -= 1) {
             const item = bucket[i];
+            if (item.status === 'running') {
+                continue;
+            }
             const msgMatch = msgId === undefined || item.target.messageId === msgId;
             const swipeMatch = swipeId === undefined || item.target.swipeId === swipeId;
             if (msgMatch && swipeMatch) {
@@ -355,5 +379,6 @@ export class TraceLogger {
         if (bucket.length === 0) {
             this.buckets.delete(bucketId);
         }
+        return before - bucket.length;
     }
 }

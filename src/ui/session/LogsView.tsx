@@ -1091,7 +1091,10 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
             setSelectedRunId(null);
             setHighlightedStepKey(null);
             setExpandedRunId(null);
-            store.pushToast(t('已清空内存运行日志'), 'warning');
+            store.pushToast(
+                t('已清空内存运行日志（正在运行的任务已保留）'),
+                'warning',
+            );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             store.pushToast(t('清空日志失败：{error}', { error: msg }), 'error');
