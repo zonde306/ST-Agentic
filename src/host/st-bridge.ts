@@ -1773,16 +1773,19 @@ export class STHostBridge implements HostBridge {
         options?: RefreshMessageViewOptions,
     ): Promise<void> {
         if (!Array.isArray(chat) || target.messageId < 0 || target.messageId >= chat.length) {
+            console.log('[ST-Agentic][dbg] refresh: bad target', JSON.stringify(target), chat?.length);
             return;
         }
 
         const msg = chat[target.messageId] as Record<string, unknown> | undefined;
         if (!msg) {
+            console.log('[ST-Agentic][dbg] refresh: no msg', target.messageId);
             return;
         }
 
         const activeSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
         if (activeSwipeId !== target.swipeId) {
+            console.log('[ST-Agentic][dbg] refresh: swipe mismatch', activeSwipeId, target.swipeId);
             return;
         }
 
@@ -1806,6 +1809,17 @@ export class STHostBridge implements HostBridge {
                   : '';
 
         const displayText = this.computeDisplayText(msg, baseText);
+        console.log(
+            '[ST-Agentic][dbg] refresh',
+            target.messageId,
+            'onlyIfTransformed=', options?.onlyIfTransformed,
+            'transform=', displayText !== baseText,
+            'baseLen=', baseText.length,
+            'dispLen=', displayText.length,
+            'hasHtmlTag=', displayText.includes('<html'),
+            'preInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text pre`).length,
+            'iframeInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text iframe`).length,
+        );
         if (options?.onlyIfTransformed && displayText === baseText) {
             return;
         }
@@ -1815,8 +1829,20 @@ export class STHostBridge implements HostBridge {
         // existing subtree leaves those iframes orphaned and the re-mount duplicates them.
         this.renderDisplayView(target.messageId, msg, baseText, displayText);
 
+        console.log(
+            '[ST-Agentic][dbg] after-render',
+            target.messageId,
+            'preInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text pre`).length,
+            'iframeInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text iframe`).length,
+        );
         if (options?.emitRenderEvent) {
             await emitMessageRenderedEvent(target.messageId, msg);
+            console.log(
+                '[ST-Agentic][dbg] after-event',
+                target.messageId,
+                'preInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text pre`).length,
+                'iframeInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text iframe`).length,
+            );
         }
     }
 
