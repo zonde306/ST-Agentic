@@ -1810,6 +1810,9 @@ export class STHostBridge implements HostBridge {
             return;
         }
 
+        // Always rebuild `.mes_text` from scratch. Render-based extensions (e.g. JS-Slash-Runner)
+        // `Teleport()` live iframes next to the `<pre>` source blocks; refreshing by patching the
+        // existing subtree leaves those iframes orphaned and the re-mount duplicates them.
         this.renderDisplayView(target.messageId, msg, baseText, displayText);
 
         if (options?.emitRenderEvent) {
@@ -1942,8 +1945,22 @@ export class STHostBridge implements HostBridge {
         }
 
         const rawMesSnapshot = msg.mes;
-        let updatedViaBlock = false;
-        if (typeof updateMessageBlock === 'function') {
+        const mesTextEl = mesElement.querySelector<HTMLElement>('.mes_text');
+        let rendered = false;
+        if (mesTextEl && typeof messageFormatting === 'function') {
+            // Full replace (never patch): a partial update leaves extension-rendered DOM inside
+            // `.mes_text` (e.g. `<div class="TH-render">` wrappers holding live iframes) without its
+            // `<pre>` source, so the next render event duplicates the iframe instead of re-mounting it.
+            const html = messageFormatting(
+                displayText,
+                typeof msg.name === 'string' ? msg.name : '',
+                Boolean(msg.is_system),
+                Boolean(msg.is_user),
+                messageId,
+            );
+            mesTextEl.innerHTML = html;
+            rendered = true;
+        } else if (typeof updateMessageBlock === 'function') {
             const displayProxy = {
                 ...msg,
                 mes: displayText,
@@ -1953,27 +1970,19 @@ export class STHostBridge implements HostBridge {
                 },
             };
             updateMessageBlock(messageId, displayProxy, { rerenderMessage: true });
-            updatedViaBlock = true;
+            rendered = true;
             if (msg.mes !== rawMesSnapshot) {
                 msg.mes = rawMesSnapshot;
             }
+        }
+
+        if (rendered) {
             // Host-side re-renders (`message_formatting` regex, `MESSAGE_UPDATED` listeners such as
             // JS-Slash-Runner) read `extra.display_text` first, so a stale value would resurrect the
             // pre-write HTML. Keep the field in sync with what was just rendered.
             const msgExtra = ((msg.extra ??= {}) as Record<string, unknown>);
             if (msgExtra.display_text !== displayText) {
                 msgExtra.display_text = displayText;
-            }
-        } else if (typeof messageFormatting === 'function') {
-            const mesTextEl = mesElement.querySelector<HTMLElement>('.mes_text');
-            if (mesTextEl) {
-                mesTextEl.innerHTML = messageFormatting(
-                    displayText,
-                    typeof msg.name === 'string' ? msg.name : '',
-                    Boolean(msg.is_system),
-                    Boolean(msg.is_user),
-                    messageId,
-                );
             }
         }
 
@@ -1984,7 +1993,7 @@ export class STHostBridge implements HostBridge {
             const hasUncopiedCodeBlock = Array.from(
                 mesElement.querySelectorAll('pre code'),
             ).some((codeEl) => !codeEl.querySelector('.code-copy'));
-            if (!updatedViaBlock || hasUncopiedCodeBlock) {
+            if (!rendered || hasUncopiedCodeBlock) {
                 addCopyToCodeBlocks(mesElement);
             }
         }
