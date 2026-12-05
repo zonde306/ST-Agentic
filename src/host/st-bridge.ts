@@ -1837,12 +1837,19 @@ export class STHostBridge implements HostBridge {
         );
         if (options?.emitRenderEvent) {
             await emitMessageRenderedEvent(target.messageId, msg);
-            console.log(
-                '[ST-Agentic][dbg] after-event',
-                target.messageId,
-                'preInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text pre`).length,
-                'iframeInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text iframe`).length,
-            );
+            const snap = () =>
+                document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text pre`).length;
+            const snapIf = () =>
+                document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text iframe`).length;
+            console.log('[ST-Agentic][dbg] after-event', target.messageId, 'pre', snap(), 'iframe', snapIf());
+            await Promise.resolve();
+            console.log('[ST-Agentic][dbg] +microtask', 'pre', snap(), 'iframe', snapIf());
+            requestAnimationFrame(() => {
+                console.log('[ST-Agentic][dbg] +rAF', 'pre', snap(), 'iframe', snapIf());
+                setTimeout(() => {
+                    console.log('[ST-Agentic][dbg] +300ms', 'pre', snap(), 'iframe', snapIf());
+                }, 300);
+            });
         }
     }
 
