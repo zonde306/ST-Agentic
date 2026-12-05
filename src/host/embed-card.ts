@@ -200,6 +200,9 @@ function createFallbackStBridge(): HostBridge {
             }
             return null;
         },
+        readChatMessageDisplayText(target: MessageTarget): string | null {
+            return bridge.readChatMessage(target);
+        },
         async writeChatMessage(
             target: MessageTarget,
             content: string,

@@ -15,6 +15,7 @@ import { canonicalClone, normalizeVfsPath } from '@/core/utils';
 import {
     applyTextEdits,
     countLines,
+    OUTPUT_FILE_PATH,
     scopeToVariablesPath,
     utf8ByteLength,
     VfsError,
@@ -572,6 +573,36 @@ function assertAllowedAdjustPath(rawPath: string): string {
     return normalizeVfsPath(rawPath);
 }
 
+/**
+ * Any write to the anchored reply view (`/output.md`) must reach the host DOM **and** the
+ * native `USER_MESSAGE_RENDERED` / `CHARACTER_MESSAGE_RENDERED` event, otherwise render-based
+ * extensions (e.g. JS-Slash-Runner) keep showing stale HTML/iframes.
+ */
+async function refreshOutputViewAfterWrite(
+    ctx: AssistantToolContext,
+    normalizedPath: string,
+    unchanged: boolean,
+): Promise<void> {
+    if (unchanged || normalizedPath !== OUTPUT_FILE_PATH) {
+        return;
+    }
+    throwIfAssistantAborted(ctx.signal);
+    const { messageId, swipeId } = ctx.target;
+    try {
+        if (ctx.bridge.refreshRenderedMessageView) {
+            await ctx.bridge.refreshRenderedMessageView({ messageId, swipeId });
+            return;
+        }
+        await ctx.bridge.refreshMessageView(
+            { messageId, swipeId },
+            { emitRenderEvent: true },
+        );
+    } catch (error) {
+        // Never fail a committed chat write because a downstream renderer threw.
+        console.warn('[ST-Agentic] /output.md render event dispatch failed:', error);
+    }
+}
+
 function resolveDeleteMessageIds(args: {
     messageId?: number;
     messageIds?: number[];
@@ -754,6 +785,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
             const undoId = unchanged
                 ? undefined
                 : recordVfsUndo(ctx, 'write_file', snapshot, args.content);
+            await refreshOutputViewAfterWrite(ctx, normalizedPath, unchanged);
             return finalizeMutationToolResult(
                 {
                     path: normalizedPath,
@@ -813,6 +845,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
 
             const afterContent = `${snapshot.previousContent ?? ''}${args.content}`;
             const undoId = recordVfsUndo(ctx, 'append_file', snapshot, afterContent);
+            await refreshOutputViewAfterWrite(ctx, normalizedPath, false);
             return finalizeMutationToolResult(
                 {
                     path: normalizedPath,
@@ -893,6 +926,7 @@ export function createAdjustTools(): AssistantToolDefinition[] {
                 .readFile(normalizedPath, { target: ctx.target, staged: false, raw: true })
                 .catch(() => '');
             const undoId = recordVfsUndo(ctx, 'edit_file', snapshot, afterContent);
+            await refreshOutputViewAfterWrite(ctx, normalizedPath, false);
             return finalizeMutationToolResult(
                 {
                     path: result.path,

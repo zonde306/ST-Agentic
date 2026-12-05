@@ -823,6 +823,15 @@ export class STHostBridge implements HostBridge {
         return null;
     }
 
+    readChatMessageDisplayText(target: MessageTarget): string | null {
+        const raw = this.readChatMessage(target);
+        if (raw === null) {
+            return null;
+        }
+        const msg = chat[target.messageId] as Record<string, unknown>;
+        return this.computeDisplayText(msg, raw);
+    }
+
     async writeChatMessage(
         target: MessageTarget,
         content: string,
@@ -1808,6 +1817,16 @@ export class STHostBridge implements HostBridge {
         }
     }
 
+    async refreshRenderedMessageView(
+        target: MessageTarget,
+        options?: RefreshMessageViewOptions,
+    ): Promise<void> {
+        await this.refreshMessageView(target, {
+            ...options,
+            emitRenderEvent: options?.emitRenderEvent ?? true,
+        });
+    }
+
     async reloadDisplayedMessages(
         options?: ReloadDisplayedMessagesOptions,
     ): Promise<ReloadDisplayedMessagesResult> {
@@ -1937,6 +1956,13 @@ export class STHostBridge implements HostBridge {
             updatedViaBlock = true;
             if (msg.mes !== rawMesSnapshot) {
                 msg.mes = rawMesSnapshot;
+            }
+            // Host-side re-renders (`message_formatting` regex, `MESSAGE_UPDATED` listeners such as
+            // JS-Slash-Runner) read `extra.display_text` first, so a stale value would resurrect the
+            // pre-write HTML. Keep the field in sync with what was just rendered.
+            const msgExtra = ((msg.extra ??= {}) as Record<string, unknown>);
+            if (msgExtra.display_text !== displayText) {
+                msgExtra.display_text = displayText;
             }
         } else if (typeof messageFormatting === 'function') {
             const mesTextEl = mesElement.querySelector<HTMLElement>('.mes_text');

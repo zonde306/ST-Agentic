@@ -145,6 +145,12 @@ export interface HostBridge {
     readChatMessage(target: MessageTarget): string | null;
 
     /**
+     * Read the already-rendered display text (raw swipes content after `display`-stage regexes
+     * and macros) of `target`, or `null` when the target does not exist.
+     */
+    readChatMessageDisplayText?(target: MessageTarget): string | null;
+
+    /**
      * Write raw content directly to the specified `(messageId, swipeId)` target:
      * updates `swipes[swipeId]`, syncs `mes` and refreshes the message view when targeting
      * the active swipe, and calls `saveChatDebounced()`.
@@ -217,6 +223,16 @@ export interface HostBridge {
     executeSlashCommand?(command: string, signal?: AbortSignal): Promise<string>;
     attachMediaToMessage(target: MessageTarget, media: MediaAttachment): Promise<void>;
     refreshMessageView(target: MessageTarget, options?: RefreshMessageViewOptions): Promise<void>;
+    /**
+     * Refresh `.mes_text` for an already-persisted message and then emit the native
+     * `USER_MESSAGE_RENDERED` / `CHARACTER_MESSAGE_RENDERED` event so downstream renderers
+     * (e.g. JS-Slash-Runner) re-mount iframes against the updated HTML. `emitRenderEvent`
+     * defaults to `true`.
+     */
+    refreshRenderedMessageView?(
+        target: MessageTarget,
+        options?: RefreshMessageViewOptions,
+    ): Promise<void>;
     reloadDisplayedMessages?(
         options?: ReloadDisplayedMessagesOptions,
     ): Promise<ReloadDisplayedMessagesResult>;

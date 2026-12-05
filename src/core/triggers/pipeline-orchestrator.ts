@@ -1183,6 +1183,28 @@ export class PipelineOrchestrator {
         throw error;
     }
 
+    /**
+     * Emit the native render event for an already-persisted message after a background task
+     * committed staged writes into its branch, so render-based extensions (e.g. JS-Slash-Runner)
+     * re-mount iframes against the final `.mes_text`. Best-effort: never fails the task.
+     */
+    private async emitHostRenderEventAfterCommit(target: MessageTarget): Promise<void> {
+        const chat = this.bridge.getChat();
+        const msg = chat[target.messageId];
+        if (!msg || (msg.swipeId ?? 0) !== target.swipeId) {
+            return;
+        }
+        try {
+            if (this.bridge.refreshRenderedMessageView) {
+                await this.bridge.refreshRenderedMessageView(target, { onlyIfTransformed: true });
+                return;
+            }
+            await this.bridge.refreshMessageView(target, { emitRenderEvent: true });
+        } catch (error) {
+            console.warn('[ST-Agentic] post-commit render event dispatch failed:', error);
+        }
+    }
+
     private async finalizeCompletedTurn(params: {
         target: MessageTarget;
         action: GenerationAction;
@@ -1699,8 +1721,12 @@ export class PipelineOrchestrator {
                         phase: checkpointPhase,
                         triggerId: cpScopeTriggerId,
                     });
-                    this.store.commitStagedData(taskCtx.target);
+                    const committedAfterTurnWrites =
+                        this.store.commitStagedData(taskCtx.target) > 0;
                     this.trajectoryStore.saveToHost(this.bridge);
+                    if (committedAfterTurnWrites) {
+                        await this.emitHostRenderEventAfterCommit(taskCtx.target);
+                    }
                     return result;
                 } catch (error) {
                     this.handleBackgroundTriggerFailure(error, {
@@ -3588,7 +3614,11 @@ export class PipelineOrchestrator {
                             });
 
                             throwIfAborted(taskCtx.signal);
-                            this.store.commitStagedData(taskCtx.target);
+                            const committedAfterTurnWrites =
+                                this.store.commitStagedData(taskCtx.target) > 0;
+                            if (committedAfterTurnWrites) {
+                                await this.emitHostRenderEventAfterCommit(taskCtx.target);
+                            }
                             return result;
                         } catch (error) {
                             this.handleBackgroundTriggerFailure(error, {
