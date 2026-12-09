@@ -233,6 +233,12 @@ export interface HostBridge {
         target: MessageTarget,
         options?: RefreshMessageViewOptions,
     ): Promise<void>;
+    /**
+     * Notify renderers that host data (variables, staged commit) changed for an already-rendered
+     * message and the floor should repaint. Emits a single `MESSAGE_UPDATED` — template-based
+     * renderers rebuild their UI from host variables at render time.
+     */
+    notifyMessageDataChanged?(target: MessageTarget): Promise<void>;
     reloadDisplayedMessages?(
         options?: ReloadDisplayedMessagesOptions,
     ): Promise<ReloadDisplayedMessagesResult>;

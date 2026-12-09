@@ -1184,25 +1184,24 @@ export class PipelineOrchestrator {
     }
 
     /**
-     * Emit the native render event for an already-persisted message after a background task
-     * committed staged writes into its branch, so render-based extensions (e.g. JS-Slash-Runner)
-     * re-mount iframes against the final `.mes_text`. Best-effort: never fails the task.
+     * Notify renderers that staged writes for `target` were committed.
+     *
+     * Data-only triggers (`patch_variables` and friends) never touch `msg.mes`, but template-based
+     * renderers (ST-Prompt-Template) build their UI from host variables at render time, so the
+     * floor must be repainted once the commit lands. Only `MESSAGE_UPDATED` is emitted: those
+     * renderers re-emit `CHARACTER_MESSAGE_RENDERED` themselves after rewriting `.mes_text`, and
+     * an extra render event here would trigger a second pass that drops freshly mounted iframes
+     * (JS-Slash-Runner rebuilds per event).
      */
-    private async emitHostRenderEventAfterCommit(target: MessageTarget): Promise<void> {
+    private notifyHostAfterCommit(target: MessageTarget): void {
         const chat = this.bridge.getChat();
         const msg = chat[target.messageId];
         if (!msg || (msg.swipeId ?? 0) !== target.swipeId) {
             return;
         }
-        try {
-            if (this.bridge.refreshRenderedMessageView) {
-                await this.bridge.refreshRenderedMessageView(target, { onlyIfTransformed: true });
-                return;
-            }
-            await this.bridge.refreshMessageView(target, { emitRenderEvent: true });
-        } catch (error) {
-            console.warn('[ST-Agentic] post-commit render event dispatch failed:', error);
-        }
+        void Promise.resolve(this.bridge.notifyMessageDataChanged?.(target)).catch((error) => {
+            console.warn('[ST-Agentic] post-commit render notification failed:', error);
+        });
     }
 
     private async finalizeCompletedTurn(params: {
@@ -1725,7 +1724,7 @@ export class PipelineOrchestrator {
                         this.store.commitStagedData(taskCtx.target) > 0;
                     this.trajectoryStore.saveToHost(this.bridge);
                     if (committedAfterTurnWrites) {
-                        await this.emitHostRenderEventAfterCommit(taskCtx.target);
+                        this.notifyHostAfterCommit(taskCtx.target);
                     }
                     return result;
                 } catch (error) {
@@ -3617,7 +3616,7 @@ export class PipelineOrchestrator {
                             const committedAfterTurnWrites =
                                 this.store.commitStagedData(taskCtx.target) > 0;
                             if (committedAfterTurnWrites) {
-                                await this.emitHostRenderEventAfterCommit(taskCtx.target);
+                                this.notifyHostAfterCommit(taskCtx.target);
                             }
                             return result;
                         } catch (error) {

@@ -1826,6 +1826,33 @@ export class STHostBridge implements HostBridge {
         });
     }
 
+    /**
+     * Repaint a floor after data-only writes (variables / staged commit) and notify renderers
+     * with a single `MESSAGE_UPDATED`.
+     *
+     * Data-only writes never touch `msg.mes`, but template-based renderers build their UI from
+     * host variables at render time, so they must re-run. Emitting `MESSAGE_UPDATED` alone is
+     * enough: every such extension listens to it, and it avoids a second full re-render pass
+     * (template renderers re-emit `CHARACTER_MESSAGE_RENDERED` themselves once their DOM rewrite
+     * is done, which would otherwise invalidate freshly mounted iframes).
+     */
+    async notifyMessageDataChanged(target: MessageTarget): Promise<void> {
+        if (!Array.isArray(chat) || target.messageId < 0 || target.messageId >= chat.length) {
+            return;
+        }
+        const msg = chat[target.messageId] as Record<string, unknown> | undefined;
+        if (!msg || msg.is_system) {
+            return;
+        }
+        const activeSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+        if (activeSwipeId !== target.swipeId) {
+            return;
+        }
+        if (typeof eventSource?.emit === 'function' && event_types.MESSAGE_UPDATED) {
+            await eventSource.emit(event_types.MESSAGE_UPDATED, target.messageId);
+        }
+    }
+
     async reloadDisplayedMessages(
         options?: ReloadDisplayedMessagesOptions,
     ): Promise<ReloadDisplayedMessagesResult> {
