@@ -1810,56 +1810,10 @@ export class STHostBridge implements HostBridge {
             return;
         }
 
-        const _k = `m${target.messageId}`;
-        const _g = (globalThis as Record<string, unknown>);
-        const _m = (_g.__dbgRefresh ??= {}) as Record<string, number>;
-        _m[_k] = (_m[_k] ?? 0) + 1;
-        console.log('[ST-Agentic][dbg] refresh#', _k, _m[_k], 'emit=', options?.emitRenderEvent,
-            'onlyIfTransformed=', options?.onlyIfTransformed,
-            'stack=', new Error().stack?.split('\n').slice(2, 7).map((l) => l.trim()).join(' <- '));
         this.renderDisplayView(target.messageId, msg, baseText, displayText);
         if (options?.emitRenderEvent) {
             await emitMessageRenderedEvent(target.messageId, msg);
-            // Third-party renderers keep live DOM (iframes) inside `.mes_text` and cache the
-            // container nodes they mounted into, keyed by messageId. Rebuilding the markup
-            // invalidates those cached nodes while the renderer still believes the floor is
-            // already mounted, so it silently skips re-rendering. Re-inserting the floor element
-            // is the same signal SillyTavern itself produces when it swaps a message block, which
-            // renderers already listen for and handle by remounting the floor from scratch.
-            this.reinsertMessageElementForRemount(target.messageId);
         }
-    }
-
-    /**
-     * Detach and re-attach a single `.mes` element so DOM-observing renderers treat the floor as
-     * freshly mounted (mirrors SillyTavern's own message-block replacement).
-     */
-    private reinsertMessageElementForRemount(messageId: number): void {
-        if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
-            return;
-        }
-        const mesElement = document.querySelector<HTMLElement>(`#chat .mes[mesid="${messageId}"]`);
-        const parent = mesElement?.parentElement;
-        if (!mesElement || !parent) {
-            return;
-        }
-        if (!mesElement.querySelector('.TH-render, iframe')) {
-            return;
-        }
-        const counts = () => ({
-            pre: mesElement.querySelectorAll('.mes_text pre').length,
-            iframe: mesElement.querySelectorAll('.mes_text iframe').length,
-            thRender: mesElement.querySelectorAll('.TH-render').length,
-        });
-        console.log('[ST-Agentic][dbg] before-reinsert', messageId, counts());
-        const nextSibling = mesElement.nextSibling;
-        parent.removeChild(mesElement);
-        parent.insertBefore(mesElement, nextSibling);
-        console.log('[ST-Agentic][dbg] after-reinsert', messageId, counts());
-        requestAnimationFrame(() => {
-            console.log('[ST-Agentic][dbg] reinsert+rAF', messageId, counts());
-            setTimeout(() => console.log('[ST-Agentic][dbg] reinsert+300', messageId, counts()), 300);
-        });
     }
 
     async refreshRenderedMessageView(
