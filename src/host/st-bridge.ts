@@ -1810,6 +1810,13 @@ export class STHostBridge implements HostBridge {
             return;
         }
 
+        const _k = `m${target.messageId}`;
+        const _g = (globalThis as Record<string, unknown>);
+        const _m = (_g.__dbgRefresh ??= {}) as Record<string, number>;
+        _m[_k] = (_m[_k] ?? 0) + 1;
+        console.log('[ST-Agentic][dbg] refresh#', _k, _m[_k], 'emit=', options?.emitRenderEvent,
+            'onlyIfTransformed=', options?.onlyIfTransformed,
+            'stack=', new Error().stack?.split('\n').slice(2, 7).map((l) => l.trim()).join(' <- '));
         this.renderDisplayView(target.messageId, msg, baseText, displayText);
         if (options?.emitRenderEvent) {
             await emitMessageRenderedEvent(target.messageId, msg);
