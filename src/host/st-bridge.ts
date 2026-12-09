@@ -1773,19 +1773,16 @@ export class STHostBridge implements HostBridge {
         options?: RefreshMessageViewOptions,
     ): Promise<void> {
         if (!Array.isArray(chat) || target.messageId < 0 || target.messageId >= chat.length) {
-            console.log('[ST-Agentic][dbg] refresh: bad target', JSON.stringify(target), chat?.length);
             return;
         }
 
         const msg = chat[target.messageId] as Record<string, unknown> | undefined;
         if (!msg) {
-            console.log('[ST-Agentic][dbg] refresh: no msg', target.messageId);
             return;
         }
 
         const activeSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
         if (activeSwipeId !== target.swipeId) {
-            console.log('[ST-Agentic][dbg] refresh: swipe mismatch', activeSwipeId, target.swipeId);
             return;
         }
 
@@ -1809,48 +1806,53 @@ export class STHostBridge implements HostBridge {
                   : '';
 
         const displayText = this.computeDisplayText(msg, baseText);
-        console.log(
-            '[ST-Agentic][dbg] refresh',
-            target.messageId,
-            'onlyIfTransformed=', options?.onlyIfTransformed,
-            'transform=', displayText !== baseText,
-            'baseLen=', baseText.length,
-            'dispLen=', displayText.length,
-            'hasHtmlTag=', displayText.includes('<html'),
-            'preInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text pre`).length,
-            'iframeInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text iframe`).length,
-        );
         if (options?.onlyIfTransformed && displayText === baseText) {
             return;
         }
 
-        // Always rebuild `.mes_text` from scratch. Render-based extensions (e.g. JS-Slash-Runner)
-        // `Teleport()` live iframes next to the `<pre>` source blocks; refreshing by patching the
-        // existing subtree leaves those iframes orphaned and the re-mount duplicates them.
         this.renderDisplayView(target.messageId, msg, baseText, displayText);
-
-        console.log(
-            '[ST-Agentic][dbg] after-render',
-            target.messageId,
-            'preInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text pre`).length,
-            'iframeInDom=', document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text iframe`).length,
-        );
         if (options?.emitRenderEvent) {
             await emitMessageRenderedEvent(target.messageId, msg);
-            const snap = () =>
-                document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text pre`).length;
-            const snapIf = () =>
-                document.querySelectorAll?.(`#chat .mes[mesid="${target.messageId}"] .mes_text iframe`).length;
-            console.log('[ST-Agentic][dbg] after-event', target.messageId, 'pre', snap(), 'iframe', snapIf());
-            await Promise.resolve();
-            console.log('[ST-Agentic][dbg] +microtask', 'pre', snap(), 'iframe', snapIf());
-            requestAnimationFrame(() => {
-                console.log('[ST-Agentic][dbg] +rAF', 'pre', snap(), 'iframe', snapIf());
-                setTimeout(() => {
-                    console.log('[ST-Agentic][dbg] +300ms', 'pre', snap(), 'iframe', snapIf());
-                }, 300);
-            });
+            // Third-party renderers keep live DOM (iframes) inside `.mes_text` and cache the
+            // container nodes they mounted into, keyed by messageId. Rebuilding the markup
+            // invalidates those cached nodes while the renderer still believes the floor is
+            // already mounted, so it silently skips re-rendering. Re-inserting the floor element
+            // is the same signal SillyTavern itself produces when it swaps a message block, which
+            // renderers already listen for and handle by remounting the floor from scratch.
+            this.reinsertMessageElementForRemount(target.messageId);
         }
+    }
+
+    /**
+     * Detach and re-attach a single `.mes` element so DOM-observing renderers treat the floor as
+     * freshly mounted (mirrors SillyTavern's own message-block replacement).
+     */
+    private reinsertMessageElementForRemount(messageId: number): void {
+        if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
+            return;
+        }
+        const mesElement = document.querySelector<HTMLElement>(`#chat .mes[mesid="${messageId}"]`);
+        const parent = mesElement?.parentElement;
+        if (!mesElement || !parent) {
+            return;
+        }
+        if (!mesElement.querySelector('.TH-render, iframe')) {
+            return;
+        }
+        const counts = () => ({
+            pre: mesElement.querySelectorAll('.mes_text pre').length,
+            iframe: mesElement.querySelectorAll('.mes_text iframe').length,
+            thRender: mesElement.querySelectorAll('.TH-render').length,
+        });
+        console.log('[ST-Agentic][dbg] before-reinsert', messageId, counts());
+        const nextSibling = mesElement.nextSibling;
+        parent.removeChild(mesElement);
+        parent.insertBefore(mesElement, nextSibling);
+        console.log('[ST-Agentic][dbg] after-reinsert', messageId, counts());
+        requestAnimationFrame(() => {
+            console.log('[ST-Agentic][dbg] reinsert+rAF', messageId, counts());
+            setTimeout(() => console.log('[ST-Agentic][dbg] reinsert+300', messageId, counts()), 300);
+        });
     }
 
     async refreshRenderedMessageView(
