@@ -7,7 +7,7 @@
 	"js": "dist/index.js",
 	"css": "style.css",
 	"author": "zonde306",
-	"version": "0.1.0",
+	"version": "1.0",
 	"homePage": "https://github.com/zonde306/ST-Agentic",
 	"auto_update": true,
 	"i18n": {
