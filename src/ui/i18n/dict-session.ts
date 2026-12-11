@@ -354,6 +354,11 @@ export const SESSION_LOCALE_DICT: LocaleDictionary = {
             '已自動重試 {attempts} 次後仍失敗（可在「API 連線」中調整單拍自動重試次數）。',
         '当前连接的单拍自动重试次数为 0，未执行自动重试。': '目前連線的單拍自動重試次數為 0，未執行自動重試。',
         '自动重试记录 ({count})': '自動重試記錄 ({count})',
+        '失败原因诊断': '失敗原因診斷',
+        '自动重试 {attempts}/{max}': '自動重試 {attempts}/{max}',
+        '工具调用 {count}': '工具呼叫 {count}',
+        '该错误被判定为不可重试（如手动中止或上下文超限），因此未触发自动重试。':
+            '此錯誤被判為不可重試（如手動中止或上下文超限），因此未觸發自動重試。',
         '第 {attempt}/{max} 次': '第 {attempt}/{max} 次',
         '含思考内容': '含思考內容',
         '等待 {delay} · {time}': '等待 {delay} · {time}',
@@ -1114,6 +1119,11 @@ export const SESSION_LOCALE_DICT: LocaleDictionary = {
         '当前连接的单拍自动重试次数为 0，未执行自动重试。':
             'Per-round automatic retries are set to 0 for this connection; no automatic retry was performed.',
         '自动重试记录 ({count})': 'Auto-Retry History ({count})',
+        '失败原因诊断': 'Failure Diagnostics',
+        '自动重试 {attempts}/{max}': 'Auto-retried {attempts}/{max}',
+        '工具调用 {count}': '{count} tool calls',
+        '该错误被判定为不可重试（如手动中止或上下文超限），因此未触发自动重试。':
+            'This error was classified as non-retryable (e.g. manual abort or context overflow), so automatic retry did not run.',
         '第 {attempt}/{max} 次': 'Attempt {attempt}/{max}',
         '含思考内容': 'Has Reasoning',
         '等待 {delay} · {time}': 'Wait {delay} · {time}',

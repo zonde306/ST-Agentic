@@ -122,6 +122,7 @@ import type {
     RawLoreEntry,
     RegexRule,
     ResumeSegmentLog,
+    RoundRetryFailureLog,
     RoundRetryLog,
     ScopedPermissions,
     Settings,
@@ -972,6 +973,39 @@ function attachValidationWarningToToolOutput(output: string, warning: string): s
         // Fallback to text append if tool output is not a JSON object.
     }
     return `${output}\n${warning}`;
+}
+
+/**
+ * Tools that mutate persistent state (VFS files, variables, world info, reply view) rather than
+ * only observing it. Used to decide whether an empty post-write reply may end the turn silently.
+ * `read_variables` / `read_file` / history searches are deliberately absent.
+ */
+export const SIDE_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
+    'write_file',
+    'append_file',
+    'edit_file',
+    'patch_variables',
+    'append_reply_view',
+    'replace_reply_view',
+    'attach_media',
+    'world_info_write',
+    'world_info_update',
+    'world_info_delete',
+]);
+
+/**
+ * Classify a successful tool call as a state mutation (variable/file/world-info/reply view write).
+ * Read-only tools and unknown/custom tools are treated as non-mutating.
+ */
+export function isSideEffectToolCall(
+    toolCallName: string,
+    parsedArgs: Record<string, unknown> | string,
+): boolean {
+    if (SIDE_EFFECT_TOOL_NAMES.has(toolCallName)) {
+        return true;
+    }
+    // VFS mutation tools are classified by target path: only the staged output file counts.
+    return isOutputMutationToolCall(toolCallName, parsedArgs);
 }
 
 function isOutputMutationToolCall(
@@ -2332,12 +2366,17 @@ export class AgentRunner {
         const resumeSegments: ResumeSegmentLog[] = resumeState?.resumeSegments?.length
             ? canonicalClone(resumeState.resumeSegments)
             : [];
+        /** Diagnostics for the last round that exhausted its automatic retries (trace transparency). */
+        let lastRoundRetryFailure: RoundRetryFailureLog | undefined;
         const buildTraceRetryFields = () => ({
             retryCount: retryEvents.length,
             roundMaxRetries: maxRoundRetries,
             ...(retryEvents.length > 0 ? { retryEvents: canonicalClone(retryEvents) } : {}),
             ...(resumeSegments.length > 0
                 ? { resumeSegments: canonicalClone(resumeSegments) }
+                : {}),
+            ...(lastRoundRetryFailure
+                ? { lastRoundRetryFailure: canonicalClone(lastRoundRetryFailure) }
                 : {}),
         });
         const getSnapshotAssistantRounds = (): AssistantRoundLog[] => {
@@ -3469,6 +3508,12 @@ export class AgentRunner {
             let consecutiveDuplicateReadOnlyRounds = 0;
             let shrinkToWriteAndFinish = false;
             let hasWriteToolExecuted = false;
+            /**
+             * True once any successful state mutation (variables / files / world info / reply view)
+             * happened in this turn. Distinct from `hasWriteToolExecuted`, which is a proxy for
+             * "called some non-read-only tool" and therefore includes unknown/custom tools.
+             */
+            let hasSideEffectWriteExecuted = false;
 
             const readCurrentOutputSafe = async (): Promise<string> =>
                 await this.vfs.readFile(OUTPUT_FILE_PATH, { target, staged }).catch(() => '');
@@ -4021,6 +4066,7 @@ export class AgentRunner {
                               finishReason?: string;
                               outputTokens?: number;
                               hasReasoning?: boolean;
+                              toolCallCount?: number;
                           }
                         | undefined;
                     pendingPostprocessFixFeedback = undefined;
@@ -4399,15 +4445,20 @@ export class AgentRunner {
                             ...(turnOutput.reasoningContent?.trim()
                                 ? { hasReasoning: true }
                                 : {}),
+                            toolCallCount: turnOutput.toolCalls.length,
                         };
 
                         if (!pendingPostprocessFixFeedback && !isLengthFinishReason(turnOutput.finishReason)) {
                             if (turnOutput.toolCalls.length === 0 && !turnOutput.content.trim()) {
+                                // Silent finish is only allowed when this turn already mutated state
+                                // (variables / files / world info / reply view) AND the strict
+                                // finish_turn loop is disabled. Otherwise a reasoning-only empty
+                                // reply is a truncated upstream response and must be retried.
                                 const allowSilentSideEffectFinish =
                                     !strictToolLoop
                                     && !isMainOutputMode
                                     && input.phase !== 'main_turn'
-                                    && hasWriteToolExecuted;
+                                    && hasSideEffectWriteExecuted;
                                 if (!allowSilentSideEffectFinish) {
                                     if (turnOutput.reasoningContent?.trim()) {
                                         lastReasoning = turnOutput.reasoningContent;
@@ -5017,6 +5068,29 @@ export class AgentRunner {
                                 continue;
                             }
                         }
+
+                        // Retries are exhausted (or disabled): record why this round failed so the
+                        // trace can distinguish "never retried" from "retried and still empty".
+                        const failureInfo = extractGenerationErrorInfo(error);
+                        lastRoundRetryFailure = {
+                            round: roundIndexForTurn + 1,
+                            attemptsUsed: roundRetriesUsed,
+                            maxAttempts: maxRoundRetries,
+                            ...(failureInfo.code ? { code: failureInfo.code } : {}),
+                            reason: formatRoundRetryReason(error),
+                            ...(lastAttemptDiag?.finishReason
+                                ? { finishReason: lastAttemptDiag.finishReason }
+                                : {}),
+                            ...(lastAttemptDiag?.outputTokens !== undefined
+                                ? { outputTokens: lastAttemptDiag.outputTokens }
+                                : {}),
+                            ...(lastAttemptDiag?.hasReasoning ? { hasReasoning: true } : {}),
+                            ...(lastAttemptDiag?.toolCallCount !== undefined
+                                ? { toolCallCount: lastAttemptDiag.toolCallCount }
+                                : {}),
+                            retryable: isRetryableRoundError(error),
+                            timestamp: Date.now(),
+                        };
 
                         throw error;
                     }
@@ -5800,6 +5874,10 @@ export class AgentRunner {
                             if (!READ_ONLY_TOOL_NAMES.has(toolCall.name) && execResult.ok) {
                                 hasWriteToolExecuted = true;
                                 roundHadSuccessfulWrite = true;
+                            }
+
+                            if (execResult.ok && isSideEffectToolCall(toolCall.name, parsedArgs)) {
+                                hasSideEffectWriteExecuted = true;
                             }
 
                             if (strictToolLoop) {

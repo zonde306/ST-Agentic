@@ -396,6 +396,9 @@ function buildTraceSnapshotPayload(trace: AgentRunTrace): Record<string, unknown
         ...(trace.retryCount !== undefined ? { retryCount: trace.retryCount } : {}),
         ...(trace.roundMaxRetries !== undefined ? { roundMaxRetries: trace.roundMaxRetries } : {}),
         ...(trace.retryEvents?.length ? { retryEvents: trace.retryEvents } : {}),
+        ...(trace.lastRoundRetryFailure
+            ? { lastRoundRetryFailure: trace.lastRoundRetryFailure }
+            : {}),
         ...(trace.resumeSegments?.length
             ? { resumeSegments: trace.resumeSegments }
             : {}),
@@ -2287,6 +2290,82 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                                                 </div>
                                             </div>
                                         ))}
+                                    </div>
+                                </div>
+                            ) : null}
+
+                            {selectedTrace.lastRoundRetryFailure ? (
+                                <div
+                                    class="ag-card"
+                                    data-log-round-retry-failure={selectedTrace.runId}
+                                >
+                                    <div class="ag-card-header">
+                                        <span class="ag-card-title">{t('失败原因诊断')}</span>
+                                    </div>
+                                    <div class="ag-card-body ag-stack-v" style={{ gap: '6px' }}>
+                                        <div class="ag-row-wrap" style={{ gap: '6px' }}>
+                                            <Badge tone="neutral">
+                                                Round #{selectedTrace.lastRoundRetryFailure.round}
+                                            </Badge>
+                                            <Badge tone="warning">
+                                                {t('自动重试 {attempts}/{max}', {
+                                                    attempts:
+                                                        selectedTrace.lastRoundRetryFailure
+                                                            .attemptsUsed,
+                                                    max: selectedTrace.lastRoundRetryFailure
+                                                        .maxAttempts,
+                                                })}
+                                            </Badge>
+                                            {selectedTrace.lastRoundRetryFailure.code ? (
+                                                <Badge tone="neutral" className="ag-mono">
+                                                    {selectedTrace.lastRoundRetryFailure.code}
+                                                </Badge>
+                                            ) : null}
+                                            {selectedTrace.lastRoundRetryFailure.finishReason ? (
+                                                <Badge tone="neutral">
+                                                    finish:{' '}
+                                                    {selectedTrace.lastRoundRetryFailure.finishReason}
+                                                </Badge>
+                                            ) : null}
+                                            {selectedTrace.lastRoundRetryFailure.outputTokens !==
+                                            undefined ? (
+                                                <Badge tone="neutral">
+                                                    out:{' '}
+                                                    {formatTokenCount(
+                                                        selectedTrace.lastRoundRetryFailure
+                                                            .outputTokens,
+                                                    )}{' '}
+                                                    tok
+                                                </Badge>
+                                            ) : null}
+                                            {selectedTrace.lastRoundRetryFailure.toolCallCount !==
+                                            undefined ? (
+                                                <Badge tone="neutral">
+                                                    {t('工具调用 {count}', {
+                                                        count: String(
+                                                            selectedTrace.lastRoundRetryFailure
+                                                                .toolCallCount,
+                                                        ),
+                                                    })}
+                                                </Badge>
+                                            ) : null}
+                                            {selectedTrace.lastRoundRetryFailure.hasReasoning ? (
+                                                <Badge tone="primary">{t('含思考内容')}</Badge>
+                                            ) : null}
+                                        </div>
+                                        <div
+                                            class="ag-mono"
+                                            style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+                                        >
+                                            {selectedTrace.lastRoundRetryFailure.reason}
+                                        </div>
+                                        {selectedTrace.lastRoundRetryFailure.retryable === false ? (
+                                            <div class="ag-field-hint">
+                                                {t(
+                                                    '该错误被判定为不可重试（如手动中止或上下文超限），因此未触发自动重试。',
+                                                )}
+                                            </div>
+                                        ) : null}
                                     </div>
                                 </div>
                             ) : null}

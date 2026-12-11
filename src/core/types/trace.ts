@@ -52,6 +52,31 @@ export interface RoundRetryLog {
     hasReasoning?: boolean;
 }
 
+/**
+ * Why a round finally failed AFTER automatic round retries were exhausted, or why
+ * automatic retry never engaged at all (e.g. `roundMaxRetries: 0`).
+ * Log-only diagnostics: retries themselves are recorded in `RoundRetryLog`.
+ */
+export interface RoundRetryFailureLog {
+    /** 1-based LLM round index within the run. */
+    round: number;
+    /** Retry attempts actually consumed for this round. */
+    attemptsUsed: number;
+    maxAttempts: number;
+    /** Classified error code (e.g. `EMPTY_RESPONSE`) when available. */
+    code?: string;
+    /** Final failure message. */
+    reason: string;
+    finishReason?: string;
+    outputTokens?: number;
+    hasReasoning?: boolean;
+    /** Whether the classifier judged the error retryable at all. */
+    retryable?: boolean;
+    /** Tool calls requested by the failed attempt (0 for a truly empty reply). */
+    toolCallCount?: number;
+    timestamp: number;
+}
+
 export interface AssistantRoundLog {
     roundIndex: number;
     beforeStepIndex: number;
@@ -110,6 +135,8 @@ export interface AgentRunTrace {
     retryCount?: number;
     roundMaxRetries?: number;
     retryEvents?: RoundRetryLog[];
+    /** Diagnostics for the last round that failed after retries were exhausted (or disabled). */
+    lastRoundRetryFailure?: RoundRetryFailureLog;
     outputPreview?: string;
     interruptedReason?: InterruptedReason;
     error?: string;

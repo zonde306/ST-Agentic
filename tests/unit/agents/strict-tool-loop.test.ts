@@ -1393,6 +1393,20 @@ describe('AgentRunner strictToolLoop, Prefill folding & round auto-retry', () =>
         });
         expect(failTrace.outputPreview).toContain('final thought preview');
         expect(retryingLogs).toEqual(failTrace.retryEvents);
+        // Failure diagnostics survive retry exhaustion so the log view can explain why the
+        // round ended without content instead of silently looking like a normal finish.
+        expect(failTrace.lastRoundRetryFailure).toMatchObject({
+            round: 2,
+            attemptsUsed: 2,
+            maxAttempts: 2,
+            code: 'EMPTY_RESPONSE',
+            reason: 'EMPTY_RESPONSE',
+            finishReason: 'STOP',
+            outputTokens: 80,
+            hasReasoning: true,
+            toolCallCount: 0,
+            retryable: true,
+        });
 
         // 2. Non-strict after_turn trigger that already succeeded a write tool completes silently
         const setupSilentWrite = makeStrictSetup({
@@ -1426,7 +1440,60 @@ describe('AgentRunner strictToolLoop, Prefill folding & round auto-retry', () =>
         });
         expect(silentRes.trace.status).toBe('completed');
         expect(silentRes.trace.retryCount).toBe(0);
+        expect(silentRes.trace.lastRoundRetryFailure).toBeUndefined();
         expect(setupSilentWrite.transport.requests).toHaveLength(2);
+    });
+
+    it('retries a reasoning-only empty reply when the turn only performed read-only tools', async () => {
+        // Regression: a read-only tool round followed by a reasoning-only empty reply used to be
+        // treated as a legitimate silent finish, hiding truncated upstream responses.
+        const setup = makeStrictSetup({
+            connectionStrict: false,
+            roundMaxRetries: 2,
+            sessionMode: 'ephemeral',
+            enabledTools: ['read_variables', 'read_file', 'patch_variables'],
+            roundRetryInitialDelayMs: 0,
+            roundRetryMaxDelayMs: 0,
+        });
+        setup.transport.enqueue(
+            {
+                content: '',
+                toolCalls: [
+                    { id: 'c_rv', name: 'read_variables', arguments: '{"scope":"message"}' },
+                ],
+            },
+            // Reasoning-only empty reply -> must be retried, not accepted as a finish.
+            {
+                content: '',
+                reasoningContent: 'long internal monologue with no visible answer',
+                usage: { inputTokens: 200, cachedTokens: 0, outputTokens: 2568 },
+                finishReason: 'STOP',
+            },
+            {
+                content: '完整回复正文。',
+                usage: { inputTokens: 200, cachedTokens: 0, outputTokens: 20 },
+                finishReason: 'STOP',
+            },
+        );
+
+        const res = await setup.runner.run({
+            agent: 'main',
+            target: { messageId: 1, swipeId: 0 },
+            phase: 'after_turn',
+            userInput: '只读取变量并汇报。',
+        });
+
+        expect(res.trace.status).toBe('completed');
+        expect(res.trace.retryCount).toBe(1);
+        expect(res.trace.retryEvents?.[0]).toMatchObject({
+            round: 2,
+            attempt: 1,
+            reason: 'EMPTY_RESPONSE',
+            outputTokens: 2568,
+            hasReasoning: true,
+        });
+        expect(res.content).toBe('完整回复正文。');
+        expect(setup.transport.requests).toHaveLength(3);
     });
 
     it('ignores after_turn turn_retrying events on main capsule while preserving main retrying state across syncFromStore', () => {
