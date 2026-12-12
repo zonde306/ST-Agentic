@@ -112,6 +112,8 @@ export interface SerializedAgentTrajectory {
         nonCacheableSystemRuleKeys?: string[];
         prefixHookCacheKeys?: Record<string, string>;
     } | null;
+    /** Whether Layer 1 was pre-seeded with the host chat's opening floor(s). */
+    seededOpening?: boolean;
 }
 
 export interface InterruptedPreviousRoundSnapshot {
@@ -238,6 +240,8 @@ interface InternalTrajectoryState {
     turnEndCounts: number[];
     compactionHeaderCount: number;
     frozenPrefix: FrozenStaticPrefix | null;
+    /** Set once Layer 1 was pre-seeded with the host chat's opening floor(s). */
+    seededOpening?: boolean;
 }
 
 function deepFreeze<T>(value: T): T {
@@ -359,6 +363,14 @@ function normalizeTurnEndCounts(
             valid.push(count);
             prev = count;
         }
+    }
+    // A Layer 1 that has messages but no turn boundary would leave `turnEndCounts` empty,
+    // breaking `WatermarkCompactor.resolveTurnCheckpointTargets()` (host lookup) and the
+    // Layer 1 cache-breakpoint mapping. This happens whenever compaction retains messages
+    // but no complete turn (e.g. a seeded opening floor alone). Fall back to "everything is
+    // one turn" so downstream index math stays total.
+    if (valid.length === 0 && maxCount > compactionHeaderCount) {
+        return [maxCount];
     }
     return valid;
 }
@@ -602,6 +614,68 @@ export class TrajectoryStore {
             }
         }
         return cleared;
+    }
+
+    /**
+     * Pre-seed Layer 1 with the pre-existing opening message(s) of the host chat (floor `#0`).
+     *
+     * `persistent` agents build Layer 1 exclusively from this store, so anything the host chat
+     * already contained before the first Agentic turn (character `first_mes`, an authored opening
+     * floor, ...) never reaches the model. Seeding stores them as ordinary Layer 1 messages so they
+     * become the first `Layer1TurnGroup`, and are therefore archivable/foldable like any other turn.
+     *
+     * Safe to call repeatedly: a thread that already has messages (or a recorded seed) is left
+     * untouched, so a turn that produced no trajectory output still seeds on the next attempt.
+     */
+    seedOpeningMessages(
+        messages: readonly CanonicalMessage[],
+        target: MessageTarget,
+        agentId: string = DEFAULT_MAIN_AGENT_ID,
+        transformStates?: ReadonlyArray<TrajectoryMessageTransformState | undefined>,
+    ): boolean {
+        assertValidTarget(target);
+        const state = this.getOrCreateThread(agentId);
+        if (state.messages.length > 0 || this.hasSeededOpening(agentId)) {
+            return false;
+        }
+        if (messages.length === 0) {
+            return false;
+        }
+
+        while (state.transformStates.length < state.messages.length) {
+            state.transformStates.push(undefined);
+        }
+        for (let i = 0; i < messages.length; i += 1) {
+            state.messages.push(freezeCanonicalMessage(messages[i]));
+            state.transformStates.push(cloneTransformState(transformStates?.[i]));
+        }
+        state.turnEndCounts = normalizeTurnEndCounts(
+            [state.messages.length],
+            state.compactionHeaderCount,
+            state.messages.length,
+        );
+        state.seededOpening = true;
+
+        // Checkpoint the seed itself so later `restoreBeforeMessage(1)` / swipe rollbacks can
+        // return to "Layer 1 = opening only" instead of wiping the opening message.
+        state.checkpoints.set(toBranchKey(target), {
+            messageCount: state.messages.length,
+            readSetSnapshot: new Map(state.readSet),
+            archivedUpToChunk: state.archivedUpToChunk,
+            turnEndCounts: [...state.turnEndCounts],
+            compactionHeaderCount: state.compactionHeaderCount,
+            messagesSnapshot: [...state.messages],
+            transformStatesSnapshot: alignTransformStates(
+                state.transformStates,
+                state.messages.length,
+            ),
+        });
+        return true;
+    }
+
+    /** Whether `agentId` already seeded its Layer 1 opening messages. */
+    hasSeededOpening(agentId: string = DEFAULT_MAIN_AGENT_ID): boolean {
+        return this.threads.get(agentId)?.seededOpening === true;
     }
 
     /**
@@ -1676,6 +1750,7 @@ function serializeThread(state: InternalTrajectoryState): SerializedAgentTraject
         archivedUpToChunk: state.archivedUpToChunk,
         turnEndCounts: [...state.turnEndCounts],
         compactionHeaderCount: state.compactionHeaderCount,
+        ...(state.seededOpening ? { seededOpening: true } : {}),
         checkpoints,
         frozenPrefix: state.frozenPrefix
             ? {
@@ -1743,6 +1818,7 @@ function deserializeThread(agentId: string, raw: SerializedAgentTrajectory): Int
     state.turnEndCounts = Array.isArray(raw.turnEndCounts)
         ? normalizeTurnEndCounts(raw.turnEndCounts, state.compactionHeaderCount, state.messages.length)
         : [];
+    state.seededOpening = raw.seededOpening === true;
 
     if (raw.readSet && typeof raw.readSet === 'object') {
         for (const [path, hash] of Object.entries(raw.readSet)) {

@@ -746,6 +746,93 @@ describe('AgentRunner & TraceLogger', () => {
         expect(String(traj[traj.length - 1].content)).toBe('Review passed. No remaining errors.');
     });
 
+    it('seeds the character opening floor into persistent Layer 1 before the first turn', async () => {
+        const { bridge, runner, transport } = makeTestSetup();
+        // Replace the fixture chat with a character-card style opening floor + empty reply slot.
+        bridge.chat = [];
+        bridge.pushMessage({
+            id: 0,
+            name: '林晚',
+            isUser: false,
+            mes: '雷昂来到了地下酒馆，看到了莉莉希娅和赛尔菲亚在菜单上。',
+            swipeId: 0,
+        });
+        bridge.pushMessage({ id: 1, name: '沈默', isUser: true, mes: '', swipeId: 0 });
+
+        transport.enqueue(
+            {
+                content: '',
+                toolCalls: [
+                    {
+                        id: 'write_opening_reply',
+                        name: 'write_file',
+                        arguments: JSON.stringify({
+                            path: '/output.md',
+                            content: '第一轮回复。',
+                        }),
+                    },
+                ],
+            },
+            { content: '已写入 /output.md。' },
+        );
+        const res = await runner.run({
+            agent: 'main',
+            target: { messageId: 1, swipeId: 0 },
+            phase: 'main_turn',
+            userInput: '按照 /state/last_assistant.md 开始',
+        });
+        expect(res.content).toBe('第一轮回复。');
+
+        // The opening floor is Layer 1 message #0 — ordinary, archivable, and first in the payload.
+        const layer1 = runner.trajectoryStore.getMessages('main');
+        expect(layer1[0].role).toBe('user');
+        expect(String(layer1[0].content)).toBe(
+            '雷昂来到了地下酒馆，看到了莉莉希娅和赛尔菲亚在菜单上。',
+        );
+        expect(runner.trajectoryStore.hasSeededOpening('main')).toBe(true);
+
+        const firstRequest = transport.requests[0];
+        const openingIdx = firstRequest.messages.findIndex(
+            (m) => String(m.content).includes('雷昂来到了地下酒馆'),
+        );
+        expect(openingIdx).toBeGreaterThanOrEqual(0);
+        // It precedes the turn's user input (the opening is the premise the reply answers).
+        const userInputIdx = firstRequest.messages.findIndex(
+            (m) => String(m.content).includes('按照 /state/last_assistant.md 开始'),
+        );
+        expect(openingIdx).toBeLessThan(userInputIdx);
+
+        // Second turn: the seeded opening is never re-seeded or duplicated.
+        bridge.pushMessage({ id: 2, name: '沈默', isUser: true, mes: '继续。', swipeId: 0 });
+        bridge.pushMessage({ id: 3, name: '林晚', isUser: false, mes: '', swipeId: 0 });
+        transport.enqueue(
+            {
+                content: '',
+                toolCalls: [
+                    {
+                        id: 'write_second_reply',
+                        name: 'write_file',
+                        arguments: JSON.stringify({
+                            path: '/output.md',
+                            content: '第二轮回复。',
+                        }),
+                    },
+                ],
+            },
+            { content: '已写入 /output.md。' },
+        );
+        await runner.run({
+            agent: 'main',
+            target: { messageId: 3, swipeId: 0 },
+            phase: 'main_turn',
+            userInput: '继续。',
+        });
+        const layer1After = runner.trajectoryStore.getMessages('main');
+        expect(
+            layer1After.filter((m) => String(m.content).includes('雷昂来到了地下酒馆')),
+        ).toHaveLength(1);
+    });
+
     it('allows @@agent child reviewer during main_turn to inspect /output.md and return plain-text critique', async () => {
         const reviewerEntry: RawLoreEntry = {
             world: 'Review',

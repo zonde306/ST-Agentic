@@ -189,6 +189,7 @@ export interface LLMRequest {
 |  4. Core Manifest (核心档案路径地图：/character/* + 第②类蓝灯标题与字数) |
 +=======================================================================+  <-- Cache Breakpoint #0
 | Layer 1: 分块冻结的持久轨迹 (Frozen Trajectory — 跨轮保留并不断追加)     |
+|  - Turn 0: 开场白播种 (宿主 chat 首楼，见 §3.3)                         |
 |  - Turn 1: User (+ 当轮尾部雷达) -> Assistant (tool_calls) -> Tool ->    |
 |            Assistant (最终回复)                                         |
 |  - Turn 2: User -> Assistant ...                                       |
@@ -206,7 +207,6 @@ export interface LLMRequest {
 - **Swipe 分支与持久轨迹映射**：每个持久线程维护一张轻量检查点映射表 `Map<BranchKey, number>`（`BranchKey = "${messageId}#${swipeId}"`），记录该楼层该页结束时在线程消息数组里的截断索引与对应的 `Read-Set` 快照。切回旧 Swipe 并继续发送时，以不可变切片恢复到该锚点继续追加，前序公共历史缓存依然 100% 命中。
 
 ### 3.2 高低水位线分块重整（High/Low Watermark Compaction）
-
 为了防止长对话下频繁滑窗或逐轮折叠 `tool_result` 频繁击穿前缀缓存，系统采用**滞回双水位线分块压缩**机制：
 
 ```text
@@ -230,6 +230,17 @@ L ├────/────┴───●──────────/─�
 3. **双模式摘要协同（避免与卡作者自建摘要重复花钱）**：
    - **衔接模式（检测到卡片已启用摘要/大纲/重要信息表格触发器）**：切出 `/history/chunk-NNN.md` 时**不额外发起内部摘要 LLM 调用**，仅在 Layer 1 头部插入一条归档索引块，提示归档文件范围及用户自建摘要文件路径（例如 `/memory/summary.md`、`/memory/outline.md`）。
    - **内置兜底模式（卡片无任何摘要触发器）**：唤醒内置 `Compaction Agent`，基于刚切出的对话块生成结构化前情提要并写入 `/history/summary.md` 且固化于保留窗口头部。
+
+### 3.2.1 开场白播种（Layer 1 Opening Seed）
+
+`persistent` 线程的 Layer 1 完全由 `TrajectoryStore` 供给，从不读取宿主 chat。因此角色卡 `first_mes` 或用户自建的首楼开场白——这些在 Agentic 第一轮之前就已存在的内容——默认永远进不了模型上下文（`ephemeral` 线程靠 `snapshotRecentChat()` 从宿主 chat 取回，不受影响）。
+
+修复方式是在首次装配 Layer 1 之前把宿主 chat 的「前置开场楼层」播种为普通 Layer 1 消息（`src/core/context/opening-seed.ts` + `TrajectoryStore.seedOpeningMessages()`）：
+
+- **收集范围**：从 `chat[0]` 起，跳过前导 `isSystem` 与空白楼层；遇到第一条 `isUser` 楼层即停止（那一楼是真正的首个玩家输入，已由常规轮次流水线作为 Turn 1 的 user 消息带入，不重复播种）。最多扫 8 楼。
+- **角色映射**：首楼按 `user` 角色播种（它是第一条 assistant 回复所回应的叙事前提，以 user 呈现更贴合对话结构）；其后的开场楼层保持原角色。内容取 `readChatMessage({messageId, swipeId})`，即**当前 swipe** 而非基础 `mes`。
+- **归档性**：播种消息是普通 Layer 1 消息，因此天然构成第一个 `Layer1TurnGroup`，可被 §3.2 动作 A 归档进 `/history/chunk-NNN.md`、被动作 B 折叠、被 `read_history` 回溯——这是静态 Layer 0 前缀块做不到的。
+- **幂等与回滚**：线程已播种（`seededOpening`）或已有消息时跳过；播种本身会记录一条 `(messageId, swipeId)` 检查点，使 Swipe/Regenerate 的 `restoreBeforeMessage()` 能回退到「只剩开场白」而不是清空整个 Layer 1。`seededOpening` 随序列化持久化，因此首轮中止后重试不会重复播种。
 
 ### 3.3 跨厂商缓存协议适配
 

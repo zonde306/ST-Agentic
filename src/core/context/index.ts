@@ -1,4 +1,5 @@
 export * from './trajectory-store';
+export * from './opening-seed';
 export * from './prompt-block-renderer';
 export * from './pre-send-transform';
 export * from './context-assembler';

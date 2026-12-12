@@ -38,6 +38,7 @@ import {
     buildLayer2MacroOverrides,
     buildMainSurfaceMacroOverrides,
     buildStaticAutoPromptMacroOverrides,
+    buildSeedOpeningMessages,
     buildWorkspaceNotices,
     computeLayer0StaticFingerprint,
     ContextAssembler,
@@ -3103,6 +3104,7 @@ export class AgentRunner {
             };
 
             const isMainTurnRoot = input.phase === 'main_turn' && delegationDepth === 0;
+            this.seedPersistentOpeningLayer1({ agent, target });
             const workspaceNotices = input.resumeMessages === undefined
                 ? await buildWorkspaceNotices({
                     vfs: this.vfs,
@@ -6273,6 +6275,49 @@ export class AgentRunner {
         }
         if (chunk.type === 'done') {
             handlers.onDone(chunk.finishReason);
+        }
+    }
+
+    /**
+     * Pre-seed Layer 1 with the host chat's opening floor(s) for `persistent` agents.
+     *
+     * `persistent` agents never read `recentChatMessages`, so context that predates the first
+     * Agentic turn (character `first_mes`, authored opening floors) would otherwise never reach the
+     * model. Seeding them as ordinary Layer 1 messages keeps them archivable by the High-Watermark
+     * compactor and restorable by branch rollbacks, which a static Layer 0 prefix could not be.
+     *
+     * Runs before Layer 1 is read for assembly so the seeded opening is visible on the very first
+     * turn. No-op when the thread already has messages or was already seeded.
+     */
+    private seedPersistentOpeningLayer1(params: {
+        agent: AgentProfile;
+        target: MessageTarget;
+    }): void {
+        if (params.agent.sessionMode !== 'persistent') {
+            return;
+        }
+        if (this.trajectoryStore.hasSeededOpening(params.agent.id)) {
+            return;
+        }
+        if (this.trajectoryStore.getMessageCount(params.agent.id) > 0) {
+            return;
+        }
+        try {
+            const seed = buildSeedOpeningMessages({
+                bridge: this.bridge,
+                target: params.target,
+            });
+            if (!seed) {
+                return;
+            }
+            this.trajectoryStore.seedOpeningMessages(
+                seed.messages,
+                params.target,
+                params.agent.id,
+                seed.transformStates,
+            );
+        } catch {
+            // Seeding is best-effort: never fail a turn because the host chat could not be read.
         }
     }
 
