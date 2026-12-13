@@ -781,11 +781,17 @@ function AgentListItem({
                         tone={
                             agent.sessionMode === 'persistent'
                                 ? 'primary'
-                                : 'warning'
+                                : agent.sessionMode === 'agentic'
+                                    ? 'success'
+                                    : 'warning'
                         }
                         title={`sessionMode: ${agent.sessionMode}`}
                     >
-                        {agent.sessionMode === 'persistent' ? t('连续记忆') : t('单次调用')}
+                        {agent.sessionMode === 'persistent'
+                            ? t('连续记忆')
+                            : agent.sessionMode === 'agentic'
+                                ? t('主动压缩')
+                                : t('单次调用')}
                     </Badge>
                 </div>
             </div>
@@ -1401,7 +1407,11 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                     const hasBlocks = agent.promptBlocks.length > 0;
                     const isBlocksExpanded = hasBlocks && expandedAgentId === agent.id;
                     const nextMode: SessionMode =
-                        agent.sessionMode === 'persistent' ? 'ephemeral' : 'persistent';
+                        agent.sessionMode === 'persistent'
+                            ? 'agentic'
+                            : agent.sessionMode === 'agentic'
+                                ? 'ephemeral'
+                                : 'persistent';
                     return (
                         <div
                             key={agent.id}
@@ -1448,9 +1458,11 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                         {
                                             id: 'toggle-mode',
                                             label:
-                                                agent.sessionMode === 'persistent'
-                                                    ? t('切换为单次调用 (Ephemeral)')
-                                                    : t('切换为连续记忆 (Persistent)'),
+                                                nextMode === 'agentic'
+                                                    ? t('切换为主动压缩 (Agentic)')
+                                                    : nextMode === 'ephemeral'
+                                                        ? t('切换为单次调用 (Ephemeral)')
+                                                        : t('切换为连续记忆 (Persistent)'),
                                             icon: <IconBot size={15} />,
                                             onSelect: () => {
                                                 mutatePreset((preset) => ({
@@ -1458,7 +1470,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                                     agents: withUpdatedAgent(preset.agents, agent.id, (ag) => ({
                                                         ...ag,
                                                         sessionMode: nextMode,
-                                                        ...(nextMode === 'persistent' && !ag.watermark
+                                                        ...(nextMode !== 'ephemeral' && !ag.watermark
                                                             ? { watermark: { ...DEFAULT_WATERMARK } }
                                                             : {}),
                                                         ...(nextMode === 'ephemeral'
@@ -1470,7 +1482,11 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                                 store.pushToast(
                                                     t('已将「{name}」设为 {mode}', {
                                                         name: agent.name,
-                                                        mode: nextMode === 'persistent' ? t('连续记忆') : t('单次调用'),
+                                                        mode: nextMode === 'persistent'
+                                                            ? t('连续记忆')
+                                                            : nextMode === 'agentic'
+                                                                ? t('主动压缩')
+                                                                : t('单次调用'),
                                                     }),
                                                     'primary',
                                                 );
@@ -1482,7 +1498,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             icon: <IconCopy size={15} />,
                                             onSelect: () => duplicateAgent(agent),
                                         },
-                                        ...(agent.sessionMode === 'persistent' &&
+                                        ...(agent.sessionMode !== 'ephemeral' &&
                                         store.services.compactAgentContext
                                             ? [
                                                   {
@@ -1517,7 +1533,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             id: 'view-logs',
                                             label: t('在运行日志中查看'),
                                             separatorBefore:
-                                                agent.sessionMode !== 'persistent' ||
+                                                agent.sessionMode === 'ephemeral' ||
                                                 !store.services.compactAgentContext,
                                             icon: <IconTerminal size={15} />,
                                             onSelect: () =>
@@ -1675,19 +1691,20 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
 
                             <FormField
                                 label={t('记忆模式')}
-                                hint={t('sessionMode · 连续记忆保留多轮上下文并享受缓存；单次调用每次仅看最近几轮')}
+                                hint={t('sessionMode · 连续记忆保留多轮上下文并享受缓存；主动压缩允许模型自行把旧轮次折叠成摘要；单次调用每次仅看最近几轮')}
                             >
                                 <SelectInput<SessionMode>
                                     value={activeAgent.sessionMode}
                                     options={[
                                         { value: 'persistent', label: t('连续记忆（保留多轮上下文与缓存）') },
+                                        { value: 'agentic', label: t('主动压缩（模型自行折叠旧轮次为摘要）') },
                                         { value: 'ephemeral', label: t('单次调用（每次仅附带最近几轮）') },
                                     ]}
                                     onChange={(sessionMode) =>
                                         mutateActiveAgent((ag) => ({
                                             ...ag,
                                             sessionMode,
-                                            ...(sessionMode === 'persistent' && !ag.watermark
+                                            ...(sessionMode !== 'ephemeral' && !ag.watermark
                                                 ? { watermark: { ...DEFAULT_WATERMARK } }
                                                 : {}),
                                             ...(sessionMode === 'ephemeral'

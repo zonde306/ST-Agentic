@@ -4,6 +4,8 @@ export * from './fs-tools';
 export * from './vars-tools';
 export * from './history-tools';
 export * from './message-tools';
+export * from './context-tools';
+export * from './compression-api';
 export * from './builtin';
 export * from './slash-tool';
 export * from './custom-tool';

@@ -18,6 +18,11 @@ import {
     toBranchKey,
 } from '@/core/types';
 import { canonicalClone, canonicalStringify } from '@/core/utils';
+import {
+    createEmptyLedger,
+    normalizeLedger,
+    type CompressionLedger,
+} from './compression-ledger';
 
 /** Metadata key where `TrajectoryStore` persists causal agent trajectories. */
 export const AGENTIC_TRAJECTORIES_KEY = 'agentic_trajectories';
@@ -71,6 +76,8 @@ export interface BranchCheckpoint {
     messagesSnapshot?: readonly CanonicalMessage[];
     /** Parallel prompt-transform cache states aligned with `messagesSnapshot`. */
     transformStatesSnapshot?: ReadonlyArray<TrajectoryMessageTransformState | undefined>;
+    /** Agentic compression ledger snapshot (blocks / pending / ref counter) for lossless swipe switching. */
+    ledgerSnapshot?: CompressionLedger;
 }
 
 export interface CompactionUpdateInput {
@@ -89,6 +96,8 @@ export interface SerializedBranchCheckpoint {
     compactionHeaderCount: number;
     messageIndices?: number[];
     transformStates?: Array<TrajectoryMessageTransformState | null>;
+    /** Agentic compression ledger snapshot at this branch. */
+    ledger?: CompressionLedger;
 }
 
 export interface SerializedAgentTrajectory {
@@ -96,6 +105,8 @@ export interface SerializedAgentTrajectory {
     messagePool: CanonicalMessage[];
     activeMessageIndices: number[];
     transformStates?: Array<TrajectoryMessageTransformState | null>;
+    /** Agentic compression ledger (absent for non-agentic trajectories). */
+    ledger?: CompressionLedger;
     readSet: Record<string, string>;
     archivedUpToChunk: number;
     turnEndCounts: number[];
@@ -242,6 +253,8 @@ interface InternalTrajectoryState {
     frozenPrefix: FrozenStaticPrefix | null;
     /** Set once Layer 1 was pre-seeded with the host chat's opening floor(s). */
     seededOpening?: boolean;
+    /** Agentic compression ledger; always present (empty for non-agentic threads). */
+    ledger: CompressionLedger;
 }
 
 function deepFreeze<T>(value: T): T {
@@ -322,6 +335,7 @@ function createEmptyThreadState(agentId: string): InternalTrajectoryState {
         turnEndCounts: [],
         compactionHeaderCount: 0,
         frozenPrefix: null,
+        ledger: createEmptyLedger(),
     };
 }
 
@@ -545,6 +559,21 @@ export class TrajectoryStore {
     /** Number of compaction header messages currently sitting at Layer 1 head. */
     getCompactionHeaderCount(agentId: string = DEFAULT_MAIN_AGENT_ID): number {
         return this.threads.get(agentId)?.compactionHeaderCount ?? 0;
+    }
+
+    /** Read a defensive copy of the agentic compression ledger for `agentId`. */
+    getCompressionLedger(agentId: string = DEFAULT_MAIN_AGENT_ID): CompressionLedger {
+        const state = this.threads.get(agentId);
+        return state ? normalizeLedger(canonicalClone(state.ledger)) : createEmptyLedger();
+    }
+
+    /** Replace the agentic compression ledger for `agentId` (normalized + deep-copied). */
+    replaceCompressionLedger(
+        ledger: CompressionLedger,
+        agentId: string = DEFAULT_MAIN_AGENT_ID,
+    ): void {
+        const state = this.getOrCreateThread(agentId);
+        state.ledger = normalizeLedger(canonicalClone(ledger));
     }
 
     /** Retrieve the frozen Layer 0 static prefix cached for `agentId`, if any. */
@@ -788,6 +817,7 @@ export class TrajectoryStore {
                 state.transformStates,
                 state.messages.length,
             ),
+            ledgerSnapshot: cloneLedgerForCheckpoint(state.ledger),
         };
 
         state.checkpoints.set(key, checkpoint);
@@ -862,6 +892,9 @@ export class TrajectoryStore {
             cp.compactionHeaderCount,
             state.messages.length,
         );
+        if (cp.ledgerSnapshot) {
+            state.ledger = normalizeLedger(cp.ledgerSnapshot);
+        }
         return true;
     }
 
@@ -895,6 +928,7 @@ export class TrajectoryStore {
         state.archivedUpToChunk = 0;
         state.compactionHeaderCount = 0;
         state.turnEndCounts = [];
+        state.ledger = createEmptyLedger();
         return true;
     }
 
@@ -1155,6 +1189,7 @@ export class TrajectoryStore {
                 archivedUpToChunk: sourceState.archivedUpToChunk,
                 turnEndCounts: [...sourceState.turnEndCounts],
                 compactionHeaderCount: sourceState.compactionHeaderCount,
+                ledger: canonicalClone(sourceState.ledger),
                 frozenPrefix: sourceState.frozenPrefix
                     ? freezeStaticPrefix(sourceState.frozenPrefix)
                     : null,
@@ -1253,6 +1288,21 @@ function assertValidTarget(target: MessageTarget): void {
     }
 }
 
+/** Deep-copy a ledger for checkpoint storage (plain objects only — no Maps/classes inside). */
+export function cloneLedgerForCheckpoint(ledger: CompressionLedger): CompressionLedger {
+    return canonicalClone(ledger);
+}
+
+/** Whether a ledger carries anything worth persisting (keeps non-agentic saves byte-identical). */
+function hasLedgerContent(ledger: CompressionLedger): boolean {
+    return ledger.blocks.length > 0
+        || ledger.pending.length > 0
+        || ledger.nextRef > 1
+        || ledger.nextBlockIndex > 1
+        || ledger.lastNudgeTokens > 0
+        || ledger.planGeneration > 1;
+}
+
 function cloneCheckpoint(cp: BranchCheckpoint): BranchCheckpoint {
     return {
         messageCount: cp.messageCount,
@@ -1261,6 +1311,7 @@ function cloneCheckpoint(cp: BranchCheckpoint): BranchCheckpoint {
         turnEndCounts: [...cp.turnEndCounts],
         compactionHeaderCount: cp.compactionHeaderCount,
         ...(cp.messagesSnapshot ? { messagesSnapshot: [...cp.messagesSnapshot] } : {}),
+        ...(cp.ledgerSnapshot ? { ledgerSnapshot: cloneLedgerForCheckpoint(cp.ledgerSnapshot) } : {}),
         ...(cp.transformStatesSnapshot
             ? {
                   transformStatesSnapshot: alignTransformStates(
@@ -1724,6 +1775,7 @@ function serializeThread(state: InternalTrajectoryState): SerializedAgentTraject
                       ).map((s) => s ?? null),
                   }
                 : {}),
+            ...(cp.ledgerSnapshot ? { ledger: canonicalClone(cp.ledgerSnapshot) } : {}),
         };
     }
 
@@ -1751,6 +1803,7 @@ function serializeThread(state: InternalTrajectoryState): SerializedAgentTraject
         turnEndCounts: [...state.turnEndCounts],
         compactionHeaderCount: state.compactionHeaderCount,
         ...(state.seededOpening ? { seededOpening: true } : {}),
+        ...(hasLedgerContent(state.ledger) ? { ledger: canonicalClone(state.ledger) } : {}),
         checkpoints,
         frozenPrefix: state.frozenPrefix
             ? {
@@ -1819,6 +1872,7 @@ function deserializeThread(agentId: string, raw: SerializedAgentTrajectory): Int
         ? normalizeTurnEndCounts(raw.turnEndCounts, state.compactionHeaderCount, state.messages.length)
         : [];
     state.seededOpening = raw.seededOpening === true;
+    state.ledger = normalizeLedger(raw.ledger);
 
     if (raw.readSet && typeof raw.readSet === 'object') {
         for (const [path, hash] of Object.entries(raw.readSet)) {

@@ -359,7 +359,12 @@ export function normalizeAgentProfile(
     const raw = isPlainRecord(input) ? input : {};
     const id = sanitizeName(raw.id, fallbackId);
     const name = sanitizeName(raw.name, id);
-    const sessionMode = raw.sessionMode === 'ephemeral' ? 'ephemeral' : 'persistent';
+    // Whitelist fallback, not a negation: an unknown/legacy value must never silently enable folding.
+    const sessionMode = raw.sessionMode === 'ephemeral'
+        ? 'ephemeral'
+        : raw.sessionMode === 'agentic'
+            ? 'agentic'
+            : 'persistent';
 
     const promptBlocks: PromptBlock[] = Array.isArray(raw.promptBlocks)
         ? raw.promptBlocks.map((block, index) =>

@@ -43,7 +43,23 @@ export interface ApiConnection {
 export type PipelinePhase = 'before_turn' | 'main_turn' | 'after_turn' | 'maintenance';
 export type BarrierPolicy = 'turn' | 'self' | 'none';
 export type TriggerBarrierMode = BarrierPolicy;
-export type SessionMode = 'persistent' | 'ephemeral';
+/**
+ * - `persistent` — the full agent thread lives in `TrajectoryStore`, Layer 1 kept verbatim.
+ * - `ephemeral`  — a fresh context per run, no stored thread.
+ * - `agentic`    — like `persistent`, but the model may fold old Layer 1 turns into
+ *   `<context-block>` summaries on its own (see `docs/AGENTIC_SESSION_MODE_PLAN.md`).
+ */
+export type SessionMode = 'persistent' | 'ephemeral' | 'agentic';
+
+/** Modes that keep a durable `TrajectoryStore` thread. NEVER write `!== 'ephemeral'` instead. */
+export function isTrajectorySession(mode: SessionMode | string | undefined): boolean {
+    return mode === 'persistent' || mode === 'agentic';
+}
+
+/** Modes whose tool table exposes the proactive compression tools. */
+export function isAgenticSession(mode: SessionMode | string | undefined): boolean {
+    return mode === 'agentic';
+}
 
 export interface ScopedPermissions {
     read: string[];

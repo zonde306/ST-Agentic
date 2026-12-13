@@ -287,6 +287,72 @@ export interface ToolPostprocessControl {
     readonly abortReason?: string;
 }
 
+/**
+ * Proactive-compression port (`sessionMode: 'agentic'` only, see `docs/AGENTIC_SESSION_MODE_PLAN.md` §4).
+ *
+ * Injected only for agentic sessions — when absent, `compress_context` and friends never reach the
+ * tool table, so a persistent or ephemeral run cannot fold by accident.
+ *
+ * Two-phase contract (§12.5): `stage()` MUST NOT change Layer 1 for the current generation chain;
+ * only `commit()` (run between chains) is allowed to rewrite it.
+ */
+export interface ToolCompressionApi {
+    /** Current fold plan: unit ids, risks, estimated savings. */
+    plan(): unknown;
+    /** Render a plan as model-facing text (markdown table). */
+    formatPlan(plan: unknown): string;
+    /** Register fold intents without touching Layer 1. */
+    stage(input: {
+        content?: string;
+        units?: string;
+        planGeneration?: number;
+    }): {
+        kind: string;
+        staged: Array<{
+            blockId: string;
+            refs: { start: string; end: string };
+            messageCount: number;
+            tokensBefore: number;
+            tokensAfter: number;
+            merged: boolean;
+        }>;
+        rejected: Array<{ range: string; reason: string }>;
+        notes: string[];
+    };
+    /** Recall a folded block: `peek` (summary only), `tail` (append summary), `inline` (drop header). */
+    recall(input: {
+        blockId: string;
+        mode: 'peek' | 'tail' | 'inline';
+        maxChars?: number;
+    }): {
+        blockId: string;
+        mode: string;
+        messages: number;
+        truncated: boolean;
+        note: string;
+    };
+    /** Active blocks in header order. */
+    blocks(): Array<{
+        blockId: string;
+        refs: { start: string; end: string };
+        messageCount: number;
+        tokensAfter: number;
+        state: string;
+        archivePath: string;
+        /** The folded summary itself, so keyword search works before the archive is read. */
+        summary: string;
+    }>;
+    /** Apply staged intents (between generation chains). */
+    commit(): Promise<{
+        committed: Array<{ blockId: string; refs: { start: string; end: string } }>;
+        skipped: Array<{ blockId: string; reason: string }>;
+        applied: boolean;
+        archived: string[];
+    }>;
+    totalActiveTokens(): number;
+    formatTokens(tokens: number): string;
+}
+
 export interface ToolExecutionContext {
     fs: ToolFsApi;
     vars: ToolVarsApi;
@@ -307,4 +373,6 @@ export interface ToolExecutionContext {
     readonly phase?: string;
     readSet?: Map<string, string>;
     spillStore?: ToolSpillStoreApi;
+    /** Present only for `sessionMode: 'agentic'`; gates the four compression tools. */
+    readonly compression?: ToolCompressionApi;
 }

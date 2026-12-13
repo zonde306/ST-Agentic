@@ -91,6 +91,7 @@ import {
     transformCanonicalContent,
 } from './pre-send-transform';
 import { estimateRequestTokens, groupLayer1Turns } from './watermark-compactor';
+import { resolveAgenticBlockPlacement } from './agentic-macros';
 
 export interface StaticPrefixResult {
     tools: CanonicalToolSchema[];
@@ -1191,12 +1192,16 @@ export function computeLayer0StaticFingerprint(input: {
     );
 
     const canonicalTools = canonicalizeTools(input.tools);
+    // Moving `{{agenticBlocks}}` into or out of a prefix block changes WHERE folded blocks render,
+    // so the static prefix must be recompiled even though no block text changed.
+    const agenticBlockPlacement = resolveAgenticBlockPlacement({ promptBlocks });
     const digestSource = canonicalStringify({
         systemBaseSpec,
         prefixBlocks,
         tools: canonicalTools,
         presetFileNames,
         ...(suppressedLayer0AutoPrompts.length > 0 ? { suppressedLayer0AutoPrompts } : {}),
+        agenticBlockPlacement,
     });
     return `v2:${hashString64Hex(digestSource)}`;
 }

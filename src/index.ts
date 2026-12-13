@@ -91,6 +91,7 @@ import type {
     TriggerEventType,
     WICategory,
 } from '@/core/types';
+import { isTrajectorySession } from '@/core/types';
 import { canonicalClone, canonicalStringify, initXxHash, normalizeVfsPath } from '@/core/utils';
 import {
     GLOBAL_VFS_EXTENSION_KEY,
@@ -1562,7 +1563,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
 
             const agentMap = new Map<string, AgentProfile>();
             for (const agent of Object.values(activePreset.agents)) {
-                if (agent.sessionMode === 'persistent') {
+                if (isTrajectorySession(agent.sessionMode)) {
                     agentMap.set(agent.id, agent);
                 }
             }

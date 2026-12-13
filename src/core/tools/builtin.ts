@@ -11,6 +11,7 @@ import { VirtualFileSystem } from '@/core/vfs';
 import { createFsTools } from './fs-tools';
 import { createHistoryTools } from './history-tools';
 import { ChatMessageViewAdapter, createMessageTools } from './message-tools';
+import { COMPRESSION_TOOL_NAMES, createCompressionTools } from './context-tools';
 import { ToolRegistry, type ToolDefinition } from './registry';
 import { throwIfAborted } from './script-sandbox';
 import {
@@ -36,21 +37,28 @@ export const BUILTIN_TOOL_NAMES = [
     'append_reply_view',
     'replace_reply_view',
     'attach_media',
+    ...COMPRESSION_TOOL_NAMES,
 ] as const;
 
 export type BuiltinToolName = (typeof BUILTIN_TOOL_NAMES)[number];
 
-/** Instantiate all 15 built-in ST-Agentic tool definitions. */
+/**
+ * Instantiate all built-in ST-Agentic tool definitions.
+ *
+ * The four compression tools are always registered; they refuse to run without
+ * `ToolExecutionContext.compression` (i.e. outside `sessionMode: 'agentic'`).
+ */
 export function createBuiltinTools(options: VariableToolOptions = {}): ToolDefinition[] {
     return [
         ...createFsTools(),
         ...createVariableTools(options),
         ...createHistoryTools(),
         ...createMessageTools(),
+        ...createCompressionTools(),
     ];
 }
 
-/** Create a `ToolRegistry` pre-populated with all 15 built-in tools. */
+/** Create a `ToolRegistry` pre-populated with all built-in tools. */
 export function createBuiltinToolRegistry(options: VariableToolOptions = {}): ToolRegistry {
     return new ToolRegistry(createBuiltinTools(options));
 }

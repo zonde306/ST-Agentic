@@ -133,7 +133,7 @@ describe('ToolRegistry & Built-in VFS / History / Message Tools', () => {
         expect(parsed.error).toContain('player.role');
     });
 
-    it('registers all 15 built-in tools and executes VFS tools through ScopedToolGuard', async () => {
+    it('registers all built-in tools (incl. the four compression tools) and executes VFS tools through ScopedToolGuard', async () => {
         const bridge = setupWorkspaceBridge();
         const store = new ChatDataStore(bridge);
         const vfs = new VirtualFileSystem({ bridge, store });
@@ -145,7 +145,13 @@ describe('ToolRegistry & Built-in VFS / History / Message Tools', () => {
         });
 
         const registry = createBuiltinToolRegistry();
-        expect(BUILTIN_TOOL_NAMES).toHaveLength(15);
+        expect(BUILTIN_TOOL_NAMES).toHaveLength(19);
+        expect(BUILTIN_TOOL_NAMES).toEqual(expect.arrayContaining([
+            'compress_context',
+            'decompress_context',
+            'search_context',
+            'context_plan',
+        ]));
         expect(BUILTIN_TOOL_NAMES).toContain('append_file');
         expect(registry.names().sort()).toEqual([...BUILTIN_TOOL_NAMES].sort());
 

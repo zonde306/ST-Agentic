@@ -27,6 +27,7 @@ import {
     runPromptPreprocessHook,
 } from '@/core/bridge';
 import {
+    AGENTIC_ONLY_TOOL_NAMES,
     createDefaultMainAgent,
     createDefaultSettings,
     matchesPromptTriggers,
@@ -34,7 +35,9 @@ import {
     resolveConnection,
 } from '@/core/config';
 import {
+    AgenticCompactor,
     applyOutletsToCanonicalMessages,
+    buildAgenticMacroOverrides,
     buildLayer2MacroOverrides,
     buildMainSurfaceMacroOverrides,
     buildStaticAutoPromptMacroOverrides,
@@ -93,6 +96,7 @@ import {
     compileLoreToolEntry,
     createAbortError,
     createBuiltinToolRegistry,
+    createCompressionApi,
     createToolExecutionContext,
     isAbortError,
     throwIfAborted,
@@ -132,6 +136,7 @@ import type {
     ToolVisibility,
     WICategory,
 } from '@/core/types';
+import { isAgenticSession, isTrajectorySession } from '@/core/types';
 import { canonicalClone, canonicalStringify, normalizeVfsPath } from '@/core/utils';
 import {
     applyTextEdits,
@@ -1052,7 +1057,7 @@ function resolveInitialReadSet(
         }
         return map;
     }
-    return sessionMode === 'persistent'
+    return isTrajectorySession(sessionMode)
         ? trajectoryStore.getReadSet(agentId)
         : new Map<string, string>();
 }
@@ -1740,7 +1745,7 @@ function resolveEmptyInputTrailingAssistantFallback(params: {
     let trailingIsNonUser = false;
     if (prevNonSystemMsg) {
         trailingIsNonUser = !prevNonSystemMsg.isUser;
-    } else if (agent.sessionMode === 'persistent') {
+    } else if (isTrajectorySession(agent.sessionMode)) {
         const layer1 = trajectoryStore.getMessages(agent.id);
         const lastLayer1 = layer1[layer1.length - 1];
         if (lastLayer1 && lastLayer1.role === 'assistant') {
@@ -2295,8 +2300,13 @@ export class AgentRunner {
         }
 
         const requiredOutputTools = isMainOutputMode ? REQUIRED_OUTPUT_MODE_TOOLS : [];
+        // A preset may carry the compression tools in `enabledTools`; a non-agentic run must not see
+        // them, because it has no `compression` port. Filter here rather than trusting the profile.
+        const requestedToolNames = (input.enabledToolNames ?? agent.enabledTools)
+            .filter((name) => isAgenticSession(effectiveAgent.sessionMode)
+                || !AGENTIC_ONLY_TOOL_NAMES.includes(name));
         const enabledToolNames = this.resolveEnabledToolNames(
-            input.enabledToolNames ?? agent.enabledTools,
+            requestedToolNames,
             [...autoAttachedToolNames, ...requiredOutputTools],
             preset,
         );
@@ -2345,6 +2355,23 @@ export class AgentRunner {
         const resolvedCheckpointPhase: PipelinePhase = input.checkpointScope?.phase ?? input.phase;
         const resolvedCheckpointTriggerId: string | undefined =
             input.checkpointScope?.triggerId ?? input.triggerId;
+        // Between-chain commit point (`docs/AGENTIC_SESSION_MODE_PLAN.md` §12.5): folds registered by
+        // the PREVIOUS chain are applied here, before any prefix is built for this chain. Doing it
+        // earlier would invalidate a prefix that is still in use; doing it later would pay the
+        // rewrite cost mid-chain. Resume runs rebuild from checkpoints, so they skip it.
+        if (isAgenticSession(effectiveAgent.sessionMode) && input.resumeMessages === undefined) {
+            await new AgenticCompactor({
+                store: this.trajectoryStore,
+                agentId: effectiveAgent.id,
+                vfs: this.vfs,
+                runId,
+                promptBlocks: effectiveAgent.promptBlocks ?? [],
+            }).commitPending({ runId }).catch((error: unknown) => {
+                // A failed commit must never abort the turn: the staged intents stay staged.
+                console.warn('[Agentic] pending compression commit failed:', error);
+            });
+        }
+
         const effectiveUserInput = resolveEmptyInputTrailingAssistantFallback({
             input,
             target,
@@ -2536,11 +2563,24 @@ export class AgentRunner {
         publishRunningTrace(runStartedAt);
 
         const canEditFiles = canonicalTools.some((tool) => tool.name === 'edit_file');
+        // Proactive compression is agentic-only; without the port the four tools refuse to run.
+        const compression = isAgenticSession(effectiveAgent.sessionMode)
+            ? createCompressionApi({
+                compactor: new AgenticCompactor({
+                    store: this.trajectoryStore,
+                    agentId: effectiveAgent.id,
+                    vfs: this.vfs,
+                    runId,
+                    promptBlocks: effectiveAgent.promptBlocks ?? [],
+                }),
+            })
+            : undefined;
         const toolCtx = createToolExecutionContext({
             bridge: this.bridge,
             vfs: this.vfs,
             store: this.store,
             ...(this.sideGen ? { sideGen: this.sideGen } : {}),
+            ...(compression ? { compression } : {}),
             target,
             signal,
             permissions,
@@ -2892,12 +2932,17 @@ export class AgentRunner {
                           }
                         : undefined,
             });
+            // `{{agenticBlocks}}` etc. are only injected for agentic sessions; for every other mode the
+            // merge is a no-op, so `effectiveMacroOverrides` stays byte-identical to pre-W2 behaviour.
+            const agenticMacroOverrides = isAgenticSession(effectiveAgent.sessionMode)
+                ? buildAgenticMacroOverrides({ ledger: this.trajectoryStore.getCompressionLedger(effectiveAgent.id) })
+                : undefined;
 
             // Pre-render matching Layer 0 `prefix` blocks (EJS + Track A/B custom JSON) once per run
             // whenever Layer 0 will not reuse a frozen prefix, so Round 2+ synchronous `reassembleInFlight()`
             // preserves exact byte-for-byte Layer 0 KV-cache invariance for ephemeral & trigger runs.
             const promptBlocks = effectiveAgent.promptBlocks ?? [];
-            const isPersistent = effectiveAgent.sessionMode === 'persistent';
+            const isPersistent = isTrajectorySession(effectiveAgent.sessionMode);
             const hasTriggerScopedBlocks = promptBlocks.some(
                 (b) => b.triggers && b.triggers.length > 0,
             );
@@ -3094,12 +3139,14 @@ export class AgentRunner {
                 systemBasePrompt: input.systemBasePrompt,
                 promptTriggerContext,
                 ...(preRenderedBlocks ? { preRenderedBlocks } : {}),
-                trajectoryStore: agent.sessionMode === 'persistent' ? this.trajectoryStore : undefined,
+                trajectoryStore: isTrajectorySession(agent.sessionMode) ? this.trajectoryStore : undefined,
                 recentChatMessages: activeRecentChatMessages,
                 hostBridge: this.bridge,
                 regex,
                 vars: workingVars,
-                macroOverrides: effectiveMacroOverrides,
+                macroOverrides: agenticMacroOverrides
+                    ? { ...effectiveMacroOverrides, ...agenticMacroOverrides }
+                    : effectiveMacroOverrides,
                 signal,
             };
 
@@ -3125,7 +3172,7 @@ export class AgentRunner {
 
             if (
                 input.resumeMessages !== undefined
-                && agent.sessionMode === 'persistent'
+                && isTrajectorySession(agent.sessionMode)
                 && this.bridge.transformPromptText
             ) {
                 baseAssembleInput.overrideLayer1Messages = await racePromiseWithAbort(
@@ -3335,7 +3382,7 @@ export class AgentRunner {
                 minRetainedTurns: number;
             }): Promise<boolean> => {
                 throwIfAborted(signal);
-                if (agent.sessionMode === 'persistent') {
+                if (isTrajectorySession(agent.sessionMode)) {
                     const inFlightTokens = estimateRequestTokens(turnMessages);
                     const historyLow = Math.max(50, params.low - inFlightTokens);
                     const historyHigh = Math.max(historyLow + 1, params.high);
@@ -3433,7 +3480,7 @@ export class AgentRunner {
 
                 if (
                     currentAssembled.stats.estimatedTokens >= contextBudget.preFlightThreshold
-                    && agent.sessionMode === 'persistent'
+                    && isTrajectorySession(agent.sessionMode)
                     && this.trajectoryStore.getMessageCount(agent.id) > 0
                 ) {
                     const compactedDeep = await compactHistoryDeterministic({
@@ -3606,7 +3653,7 @@ export class AgentRunner {
                     );
                 }
 
-                if (agent.sessionMode === 'persistent') {
+                if (isTrajectorySession(agent.sessionMode)) {
                     this.trajectoryStore.setReadSet(effectiveReadSet, agent.id);
                     this.contextAssembler.finalizeTurn({
                         trajectoryStore: this.trajectoryStore,
@@ -6293,7 +6340,7 @@ export class AgentRunner {
         agent: AgentProfile;
         target: MessageTarget;
     }): void {
-        if (params.agent.sessionMode !== 'persistent') {
+        if (!isTrajectorySession(params.agent.sessionMode)) {
             return;
         }
         if (this.trajectoryStore.hasSeededOpening(params.agent.id)) {

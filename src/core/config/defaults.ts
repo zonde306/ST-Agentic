@@ -21,6 +21,17 @@ export const DEFAULT_WATERMARK = {
     low: 18000,
 } as const;
 
+/**
+ * Tools only a `sessionMode: 'agentic'` agent may call: they need `ToolExecutionContext.compression`,
+ * which the runner injects for agentic sessions only. Non-agentic runs strip them defensively.
+ */
+export const AGENTIC_ONLY_TOOL_NAMES: readonly string[] = [
+    'compress_context',
+    'decompress_context',
+    'search_context',
+    'context_plan',
+];
+
 export const DEFAULT_MAIN_AGENT_TOOLS: readonly string[] = [
     'list_dir',
     'glob_files',
@@ -33,6 +44,7 @@ export const DEFAULT_MAIN_AGENT_TOOLS: readonly string[] = [
     'read_variables',
     'search_history',
     'read_history',
+    ...AGENTIC_ONLY_TOOL_NAMES,
 ];
 
 export const DEFAULT_MAIN_AGENT_PERMISSIONS: ScopedPermissions = {
