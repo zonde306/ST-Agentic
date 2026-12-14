@@ -1,4 +1,4 @@
-import type { ComponentChildren, TargetedEvent } from 'preact';
+import type { ComponentChildren, TargetedDragEvent, TargetedEvent } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
     isPlainRecord,
@@ -399,12 +399,39 @@ function RegexLiveComparison({
     );
 }
 
+function IconGrip({ size = 14 }: { size?: number }) {
+    return (
+        <svg
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+        >
+            <line x1="4" y1="9" x2="20" y2="9" />
+            <line x1="4" y1="15" x2="20" y2="15" />
+        </svg>
+    );
+}
+
 interface RegexRuleListItemProps {
     ruleId: string;
     enabled: boolean;
     selected: boolean;
     isMobile: boolean;
     onSelect: () => void;
+    draggable: boolean;
+    isDragOver: boolean;
+    isDragging: boolean;
+    onDragStart: (e: TargetedDragEvent<HTMLDivElement>) => void;
+    onDragOver: (e: TargetedDragEvent<HTMLDivElement>) => void;
+    onDragLeave: () => void;
+    onDrop: (e: TargetedDragEvent<HTMLDivElement>) => void;
+    onDragEnd: () => void;
     getContextMenu: () => ContextMenuDescriptor;
     children: ComponentChildren;
 }
@@ -415,25 +442,52 @@ function RegexRuleListItem({
     selected,
     isMobile,
     onSelect,
+    draggable,
+    isDragOver,
+    isDragging,
+    onDragStart,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    onDragEnd,
     getContextMenu,
     children,
 }: RegexRuleListItemProps) {
     const ctxProps = useContextMenuTrigger(getContextMenu);
+    // Rendered as a div with button semantics: HTML buttons cannot host draggable
+    // children reliably across browsers.
     return (
-        <button
-            type="button"
+        <div
+            role="button"
+            tabIndex={0}
+            aria-pressed={selected}
             data-regex-rule-id={ruleId}
+            draggable={draggable}
             class={
                 selected && !isMobile
                     ? 'ag-list-item ag-list-item-active'
                     : 'ag-list-item'
             }
-            style={{ opacity: enabled ? 1 : 0.55 }}
+            style={{
+                opacity: enabled ? (isDragging ? 0.45 : 1) : 0.55,
+                boxShadow: isDragOver ? 'inset 0 2px 0 0 var(--primary)' : undefined,
+            }}
             onClick={onSelect}
+            onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelect();
+                }
+            }}
+            onDragStart={draggable ? onDragStart : undefined}
+            onDragOver={draggable ? onDragOver : undefined}
+            onDragLeave={draggable ? onDragLeave : undefined}
+            onDrop={draggable ? onDrop : undefined}
+            onDragEnd={draggable ? onDragEnd : undefined}
             {...ctxProps}
         >
             {children}
-        </button>
+        </div>
     );
 }
 
@@ -458,6 +512,12 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
     const [detailOpen, setDetailOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
+
+    // Drag & drop reordering state. Rules are applied sequentially in array
+    // order, so the list order IS the execution order.
+    const [dragIndex, setDragIndex] = useState<number | null>(null);
+    const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+    const isSearchFiltered = searchQuery.trim().length > 0;
 
     // Live test state kept local so typing in pattern/replace/sample never remounts inputs.
     const [sampleText, setSampleText] = useState(() => getDefaultSampleText());
@@ -713,6 +773,17 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
         );
     }, [activePreset.regexRules, searchQuery]);
 
+    const handleDropOnRow = (targetIndex: number) => {
+        if (dragIndex !== null && dragIndex !== targetIndex) {
+            mutatePreset((preset) => ({
+                ...preset,
+                regexRules: moveArrayItem(preset.regexRules, dragIndex, targetIndex),
+            }));
+        }
+        setDragIndex(null);
+        setDragOverIndex(null);
+    };
+
     const handleToggleSearch = () => {
         if (searchOpen || searchQuery.length > 0) {
             setSearchQuery('');
@@ -822,6 +893,12 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 setDetailOpen(true);
                             }
                         };
+                        const dragEnabled = !isMobile && !isSearchFiltered;
+                        const isDragOver =
+                            dragEnabled
+                            && dragOverIndex === index
+                            && dragIndex !== null
+                            && dragIndex !== index;
                         return (
                             <RegexRuleListItem
                                 key={rule.id}
@@ -830,6 +907,39 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 selected={selected}
                                 isMobile={isMobile}
                                 onSelect={selectRule}
+                                draggable={dragEnabled}
+                                isDragOver={isDragOver}
+                                isDragging={dragIndex === index}
+                                onDragStart={(e) => {
+                                    setDragIndex(index);
+                                    setDragOverIndex(index);
+                                    if (e.dataTransfer) {
+                                        e.dataTransfer.effectAllowed = 'move';
+                                        e.dataTransfer.setData('text/plain', String(index));
+                                    }
+                                }}
+                                onDragOver={(e) => {
+                                    e.preventDefault();
+                                    if (e.dataTransfer) {
+                                        e.dataTransfer.dropEffect = 'move';
+                                    }
+                                    if (dragOverIndex !== index) {
+                                        setDragOverIndex(index);
+                                    }
+                                }}
+                                onDragLeave={() => {
+                                    if (dragOverIndex === index) {
+                                        setDragOverIndex(null);
+                                    }
+                                }}
+                                onDrop={(e) => {
+                                    e.preventDefault();
+                                    handleDropOnRow(index);
+                                }}
+                                onDragEnd={() => {
+                                    setDragIndex(null);
+                                    setDragOverIndex(null);
+                                }}
                                 getContextMenu={() => ({
                                     ariaLabel: t('正则规则 {name} 操作菜单', { name: rule.name }),
                                     headerLabel: rule.name,
@@ -999,8 +1109,18 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 })}
                             >
                                 <div class="ag-row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
-                                    <span class="ag-list-item-title">
-                                        #{index + 1} · {rule.name}
+                                    <span class="ag-row-wrap" style={{ gap: '4px', minWidth: 0 }}>
+                                        <span
+                                            class="ag-drag-handle"
+                                            title={t('拖拽调整应用顺序')}
+                                            aria-hidden="true"
+                                            hidden={!dragEnabled}
+                                        >
+                                            <IconGrip size={14} />
+                                        </span>
+                                        <span class="ag-list-item-title">
+                                            #{index + 1} · {rule.name}
+                                        </span>
                                     </span>
                                     <span
                                         class="ag-row-wrap"
