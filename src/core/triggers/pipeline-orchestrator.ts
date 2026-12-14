@@ -80,6 +80,7 @@ import {
     ToolRegistry,
     type ScriptSandbox,
 } from '@/core/tools';
+import { isTrajectorySession } from '@/core/types';
 import type {
     AgentProfile,
     BackgroundTaskStatus,
@@ -3654,7 +3655,7 @@ export class PipelineOrchestrator {
         const checkedIds = new Set<string>();
 
         for (const agent of Object.values(params.effectiveAgents)) {
-            if (agent.sessionMode !== 'persistent' || checkedIds.has(agent.id)) {
+            if (!isTrajectorySession(agent.sessionMode) || checkedIds.has(agent.id)) {
                 continue;
             }
             checkedIds.add(agent.id);

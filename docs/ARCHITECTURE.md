@@ -233,7 +233,7 @@ L ├────/────┴───●──────────/─�
 
 ### 3.2.1 开场白播种（Layer 1 Opening Seed）
 
-`persistent` 线程的 Layer 1 完全由 `TrajectoryStore` 供给，从不读取宿主 chat。因此角色卡 `first_mes` 或用户自建的首楼开场白——这些在 Agentic 第一轮之前就已存在的内容——默认永远进不了模型上下文（`ephemeral` 线程靠 `snapshotRecentChat()` 从宿主 chat 取回，不受影响）。
+`persistent` 与 `agentic` 线程（即 `isTrajectorySession()` 为真的所有模式）的 Layer 1 完全由 `TrajectoryStore` 供给，从不读取宿主 chat。因此角色卡 `first_mes` 或用户自建的首楼开场白——这些在 Agentic 第一轮之前就已存在的内容——默认永远进不了模型上下文（`ephemeral` 线程靠 `snapshotRecentChat()` 从宿主 chat 取回，不受影响）。
 
 修复方式是在首次装配 Layer 1 之前把宿主 chat 的「前置开场楼层」播种为普通 Layer 1 消息（`src/core/context/opening-seed.ts` + `TrajectoryStore.seedOpeningMessages()`）：
 

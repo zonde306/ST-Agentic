@@ -40,6 +40,7 @@ import {
     applyRegexRules,
     type RegexSender,
 } from '@/core/regex';
+import { isTrajectorySession } from '@/core/types';
 import type {
     AgentProfile,
     CanonicalContentPart,
@@ -1486,7 +1487,7 @@ export class ContextAssembler {
             promptTriggerContext: input.promptTriggerContext,
         });
 
-        const isPersistent = input.agent.sessionMode === 'persistent';
+        const isPersistent = isTrajectorySession(input.agent.sessionMode);
 
         // Layer 1: Frozen trajectory (persistent) or sliding recent turns (ephemeral)
         let layer1Messages: CanonicalMessage[];
@@ -2015,11 +2016,11 @@ export class ContextAssembler {
         }
 
         const userText = extractUserTextForRadar(rest.userInput);
-        const readSet = rest.agent.sessionMode === 'persistent'
+        const readSet = isTrajectorySession(rest.agent.sessionMode)
             ? rest.trajectoryStore?.getReadSet(rest.agent.id)
             : undefined;
         const recentTextHistory = extractRecentTexts(
-            rest.agent.sessionMode === 'persistent'
+            isTrajectorySession(rest.agent.sessionMode)
                 ? (rest.trajectoryStore?.getMessages(rest.agent.id) ?? [])
                 : [],
         );
@@ -2255,7 +2256,7 @@ export class ContextAssembler {
             hostBridge,
             target,
             layer1Messages:
-                rest.agent.sessionMode === 'persistent'
+                isTrajectorySession(rest.agent.sessionMode)
                     ? (rest.trajectoryStore?.getMessages(rest.agent.id) ?? [])
                     : undefined,
             hasUserInput: Boolean(userText),
@@ -2345,7 +2346,7 @@ export class ContextAssembler {
             rest.preRenderedBlocks ? Array.from(rest.preRenderedBlocks.entries()) : [],
         );
         const promptBlocks = rest.agent.promptBlocks ?? [];
-        const isPersistent = rest.agent.sessionMode === 'persistent';
+        const isPersistent = isTrajectorySession(rest.agent.sessionMode);
         const hasTriggerScopedBlocks = promptBlocks.some(
             (b) => b.triggers && b.triggers.length > 0,
         );
@@ -3634,7 +3635,7 @@ export class ContextAssembler {
         if (
             overrideLayer1Messages === undefined
             && rest.inFlightMessages === undefined
-            && rest.agent.sessionMode === 'persistent'
+            && isTrajectorySession(rest.agent.sessionMode)
             && rest.trajectoryStore
             && hostBridge.transformPromptText
         ) {
