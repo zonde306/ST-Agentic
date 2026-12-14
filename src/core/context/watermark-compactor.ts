@@ -843,7 +843,7 @@ function buildDeterministicFallbackSummary(
         lines.push(priorSummary.trim());
         lines.push('');
     }
-    lines.push(`### 归档块 Chunk-${String(chunkNumber).padStart(3, '0')} (${cleanTurns.length} 轮)`);
+    lines.push(`### 压缩块 Chunk-${String(chunkNumber).padStart(3, '0')} (${cleanTurns.length} 轮)`);
     cleanTurns.forEach((turn, idx) => {
         const userMsg = turn.messages.find((m) => m.role === 'user');
         const assistantMsgs = turn.messages.filter((m) => m.role === 'assistant');
@@ -915,8 +915,8 @@ function formatArchiveIndexMessage(
 
     const lines: string[] = [
         HISTORY_HEADER_ARCHIVE_TAG,
-        '早期对话已按高水位分块归档（当前处于自建摘要衔接模式，已复用卡片/预设摘要体系，未发起额外摘要模型请求）：',
-        `- 已归档历史原文块：${chunkList.join(', ')}`,
+        '早期对话已按长度上限分块压缩（当前处于自建摘要衔接模式，已复用卡片/预设摘要体系，未发起额外摘要模型请求）：',
+        `- 已压缩的历史原文块：${chunkList.join(', ')}`,
     ];
 
     if (summaryPaths.length > 0) {
@@ -942,7 +942,7 @@ function formatFallbackSummaryMessage(
     }
     const content = [
         `<history-summary path="/history/summary.md" chunks="${chunkList.join(',')}">`,
-        '早期对话已分块归档，以下为保留的前情提要（如需细节可调用 read_history / search_history 查阅归档块）：',
+        '早期对话已分块压缩，以下为保留的前情提要（如需细节可调用 read_history / search_history 查阅压缩块）：',
         summaryText.trim(),
         '</history-summary>',
     ].join('\n');
@@ -1155,7 +1155,7 @@ export class WatermarkCompactor {
                 if (archivedTurns.length > 0) {
                     if (options.summarizeChunk) {
                         const chunkPromptInput = priorSummary.trim()
-                            ? `已有前情提要：\n${priorSummary.trim()}\n\n新增归档历史 (${chunkPath})：\n${chunkMarkdown}`
+                            ? `已有前情提要：\n${priorSummary.trim()}\n\n新增压缩历史 (${chunkPath})：\n${chunkMarkdown}`
                             : chunkMarkdown;
                         summaryContentToWrite = await options.summarizeChunk(chunkPromptInput, options.signal);
                     } else {
@@ -1172,7 +1172,7 @@ export class WatermarkCompactor {
 
                 headerMessage = formatFallbackSummaryMessage(
                     nextChunkNumber,
-                    summaryContentToWrite || '早期历史已归档至 /history/。',
+                    summaryContentToWrite || '早期历史已压缩保存至 /history/。',
                 );
             }
         }

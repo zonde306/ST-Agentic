@@ -287,7 +287,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
         }
 
         if (mode === 'runOnce' && enableBridge && !bridgePath.trim().startsWith('/side/')) {
-            setLastError(t('暗线笔记路径必须以 /side/ 开头（例如 /side/note.md）。'));
+            setLastError(t('注释路径必须以 /side/ 开头（例如 /side/note.md）。'));
             return;
         }
 
@@ -502,7 +502,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                         <ToggleSwitch
                             checked={enableBridge}
                             disabled={running}
-                            label={t('将本次结果自动存为暗线笔记')}
+                            label={t('将本次结果自动存为注释')}
                             description={t('开启后按所选可见方式写入当前分支的 /side/* 笔记')}
                             onChange={setEnableBridge}
                         />
@@ -518,9 +518,9 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                 }}
                             >
                                 <div class="ag-grid-2">
-                                    <FormField label={t('暗线笔记路径 (/side/*)')} required>
+                                    <FormField label={t('注释路径 (/side/*)')} required>
                                         <TextInput
-                                            ariaLabel={t('暗线笔记路径')}
+                                            ariaLabel={t('注释路径')}
                                             value={bridgePath}
                                             placeholder="/side/playground-note.md"
                                             disabled={running}
@@ -529,7 +529,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                     </FormField>
                                     <FormField label={t('AI 如何看到这条笔记')}>
                                         <SelectInput<SideClueDelivery>
-                                            ariaLabel={t('暗线笔记可见方式')}
+                                            ariaLabel={t('注释可见方式')}
                                             value={bridgeDelivery}
                                             options={deliverySelectOptions}
                                             disabled={running}
@@ -540,7 +540,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                 <div class="ag-grid-2">
                                     <FormField label={t('笔记标题')}>
                                         <TextInput
-                                            ariaLabel={t('暗线笔记标题')}
+                                            ariaLabel={t('注释标题')}
                                             value={bridgeTitle}
                                             placeholder={t('可选')}
                                             disabled={running}
@@ -549,7 +549,7 @@ export function SdkPlaygroundPane({ store, isMobile }: SdkPlaygroundPaneProps) {
                                     </FormField>
                                     <FormField label={t('触发关键词')} hint={t('逗号分隔')}>
                                         <TextInput
-                                            ariaLabel={t('暗线笔记关键词')}
+                                            ariaLabel={t('注释关键词')}
                                             value={bridgeKeywordsText}
                                             placeholder={t('例如：老码头, 灯塔')}
                                             disabled={running}

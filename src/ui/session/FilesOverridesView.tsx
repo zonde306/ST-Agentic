@@ -88,7 +88,7 @@ function getDefaultAgentsMdTemplate(): string {
         t('- 严格遵守世界观与角色设定，禁止抢写 {{user}} 的发言与内心想法。'),
         t('- 输出前必须核对 `/state/variables.json` 中的最新状态并在 `/output.md` 保持格式一致。'),
         '',
-        t('## 按需参考文档（仅在涉及对应场景时调用 read_file 读取）'),
+        t('## 参考文档（仅在涉及对应场景时调用 read_file 读取）'),
         t('- 文风与禁用词规范：`docs/writing-style.md`（若在本目录则对应 `/workspace/docs/writing-style.md`）'),
         t('- 特殊战斗或数值判定：`docs/combat-rules.md`'),
         '',
@@ -1722,7 +1722,7 @@ export function FilesOverridesView({ store, isMobile }: ConsoleViewProps) {
                             <span style={{ fontSize: '12px' }}>
                                 {t('推荐结构：薄索引')}{' '}
                                 <span class="ag-mono">/workspace/AGENTS.md</span>{' '}
-                                {t('+ 按需子文档')}{' '}
+                                {t('+ 子文档')}{' '}
                                 <span class="ag-mono">/workspace/docs/*.md</span>
                             </span>
                             <Button

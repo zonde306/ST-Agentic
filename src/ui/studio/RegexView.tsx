@@ -163,30 +163,30 @@ function getRegexStageMeta(): Record<RegexStage, RegexStageMeta> {
     return {
         display: {
             value: 'display',
-            label: t('展示清洗'),
-            shortLabel: t('展示清洗'),
+            label: t('展示替换'),
+            shortLabel: t('展示替换'),
             description: t('仅在界面展示时替换，不改写发给 AI 的持久历史'),
             tone: 'success',
         },
         ingest: {
             value: 'ingest',
-            label: t('入库清洗'),
-            shortLabel: t('入库清洗'),
-            description: t('消息进入上下文轨时清洗一次并固化，保持缓存命中'),
+            label: t('持久化替换'),
+            shortLabel: t('持久化替换'),
+            description: t('消息进入上下文轨时替换一次并写入原始内容，之后一直沿用（保持缓存命中）'),
             tone: 'primary',
         },
         lore_read: {
             value: 'lore_read',
-            label: t('世界书读取清洗'),
+            label: t('世界书读取替换'),
             shortLabel: t('世界书读取'),
-            description: t('读取世界书条目并完成模板求值后执行清洗'),
+            description: t('读取世界书条目并完成模板求值后执行替换'),
             tone: 'warning',
         },
         compact: {
             value: 'compact',
-            label: t('历史归档过滤'),
-            shortLabel: t('历史归档过滤'),
-            description: t('高水位分块归档至历史记录及生成摘要前过滤冗余内容'),
+            label: t('压缩前过滤'),
+            shortLabel: t('压缩前过滤'),
+            description: t('对话超出上限、把旧消息压缩成摘要之前，先过滤掉冗余内容'),
             tone: 'neutral',
         },
     };
@@ -873,7 +873,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                 {activePreset.regexRules.length === 0 ? (
                     <EmptyState
                         title={t('暂无正则规则')}
-                        description={t('点击上方「新增规则」创建展示清洗、入库清洗、世界书读取清洗或历史归档过滤规则。')}
+                        description={t('点击上方「新增规则」创建展示替换、持久化替换、世界书读取替换或压缩前过滤规则。')}
                     />
                 ) : filteredRegexItems.length === 0 ? (
                     <EmptyState
@@ -1223,7 +1223,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             ) : null}
                         </span>
                     }
-                    subtitle={t('独立正则过滤引擎（按阶段精准清洗，不回改历史前缀以守护缓存命中）')}
+                    subtitle={t('独立正则过滤引擎（按阶段精准替换，不回改历史前缀以守护缓存命中）')}
                     actions={
                         <div class="ag-row-wrap">
                             <ToggleSwitch
@@ -1332,7 +1332,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                             htmlFor="regex-scope-select"
                             hint={
                                 hasLoreStage && !hasChatStage
-                                    ? t('世界书读取清洗 (lore_read) 跨场景生效；若同时勾选展示、入库或归档阶段，则按此处所选对话场景生效')
+                                    ? t('世界书读取替换 (lore_read) 跨场景生效；若同时勾选展示、持久化或压缩阶段，则按此处所选对话场景生效')
                                     : t('单选生效场景：默认主线对话，也可切换为工作台(助手)或支线对话')
                             }
                         >
@@ -1395,7 +1395,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         mutateActiveRule((r) => ({ ...r, applyToUser }))
                                     }
                                     label={t('作用于用户消息')}
-                                    description={t('applyToUser · 展示、入库或历史归档过滤用户楼层时匹配')}
+                                    description={t('applyToUser · 展示、持久化或压缩前过滤用户楼层时匹配')}
                                 />
                                 <ToggleSwitch
                                     checked={activeRule.applyToAssistant}
@@ -1403,14 +1403,14 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                         mutateActiveRule((r) => ({ ...r, applyToAssistant }))
                                     }
                                     label={t('作用于助手回复')}
-                                    description={t('applyToAssistant · 展示、入库或历史归档过滤助手回复时匹配')}
+                                    description={t('applyToAssistant · 展示、持久化或压缩前过滤助手回复时匹配')}
                                 />
                             </div>
                         ) : null}
 
                         {hasLoreStage ? (
                             <div class="ag-banner ag-banner-warning">
-                                <strong>{t('世界书读取清洗')}</strong>
+                                <strong>{t('世界书读取替换')}</strong>
                                 {t('（')}
                                 <span class="ag-mono">lore_read</span>
                                 {t('）在读取')}{' '}
@@ -1424,7 +1424,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                 {/* Focus-Preserving Live Sample Comparison Pane */}
                 <Card
                     title={t('实时正则替换对比测试')}
-                    subtitle={t('支持按阶段（含历史归档过滤）和消息来源即时预览单条规则或完整管线效果')}
+                    subtitle={t('支持按阶段（含压缩前过滤）和消息来源即时预览单条规则或完整管线效果')}
                     actions={
                         <SegmentedControl<'single' | 'stage_pipeline'>
                             ariaLabel={t('正则预览模式')}
@@ -1489,7 +1489,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                                 className="ag-mono"
                                 rows={4}
                                 value={sampleText}
-                                placeholder={t('粘贴需要测试的对话、世界书或历史归档片段...')}
+                                placeholder={t('粘贴需要测试的对话、世界书或旧历史片段...')}
                                 onInput={(val) => {
                                     sampleDirtyRef.current = true;
                                     setSampleText(val);
@@ -1525,7 +1525,7 @@ export function RegexView(props: Partial<ConsoleViewProps> = {}) {
                 detail={detailPane}
                 detailOpen={detailOpen}
                 onDetailOpenChange={setDetailOpen}
-                detailTitle={activeRule?.name ?? t('正则清洗规则')}
+                detailTitle={activeRule?.name ?? t('正则规则')}
                 isMobile={isMobile}
                 emptyDetailTitle={t('请选择左侧正则规则')}
             />

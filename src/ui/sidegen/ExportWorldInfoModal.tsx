@@ -200,7 +200,7 @@ export function ExportWorldInfoModal({
     return (
         <ShadowModal
             open={open && Boolean(clue)}
-            title={t('导出暗线笔记到世界书')}
+            title={t('导出注释到世界书')}
             maxWidth="620px"
             onClose={onClose}
             footer={

@@ -10,7 +10,7 @@ import { formatErrorMessage, useSideGenStoreSlice } from './sidegen-helpers';
 
 function getSubTabs(): readonly { id: SideGenSubTab; label: string }[] {
     return [
-        { id: 'clues', label: t('暗线笔记 (/side/*)') },
+        { id: 'clues', label: t('注释 (/side/*)') },
         { id: 'sessions', label: t('支线对话') },
         { id: 'sdk', label: t('接口调试') },
     ];
@@ -42,7 +42,7 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
             try {
                 await store.refreshSideGenState(activeTarget);
                 if (showToastOnDone) {
-                    store.pushToast(t('已刷新暗线笔记与支线对话'), 'success');
+                    store.pushToast(t('已刷新注释与支线对话'), 'success');
                 }
             } catch (err) {
                 store.pushToast(
@@ -67,7 +67,7 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
                 <div
                     class="ag-side-tabs ag-no-scrollbar ag-min-w-0"
                     role="tablist"
-                    aria-label={t('支线对话与暗线子视图')}
+                    aria-label={t('支线对话与注释子视图')}
                 >
                     {subTabs.map((tab) => {
                         const isActive = sideGenSubTab === tab.id;
@@ -106,8 +106,8 @@ export function SideGenView({ store, isMobile }: ConsoleViewProps) {
                         variant="ghost"
                         size="sm"
                         loading={refreshing}
-                        ariaLabel={t('刷新暗线笔记与支线对话')}
-                        title={t('刷新暗线笔记与支线对话')}
+                        ariaLabel={t('刷新注释与支线对话')}
+                        title={t('刷新注释与支线对话')}
                         icon={<IconRefresh size={14} />}
                         onClick={() => {
                             void refreshData(true);

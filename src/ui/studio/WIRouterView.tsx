@@ -82,22 +82,22 @@ function getWiCategoryMeta(): Record<
 > {
     return {
         system_rule: {
-            label: t('① 固定规则与文风'),
-            shortLabel: t('① 固定规则'),
+            label: t('① 常驻规则与文风'),
+            shortLabel: t('① 常驻规则'),
             tone: 'primary',
-            desc: t('固定放在提示词开头，每轮稳定生效，不影响缓存'),
+            desc: t('每轮都原样放进提示词开头，稳定生效，不影响缓存'),
         },
         core_manifest: {
-            label: t('② 核心常驻设定'),
-            shortLabel: t('② 核心设定'),
+            label: t('② 常驻索引（只列目录）'),
+            shortLabel: t('② 常驻索引'),
             tone: 'success',
-            desc: t('在目录清单置顶列出标题与字数，AI 需要时直接翻阅'),
+            desc: t('提示词里只列出标题和字数，AI 需要时再读全文'),
         },
         on_demand_archive: {
-            label: t('③ 按需查阅资料'),
-            shortLabel: t('③ 按需资料'),
+            label: t('③ 关键字触发'),
+            shortLabel: t('③ 关键字'),
             tone: 'neutral',
-            desc: t('聊到相关关键词时提醒 AI 翻阅，平时不占字数'),
+            desc: t('聊到设定好的关键字时触发，提醒 AI 去读，平时不占字数'),
         },
         dynamic_or_trigger: {
             label: t('④ 脚本 / 变量 / 自动任务'),
@@ -259,14 +259,14 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                     <div class="ag-banner ag-banner-warning">
                         <strong>{t('检测到空壳角色卡：')}</strong>
                         {t('当前角色卡自身设定不足 80 字。系统已自动开启')}{' '}
-                        <strong>{t('核心设定置顶补全')}</strong>
-                        {t('，把第 ② 类核心常驻世界书条目优先列给 AI，避免 AI 误以为没有背景设定。')}
+                        <strong>{t('常驻设定置顶')}</strong>
+                        {t('，把第 ② 类常驻索引条目优先列给 AI，避免 AI 误以为没有背景设定。')}
                     </div>
                 ) : (
                     <div class="ag-banner ag-banner-primary">
                         {t('当前角色卡设定完整；世界书条目已按用途自动分为四类并挂载到')}{' '}
                         <span class="ag-mono">/lorebooks/*</span>
-                        {t('，由关键词提醒或 AI 按需查阅。')}
+                        {t('，由关键字触发或 AI 按需读取。')}
                     </div>
                 )}
 
@@ -538,9 +538,9 @@ export function WIRouterView(props: Partial<ConsoleViewProps> = {}) {
                                                         value={overrideVal}
                                                         options={[
                                                             { value: 'auto', label: t('自动判断（默认）') },
-                                                            { value: 'system_rule', label: t('固定为 ① 固定规则与文风') },
-                                                            { value: 'core_manifest', label: t('固定为 ② 核心常驻设定') },
-                                                            { value: 'on_demand_archive', label: t('固定为 ③ 按需查阅资料') },
+                                                            { value: 'system_rule', label: t('固定为 ① 常驻规则与文风') },
+                                                            { value: 'core_manifest', label: t('固定为 ② 常驻索引') },
+                                                            { value: 'on_demand_archive', label: t('固定为 ③ 关键字触发') },
                                                             { value: 'dynamic_or_trigger', label: t('固定为 ④ 脚本 / 自动任务') },
                                                         ]}
                                                         onChange={(choice) =>

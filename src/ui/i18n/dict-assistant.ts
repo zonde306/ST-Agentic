@@ -144,7 +144,7 @@ export const ASSISTANT_LOCALE_DICT: LocaleDictionary = {
         '已复制工具执行结果': '已複製工具執行結果',
         '复制工具名称': '複製工具名稱',
         '已复制 {name}': '已複製 {name}',
-        '在「暗线与支线」中打开': '在「暗線與支線」中開啟',
+        '在「注释与支线」中打开': '在「註釋與支線」中開啟',
         '在「文件与变量」中打开': '在「檔案與變數」中開啟',
         '撤销此步修改': '撤銷此步修改',
         '🔒 已脱敏': '🔒 已脫敏',
@@ -316,12 +316,12 @@ export const ASSISTANT_LOCALE_DICT: LocaleDictionary = {
         '、': '、',
         '引用 {count} 个文件': '引用 {count} 個檔案',
         '{names} 等': '{names} 等',
-        '已压缩上下文：{before} → {after} tok（归档 {turns} 轮 · 折叠 {folded} 条工具输出）':
-            '已壓縮上下文：{before} → {after} tok（歸檔 {turns} 輪 · 折疊 {folded} 條工具輸出）',
+        '已压缩上下文：{before} → {after} tok（压缩 {turns} 轮 · 折叠 {folded} 条工具输出）':
+            '已壓縮上下文：{before} → {after} tok（壓縮 {turns} 輪 · 折疊 {folded} 條工具輸出）',
         '收起交接摘要 ▴': '收合交接摘要 ▴',
         '查看交接摘要 ▾': '檢視交接摘要 ▾',
         '保留重点：': '保留重點：',
-        '归档路径：{path}': '歸檔路徑：{path}',
+        '压缩路径：{path}': '壓縮路徑：{path}',
         '用户消息操作菜单': '使用者訊息操作選單',
         '用户消息': '使用者訊息',
         '复制消息文本': '複製訊息文字',
@@ -483,8 +483,8 @@ export const ASSISTANT_LOCALE_DICT: LocaleDictionary = {
         '确认压缩': '確認壓縮',
         '当前上下文占用': '目前上下文佔用',
         '自动高水位线：{tokens} tok': '自動高水位線：{tokens} tok',
-        '当前活跃 {turns} 轮 · 包含 {foldable} 条可折叠旧工具输出 · 已归档 {compacted} 块':
-            '目前活躍 {turns} 輪 · 包含 {foldable} 條可折疊舊工具輸出 · 已歸檔 {compacted} 塊',
+        '当前活跃 {turns} 轮 · 包含 {foldable} 条可折叠旧工具输出 · 已压缩 {compacted} 块':
+            '目前活躍 {turns} 輪 · 包含 {foldable} 條可折疊舊工具輸出 · 已壓縮 {compacted} 塊',
         '仅精简发给模型的轨迹上下文，界面聊天记录、审批卡与写前撤销记录将完整保留。':
             '僅精簡發送給模型的軌跡上下文，介面聊天紀錄、審批卡與寫前撤銷紀錄將完整保留。',
         '已有交接摘要预览': '已有交接摘要預覽',
@@ -646,7 +646,7 @@ export const ASSISTANT_LOCALE_DICT: LocaleDictionary = {
         '已复制工具执行结果': 'Copied tool result',
         '复制工具名称': 'Copy Tool Name',
         '已复制 {name}': 'Copied {name}',
-        '在「暗线与支线」中打开': 'Open in SideGen & Clues',
+        '在「注释与支线」中打开': 'Open in SideGen & Clues',
         '在「文件与变量」中打开': 'Open in Files & Variables',
         '撤销此步修改': 'Undo this change',
         '🔒 已脱敏': '🔒 Redacted',
@@ -822,12 +822,12 @@ export const ASSISTANT_LOCALE_DICT: LocaleDictionary = {
         '、': ', ',
         '引用 {count} 个文件': 'Referenced {count} files',
         '{names} 等': '{names}, etc.',
-        '已压缩上下文：{before} → {after} tok（归档 {turns} 轮 · 折叠 {folded} 条工具输出）':
-            'Context compacted: {before} → {after} tok ({turns} turns archived · {folded} tool outputs folded)',
+        '已压缩上下文：{before} → {after} tok（压缩 {turns} 轮 · 折叠 {folded} 条工具输出）':
+            'Context compacted: {before} → {after} tok ({turns} turns compacted · {folded} tool outputs folded)',
         '收起交接摘要 ▴': 'Hide handoff summary ▴',
         '查看交接摘要 ▾': 'View handoff summary ▾',
         '保留重点：': 'Focus preserved: ',
-        '归档路径：{path}': 'Archive path: {path}',
+        '压缩路径：{path}': 'Compacted path: {path}',
         '用户消息操作菜单': 'User message actions',
         '用户消息': 'User Message',
         '复制消息文本': 'Copy message text',
@@ -994,8 +994,8 @@ export const ASSISTANT_LOCALE_DICT: LocaleDictionary = {
         '确认压缩': 'Compact Now',
         '当前上下文占用': 'Current Context Usage',
         '自动高水位线：{tokens} tok': 'Auto high watermark: {tokens} tok',
-        '当前活跃 {turns} 轮 · 包含 {foldable} 条可折叠旧工具输出 · 已归档 {compacted} 块':
-            '{turns} active turn(s) · {foldable} foldable old tool output(s) · {compacted} archived chunk(s)',
+        '当前活跃 {turns} 轮 · 包含 {foldable} 条可折叠旧工具输出 · 已压缩 {compacted} 块':
+            '{turns} active turn(s) · {foldable} foldable old tool output(s) · {compacted} compacted chunk(s)',
         '仅精简发给模型的轨迹上下文，界面聊天记录、审批卡与写前撤销记录将完整保留。':
             'Only trims the trajectory sent to the model; visible chat messages, approval cards, and pre-write undo history remain intact.',
         '已有交接摘要预览': 'Existing handoff summary preview',

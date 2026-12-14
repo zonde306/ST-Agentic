@@ -1515,7 +1515,7 @@ export function LogsView({ store, isMobile }: ConsoleViewProps) {
                           {
                               id: 'open_path',
                               label: argPath.startsWith('/side/')
-                                  ? t('在「暗线笔记」中打开')
+                                  ? t('在「注释」中打开')
                                   : t('在「文件与变量」中打开'),
                               icon: <IconFolder size={14} />,
                               separatorBefore: true,

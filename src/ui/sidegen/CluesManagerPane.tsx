@@ -510,7 +510,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                     <SearchToggleButton
                         expanded={searchOpen || searchQuery.length > 0}
                         hasQuery={searchQuery.length > 0}
-                        ariaLabel={t('搜索暗线笔记')}
+                        ariaLabel={t('搜索注释')}
                         onToggle={handleToggleSearch}
                     />
                     <Button
@@ -530,14 +530,14 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 expanded={searchOpen}
                 onExpandedChange={setSearchOpen}
                 hideToggle
-                ariaLabel={t('搜索暗线笔记')}
+                ariaLabel={t('搜索注释')}
                 placeholder={t('筛选标题、路径、正文或关键词…')}
             />
 
             {filteredClues.length === 0 ? (
                 <EmptyState
                     icon={<IconFolder size={20} />}
-                    title={sideClues.length === 0 ? t('暂无暗线笔记') : t('没有匹配的笔记')}
+                    title={sideClues.length === 0 ? t('暂无注释') : t('没有匹配的笔记')}
                     description={
                         sideClues.length === 0
                             ? t('点击「新建笔记」手动添加隐藏设定，或让支线对话自动保存到这里。')
@@ -570,7 +570,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                                 isSelected={isSelected}
                                 onSelect={() => handleSelectClue(clue)}
                                 getContextMenu={() => ({
-                                    ariaLabel: t('暗线笔记 {name} 操作菜单', {
+                                    ariaLabel: t('注释 {name} 操作菜单', {
                                         name: clue.meta.title || clue.path,
                                     }),
                                     headerLabel: clue.meta.title || clue.path,
@@ -651,7 +651,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                                         },
                                         {
                                             id: 'delete',
-                                            label: t('删除暗线笔记'),
+                                            label: t('删除注释'),
                                             separatorBefore: true,
                                             danger: true,
                                             disabled: deleting,
@@ -659,7 +659,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                                             onSelect: () => {
                                                 store.openModal({
                                                     kind: 'confirm',
-                                                    title: t('删除暗线笔记确认'),
+                                                    title: t('删除注释确认'),
                                                     message: t('确定永久删除「{name}」({path}) 吗？', {
                                                         name: clue.meta.title || clue.path,
                                                         path: clue.path,
@@ -827,7 +827,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 <TextInput
                     ariaLabel={t('笔记标题')}
                     value={draftTitle}
-                    placeholder={t('给这条暗线笔记起个名字')}
+                    placeholder={t('给这条注释起个名字')}
                     disabled={saving}
                     onInput={setDraftTitle}
                 />
@@ -968,8 +968,8 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                 detailTitle={selectedClue?.meta.title || selectedClue?.path || t('笔记详情')}
                 backLabel={t('返回')}
                 isMobile={isMobile}
-                emptyDetailTitle={t('请选择或新建一条暗线笔记')}
-                emptyDetailDescription={t('暗线笔记保存在 /side/* 下并随当前分支隔离，可自由设置主聊天 AI 是否能看到它。')}
+                emptyDetailTitle={t('请选择或新建一条注释')}
+                emptyDetailDescription={t('注释保存在 /side/* 下并随当前分支隔离，可自由设置主聊天 AI 是否能看到它。')}
             />
 
             <ExportWorldInfoModal
@@ -989,7 +989,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
 
             <ShadowModal
                 open={createModalOpen}
-                title={t('新建暗线笔记')}
+                title={t('新建注释')}
                 maxWidth="580px"
                 onClose={() => setCreateModalOpen(false)}
                 footer={
@@ -1082,7 +1082,7 @@ export function CluesManagerPane({ store, isMobile }: CluesManagerPaneProps) {
                         <TextInput
                             ariaLabel={t('新建笔记摘要')}
                             value={newSummary}
-                            placeholder={t('一句话概括这条暗线笔记的核心内容')}
+                            placeholder={t('一句话概括这条注释的核心内容')}
                             disabled={creating}
                             onInput={setNewSummary}
                         />

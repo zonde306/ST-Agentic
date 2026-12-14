@@ -37,10 +37,10 @@ import {
 
 function getSummaryModeLabel(mode: string): string {
     if (mode === 'llm_summary') {
-        return t('AI 摘要归档');
+        return t('AI 摘要压缩');
     }
     if (mode === 'truncate') {
-        return t('截断归档');
+        return t('直接截断');
     }
     return mode;
 }
@@ -107,7 +107,7 @@ function WatermarkStatusCard({
                     <span>{formatTokenCount(item.currentTokens)} tokens</span>
                     <span
                         style={{ color: 'var(--muted-foreground)' }}
-                        title={t('自动归档上限 (highWatermark = {value})', {
+                        title={t('自动压缩上限 (highWatermark = {value})', {
                             value: item.highWatermark,
                         })}
                     >
@@ -132,7 +132,7 @@ function WatermarkStatusCard({
                     />
                     <div
                         class="ag-progress-marker"
-                        title={t('归档后保留目标：{value} tokens (lowWatermark)', {
+                        title={t('压缩后保留目标：{value} tokens (lowWatermark)', {
                             value: item.lowWatermark,
                         })}
                         style={{ left: `${lowPct}%` }}
@@ -148,7 +148,7 @@ function WatermarkStatusCard({
                     }}
                 >
                     <span>
-                        {t('保留 {low} · 已归档 {chunks} 块', {
+                        {t('保留 {low} · 已压缩 {chunks} 块', {
                             low: formatCompactTokens(item.lowWatermark),
                             chunks: item.archivedChunks,
                         })}
@@ -165,7 +165,7 @@ function WatermarkStatusCard({
                     disabled={Boolean(compactingAgentId)}
                     onClick={() => onCompact(item)}
                 >
-                    {t('立即归档旧历史')}
+                    {t('立即压缩旧历史')}
                 </Button>
             </div>
         </div>
@@ -234,7 +234,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             setOverview(storageData);
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            setErrorText(t('读取历史归档与上下文状态失败：{error}', { error: msg }));
+            setErrorText(t('读取上下文压缩状态失败：{error}', { error: msg }));
         } finally {
             setLoading(false);
         }
@@ -325,7 +325,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                 prev.map((w) => (w.agentId === item.agentId ? updated : w)),
             );
             store.pushToast(
-                t('{name} 已完成旧历史归档（已归档 {chunks} 块，回落至 {tokens} tokens）', {
+                t('{name} 已完成旧历史压缩（压缩 {chunks} 块，回落至 {tokens} tokens）', {
                     name: updated.agentName,
                     chunks: updated.archivedChunks,
                     tokens: formatCompactTokens(updated.currentTokens),
@@ -334,7 +334,7 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
             );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            store.pushToast(t('历史归档失败：{error}', { error: msg }), 'error');
+            store.pushToast(t('历史压缩失败：{error}', { error: msg }), 'error');
         } finally {
             setCompactingAgentId(null);
         }
@@ -395,8 +395,8 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
 
                 {/* Top Section: Persistent Agent Context Watermarks */}
                 <Card
-                    title={t('对话长度与历史分块归档')}
-                    subtitle={t('为了保住 AI 缓存命中率，对话未超出上限前不会改动旧记录；到达上限后会自动将较早的历史总结归档，回落到安全长度。')}
+                    title={t('对话长度与历史分块压缩')}
+                    subtitle={t('为了保住 AI 缓存命中率，对话未超出上限前不会改动旧记录；到达上限后会自动把较早的历史总结压缩，回落到安全长度。')}
                     actions={
                         <div class="ag-row-wrap">
                             <Button
@@ -426,13 +426,13 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                     {loading && watermarks.length === 0 ? (
                         <EmptyState
                             icon={<IconDatabase size={20} />}
-                            title={t('正在加载上下文与归档状态...')}
+                            title={t('正在加载上下文与压缩状态...')}
                         />
                     ) : watermarks.length === 0 ? (
                         <EmptyState
                             icon={<IconDatabase size={20} />}
                             title={t('暂无连续记忆对话记录')}
-                            description={t('主对话或开启了「连续记忆」的后台智能体运行后，这里会展示各自的上下文长度与历史归档进度。')}
+                            description={t('主对话或开启了「连续记忆」的后台智能体运行后，这里会展示各自的上下文长度与历史压缩进度。')}
                         />
                     ) : (
                         <div class="ag-grid-3">
@@ -443,14 +443,14 @@ export function CacheStorageView({ store }: ConsoleViewProps) {
                                     compactingAgentId={compactingAgentId}
                                     onCompact={(targetItem) => void handleCompactAgent(targetItem)}
                                     getContextMenu={(targetItem) => ({
-                                        ariaLabel: t('{name} 历史归档菜单', {
+                                        ariaLabel: t('{name} 历史压缩菜单', {
                                             name: targetItem.agentName,
                                         }),
                                         headerLabel: targetItem.agentName,
                                         items: [
                                             {
                                                 id: 'compact_now',
-                                                label: t('立即归档旧历史'),
+                                                label: t('立即压缩旧历史'),
                                                 icon: <IconDatabase size={14} />,
                                                 disabled: Boolean(compactingAgentId),
                                                 onSelect: () => void handleCompactAgent(targetItem),

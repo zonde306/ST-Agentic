@@ -582,7 +582,7 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
 
         const modalBackdrop = shadowRoot.querySelector('.ag-modal-backdrop') as HTMLDivElement;
         expect(modalBackdrop).toBeTruthy();
-        expect(modalBackdrop.textContent).toContain('导出暗线笔记到世界书');
+        expect(modalBackdrop.textContent).toContain('导出注释到世界书');
 
         const confirmExportBtn = findButtonByText(modalBackdrop, '确认写入世界书');
         expect(confirmExportBtn).toBeTruthy();
@@ -786,7 +786,7 @@ describe('SideGen Console Dual-Viewport UI Contract (TS4.2)', () => {
 
         expect(shadowRoot.querySelector('textarea[aria-label="系统设定"]')).toBeTruthy();
         const bridgeSwitch = shadowRoot.querySelector(
-            'button[role="switch"][aria-label*="将本次结果自动存为暗线笔记"]',
+            'button[role="switch"][aria-label*="将本次结果自动存为注释"]',
         ) as HTMLButtonElement | null;
         expect(bridgeSwitch).toBeTruthy();
         bridgeSwitch!.click();

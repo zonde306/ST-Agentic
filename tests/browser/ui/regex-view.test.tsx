@@ -155,7 +155,7 @@ describe('RegexView (compact stage, multi-stage selection & live tester)', () =>
         await page.viewport(1280, 800);
     });
 
-    it('supports plain Chinese stage labels, multi-stage toggling with compact (历史归档过滤), live compact pipeline preview, and mobile viewport compliance', async () => {
+    it('supports plain Chinese stage labels, multi-stage toggling with compact (压缩前过滤), live compact pipeline preview, and mobile viewport compliance', async () => {
         for (const vp of [
             { label: 'desktop', width: 1280, height: 800, isMobile: false },
             { label: 'mobile', width: 390, height: 844, isMobile: true },
@@ -183,10 +183,10 @@ describe('RegexView (compact stage, multi-stage selection & live tester)', () =>
             const loreToggle = shadowRoot.querySelector('[data-regex-stage-toggle="lore_read"]') as HTMLButtonElement | null;
             const compactToggle = shadowRoot.querySelector('[data-regex-stage-toggle="compact"]') as HTMLButtonElement | null;
 
-            expect(displayToggle?.textContent?.trim()).toBe('展示清洗');
-            expect(ingestToggle?.textContent?.trim()).toBe('入库清洗');
-            expect(loreToggle?.textContent?.trim()).toBe('世界书读取清洗');
-            expect(compactToggle?.textContent?.trim()).toBe('历史归档过滤');
+            expect(displayToggle?.textContent?.trim()).toBe('展示替换');
+            expect(ingestToggle?.textContent?.trim()).toBe('持久化替换');
+            expect(loreToggle?.textContent?.trim()).toBe('世界书读取替换');
+            expect(compactToggle?.textContent?.trim()).toBe('压缩前过滤');
 
             assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:regex:initial`);
             assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:regex:initial`);
@@ -204,7 +204,7 @@ describe('RegexView (compact stage, multi-stage selection & live tester)', () =>
                 expect(compactToggle!.getAttribute('aria-pressed')).toBe('true');
             }
 
-            // 3. Configure pattern + replace + live preview in 'compact' (历史归档过滤) pipeline mode
+            // 3. Configure pattern + replace + live preview in 'compact' (压缩前过滤) pipeline mode
             const patternInput = shadowRoot.querySelector('#regex-pattern-input') as HTMLInputElement;
             const replaceInput = shadowRoot.querySelector('#regex-replace-input') as HTMLInputElement;
             const sampleInput = shadowRoot.querySelector('#regex-sample-input') as HTMLTextAreaElement;
@@ -212,7 +212,7 @@ describe('RegexView (compact stage, multi-stage selection & live tester)', () =>
 
             expect(stageSelect).toBeTruthy();
             const optionLabels = Array.from(stageSelect.options).map((o) => o.textContent ?? '');
-            expect(optionLabels.some((lbl) => lbl.includes('历史归档过滤'))).toBe(true);
+            expect(optionLabels.some((lbl) => lbl.includes('压缩前过滤'))).toBe(true);
 
             patternInput.focus();
             setInputValue(patternInput, '/<!--([\\s\\S]*?)-->/g');
@@ -232,7 +232,7 @@ describe('RegexView (compact stage, multi-stage selection & live tester)', () =>
             const preBlocks = Array.from(shadowRoot.querySelectorAll('pre.ag-pre'));
             const outputPre = preBlocks[preBlocks.length - 1];
             expect(outputPre?.textContent).toBe('干净正文');
-            expect(shadowRoot.textContent).toContain('阶段管线串联输出（历史归档过滤）');
+            expect(shadowRoot.textContent).toContain('阶段管线串联输出（压缩前过滤）');
 
             assertTouchTargetsAndInputs(shadowRoot, `${vp.label}:regex:after-edit`);
             assertNoHorizontalOverflow(dialog, shadowRoot, `${vp.label}:regex:after-edit`);

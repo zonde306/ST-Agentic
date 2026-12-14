@@ -50,10 +50,10 @@ export const CONSOLE_TABS: readonly ConsoleTabMeta[] = [
             return t('助手与幕后');
         },
         get label() {
-            return t('支线对话与暗线');
+            return t('支线对话与注释');
         },
         get shortLabel() {
-            return t('支线暗线');
+            return t('支线注释');
         },
         get description() {
             return t('后台独立对话与隐藏设定笔记');
@@ -98,13 +98,13 @@ export const CONSOLE_TABS: readonly ConsoleTabMeta[] = [
             return t('当前会话');
         },
         get label() {
-            return t('历史归档与上下文');
+            return t('上下文与压缩');
         },
         get shortLabel() {
-            return t('历史归档');
+            return t('上下文压缩');
         },
         get description() {
-            return t('对话长度、历史分块归档与体积清理');
+            return t('对话长度、旧历史压缩与体积清理');
         },
     },
     {
@@ -178,13 +178,13 @@ export const CONSOLE_TABS: readonly ConsoleTabMeta[] = [
             return t('预设与系统');
         },
         get label() {
-            return t('正则清洗');
+            return t('正则替换');
         },
         get shortLabel() {
-            return t('正则清洗');
+            return t('正则替换');
         },
         get description() {
-            return t('显示替换、入库清理与世界书读取清洗');
+            return t('展示替换、持久化替换与世界书读取替换');
         },
     },
     {

@@ -407,7 +407,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
             return;
         }
         if (enableAutoBridge && !bridgePath.trim().startsWith('/side/')) {
-            setCreateError(t('暗线笔记路径必须以 /side/ 开头。'));
+            setCreateError(t('注释路径必须以 /side/ 开头。'));
             return;
         }
 
@@ -499,7 +499,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                         title={
                             sideSessions.length === 0 ? t('暂无支线对话') : t('当前筛选下无对话')
                         }
-                        description={t('支线对话拥有独立的历史记录，不占用主聊天上下文，还可自动把结果存为 /side/* 暗线笔记。')}
+                        description={t('支线对话拥有独立的历史记录，不占用主聊天上下文，还可自动把结果存为 /side/* 注释。')}
                         action={
                             <Button
                                 variant="secondary"
@@ -570,7 +570,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                 ? [
                                                       {
                                                           id: 'open-clue',
-                                                          label: t('打开关联暗线笔记'),
+                                                          label: t('打开关联注释'),
                                                           icon: <IconFileText size={15} />,
                                                           onSelect: () =>
                                                               store.openSideClue(
@@ -667,7 +667,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                                     {session.scope === 'chat' ? t('（整局保留）') : ''}
                                                 </span>
                                                 <span>
-                                                    {t('自动存为暗线笔记：')}
+                                                    {t('自动存为注释：')}
                                                     {session.autoBridge ? (
                                                         <>
                                                             <code
@@ -1075,7 +1075,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     <ToggleSwitch
                         checked={enableAutoBridge}
                         disabled={creating}
-                        label={t('自动存为暗线笔记')}
+                        label={t('自动存为注释')}
                         description={t('每轮支线对话结束后，自动把结果写入指定的 /side/* 笔记')}
                         onChange={setEnableAutoBridge}
                     />
@@ -1083,9 +1083,9 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                     {enableAutoBridge ? (
                         <div class="ag-stack-v">
                             <div class="ag-grid-2">
-                                <FormField label={t('暗线笔记路径 (/side/*)')} required>
+                                <FormField label={t('注释路径 (/side/*)')} required>
                                     <TextInput
-                                        ariaLabel={t('暗线笔记路径')}
+                                        ariaLabel={t('注释路径')}
                                         value={bridgePath}
                                         placeholder="/side/linwan.md"
                                         disabled={creating}
@@ -1094,7 +1094,7 @@ export function SideSessionsPane({ store }: SideSessionsPaneProps) {
                                 </FormField>
                                 <FormField label={t('笔记标题')}>
                                     <TextInput
-                                        ariaLabel={t('暗线笔记标题')}
+                                        ariaLabel={t('注释标题')}
                                         value={bridgeTitle}
                                         placeholder={t('留空则使用对话名称')}
                                         disabled={creating}

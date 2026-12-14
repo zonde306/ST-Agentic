@@ -195,7 +195,7 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                       {
                           id: 'open-path',
                           label: pathArg.startsWith('/side/')
-                              ? t('在「暗线与支线」中打开')
+                              ? t('在「注释与支线」中打开')
                               : t('在「文件与变量」中打开'),
                           separatorBefore: true,
                           icon: <IconFiles size={15} />,

@@ -2602,7 +2602,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
 
                             <div class="ag-compact-stats" data-assistant-compact-stats="true">
                                 {t(
-                                    '当前活跃 {turns} 轮 · 包含 {foldable} 条可折叠旧工具输出 · 已归档 {compacted} 块',
+                                    '当前活跃 {turns} 轮 · 包含 {foldable} 条可折叠旧工具输出 · 已压缩 {compacted} 块',
                                     {
                                         turns: tokenStatus.activeTurnCount,
                                         foldable: tokenStatus.foldableToolResultCount,

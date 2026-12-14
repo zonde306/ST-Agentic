@@ -622,7 +622,7 @@ describe('Assistant Context Compaction & Overflow UI (C2.1)', () => {
         expect(modal).toBeTruthy();
         expect(shadowRoot.querySelector('.ag-modal-title')?.textContent).toBe('压缩当前会话上下文');
         expect(modal.textContent).toContain('62,840 / 128,000 tok (49%)');
-        expect(modal.textContent).toContain('当前活跃 12 轮 · 包含 6 条可折叠旧工具输出 · 已归档 0 块');
+        expect(modal.textContent).toContain('当前活跃 12 轮 · 包含 6 条可折叠旧工具输出 · 已压缩 0 块');
         expect(modal.textContent).toContain('仅精简发给模型的轨迹上下文，界面聊天记录、审批卡与写前撤销记录将完整保留。');
 
         // Expand existing summary preview
@@ -732,7 +732,7 @@ describe('Assistant Context Compaction & Overflow UI (C2.1)', () => {
             '[data-assistant-compaction-toggle="msg_a2"]',
         ) as HTMLButtonElement;
         expect(sepToggle).toBeTruthy();
-        expect(sepToggle.textContent).toContain('已压缩上下文：24.8k → 5.4k tok（归档 10 轮 · 折叠 0 条工具输出）');
+        expect(sepToggle.textContent).toContain('已压缩上下文：24.8k → 5.4k tok（压缩 10 轮 · 折叠 0 条工具输出）');
         expect(sepToggle.textContent).toContain('查看交接摘要');
 
         sepToggle.click();

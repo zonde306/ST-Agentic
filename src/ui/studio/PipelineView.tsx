@@ -65,7 +65,7 @@ function getPipelinePhases(): readonly {
         { id: 'before_turn', title: t('1. 生成回复前'), subtitle: t('在写正文前提前推演剧情或准备状态') },
         { id: 'main_turn', title: t('2. 生成主回复时'), subtitle: t('正文写作过程') },
         { id: 'after_turn', title: t('3. 生成回复后'), subtitle: t('回复写完后更新变量、记摘要等') },
-        { id: 'maintenance', title: t('4. 历史过长整理时'), subtitle: t('对话变长时自动归档旧消息') },
+        { id: 'maintenance', title: t('4. 历史过长整理时'), subtitle: t('对话变长时自动压缩旧消息') },
     ];
 }
 

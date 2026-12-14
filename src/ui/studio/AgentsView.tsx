@@ -157,8 +157,8 @@ function getBuiltinToolDescription(name: string): string {
         edit_file: t('局部修改已有文件内容'),
         read_variables: t('读取当前变量数据与结构定义'),
         patch_variables: t('按字段增量更新变量并做格式校验'),
-        search_history: t('搜索早期已归档的对话记录 (/history/*)'),
-        read_history: t('读取早期归档对话或摘要正文'),
+        search_history: t('搜索早期已压缩的对话记录 (/history/*)'),
+        read_history: t('读取早期压缩对话或摘要正文'),
         append_reply_view: t('在消息显示区域追加内容（不影响缓存）'),
         replace_reply_view: t('替换消息显示文本（不改底层记录）'),
         attach_media: t('为当前楼层附加图片、音频或视频'),
@@ -1503,7 +1503,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                             ? [
                                                   {
                                                       id: 'compact',
-                                                      label: t('立即归档旧历史'),
+                                                      label: t('立即压缩旧历史'),
                                                       separatorBefore: true,
                                                       icon: <IconLayers size={15} />,
                                                       onSelect: () => {
@@ -1763,8 +1763,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                             ) : (
                                 <>
                                     <FormField
-                                        label={t('自动归档字数上限')}
-                                        hint={t('High Watermark (Tokens) · 对话达到此长度时自动将早期消息归档')}
+                                        label={t('自动压缩字数上限')}
+                                        hint={t('High Watermark (Tokens) · 对话达到此长度时自动把早期消息压缩成摘要')}
                                     >
                                         <TextInput
                                             type="number"
@@ -1777,8 +1777,8 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                                         />
                                     </FormField>
                                     <FormField
-                                        label={t('归档后保留字数')}
-                                        hint={t('Low Watermark (Tokens) · 每次归档后保留的最近对话长度（不能高于上限）')}
+                                        label={t('压缩后保留字数')}
+                                        hint={t('Low Watermark (Tokens) · 每次压缩后保留的最近对话长度（不能高于上限）')}
                                     >
                                         <TextInput
                                             type="number"
@@ -2054,7 +2054,7 @@ export function AgentsView(props: Partial<ConsoleViewProps> = {}) {
                 {/* VFS Glob Permissions */}
                 <Card
                     title={t('文件读写范围限制')}
-                    subtitle={t('限制智能体能访问哪些虚拟文件路径；角色卡、人设、预设文件、历史归档和技能目录始终只读')}
+                    subtitle={t('限制智能体能访问哪些虚拟文件路径；角色卡、人设、预设文件、压缩历史和技能目录始终只读')}
                 >
                     <div class="ag-grid-2">
                         <GlobPatternListEditor

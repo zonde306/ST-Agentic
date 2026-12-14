@@ -543,7 +543,7 @@ function buildCompactionSummaryMessages(input: {
     focusInstruction?: string;
 }): CanonicalMessage[] {
     const systemPrompt = [
-        '你是一个负责压缩对话轨迹的上下文交接摘要助手。请将待归档的用户与助手对话记录提炼为紧凑、准确、无虚构的结构化交接摘要。',
+        '你是一个负责压缩对话轨迹的上下文交接摘要助手。请将待压缩的用户与助手对话记录提炼为紧凑、准确、无虚构的结构化交接摘要。',
         '请严格按以下 4 个小节输出（每节用简洁要点，不要照抄大段原始文件内容）：',
         '1. 用户核心目标与当前进度',
         '2. 已修改或读取的关键文件与对象',
@@ -558,7 +558,7 @@ function buildCompactionSummaryMessages(input: {
     if (input.previousSummary?.trim()) {
         userSections.push(`【既有交接摘要】\n${input.previousSummary.trim()}`);
     }
-    userSections.push(`【待归档对话记录】\n${input.transcript}`);
+    userSections.push(`【待压缩对话记录】\n${input.transcript}`);
 
     return [
         { role: 'system', content: systemPrompt },

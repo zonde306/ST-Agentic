@@ -184,7 +184,7 @@ function FileRefChip({
             isSideClue
                 ? {
                       id: 'open-sidegen',
-                      label: t('在「暗线与支线」中打开'),
+                      label: t('在「注释与支线」中打开'),
                       icon: <IconFolder size={15} />,
                       onSelect: () => store.openSideClue(filePath),
                   }
@@ -385,7 +385,7 @@ function CompactionNoticePill({
     const beforeLabel = formatTokenCountShort(notice.tokensBefore);
     const afterLabel = formatTokenCountShort(notice.tokensAfter);
     const coreLabel = t(
-        '已压缩上下文：{before} → {after} tok（归档 {turns} 轮 · 折叠 {folded} 条工具输出）',
+        '已压缩上下文：{before} → {after} tok（压缩 {turns} 轮 · 折叠 {folded} 条工具输出）',
         {
             before: beforeLabel,
             after: afterLabel,
@@ -434,7 +434,7 @@ function CompactionNoticePill({
                     ) : null}
                     {notice.archivedChunkPath?.trim() ? (
                         <div class="ag-ast-compaction-meta ag-mono">
-                            {t('归档路径：{path}', { path: notice.archivedChunkPath.trim() })}
+                            {t('压缩路径：{path}', { path: notice.archivedChunkPath.trim() })}
                         </div>
                     ) : null}
                     {notice.summaryText?.trim() ? (

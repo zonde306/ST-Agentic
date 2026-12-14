@@ -233,7 +233,7 @@ function getDynamicPromptMacros(): readonly {
         {
             macro: '{{sideHint}}',
             label: '{{sideHint}}',
-            title: t('插入暗线笔记关键词提醒占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）'),
+            title: t('插入注释关键词提醒占位符（支持放在固定开头 Prefix 或末尾 Tail；放 Prefix 时每轮动态刷新，可能降低前缀缓存命中率）'),
         },
         {
             macro: '{{authorsNote}}',
