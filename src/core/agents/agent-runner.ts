@@ -3540,7 +3540,20 @@ export class AgentRunner {
             const maxToolRounds = hasToolRoundLimit
                 ? Math.floor(agent.maxToolRounds)
                 : Number.POSITIVE_INFINITY;
-            let toolRoundsExecuted = 0;
+            // 从检查点恢复时，上一轮已执行的工具轮次必须计入本轮（否则 side_effect 触发器
+            // 的 finish_turn 会一直被 computeRoundToolChoice 过滤出 allowedFunctionNames）。
+            const priorResumeToolSteps = resumeState?.priorToolSteps ?? [];
+            const priorResumeToolRounds = new Set<number>();
+            for (const step of priorResumeToolSteps) {
+                if (typeof step?.roundIndex === 'number' && Number.isFinite(step.roundIndex)) {
+                    priorResumeToolRounds.add(Math.floor(step.roundIndex));
+                }
+            }
+            let toolRoundsExecuted = priorResumeToolRounds.size > 0
+                ? priorResumeToolRounds.size
+                : priorResumeToolSteps.length > 0
+                    ? 1
+                    : 0;
             let emptyOutputRetried = false;
             let overflowRecoveryAttempted = false;
             let outputFixAttempts = 0;
@@ -3556,13 +3569,15 @@ export class AgentRunner {
             const blockedReadTools = new Set<string>();
             let consecutiveDuplicateReadOnlyRounds = 0;
             let shrinkToWriteAndFinish = false;
-            let hasWriteToolExecuted = false;
+            let hasWriteToolExecuted = priorResumeToolSteps.some(
+                (step) => step?.ok && typeof step.toolName === 'string' && !READ_ONLY_TOOL_NAMES.has(step.toolName),
+            );
             /**
              * True once any successful state mutation (variables / files / world info / reply view)
              * happened in this turn. Distinct from `hasWriteToolExecuted`, which is a proxy for
              * "called some non-read-only tool" and therefore includes unknown/custom tools.
              */
-            let hasSideEffectWriteExecuted = false;
+            let hasSideEffectWriteExecuted = hasWriteToolExecuted;
 
             const readCurrentOutputSafe = async (): Promise<string> =>
                 await this.vfs.readFile(OUTPUT_FILE_PATH, { target, staged }).catch(() => '');
@@ -3577,7 +3592,7 @@ export class AgentRunner {
                     const currentOut = await readCurrentOutputSafe();
                     canFinish = currentOut.trim().length > 0;
                 } else if (finishTurnMode === 'side_effect') {
-                    canFinish = hasWriteToolExecuted || toolRoundsExecuted > 0;
+                    canFinish = hasWriteToolExecuted || toolRoundsExecuted > 0 || roundsCompleted > 0;
                 }
 
                 let currentAllowed: string[];
@@ -4671,7 +4686,7 @@ export class AgentRunner {
                                             candidateText = currentOut;
                                         }
                                     } else if (finishTurnMode === 'side_effect') {
-                                        if (hasWriteToolExecuted || toolRoundsExecuted > 0) {
+                                        if (hasWriteToolExecuted || toolRoundsExecuted > 0 || roundsCompleted > 1) {
                                             ready = true;
                                             candidateText =
                                                 typeof parsedFinish.data.status === 'string'
@@ -5477,7 +5492,7 @@ export class AgentRunner {
                             }
                             // Fall through below to reject empty `/output.md` `finish_turn` and continue loop.
                         } else if (finishTurnMode === 'side_effect') {
-                            if (hasWriteToolExecuted || toolRoundsExecuted > 0) {
+                            if (hasWriteToolExecuted || toolRoundsExecuted > 0 || roundsCompleted > 1) {
                                 if (wantsFinishFix) {
                                     outputFixAttempts += 1;
                                     shrinkToWriteAndFinish = false;
