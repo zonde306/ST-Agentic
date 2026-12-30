@@ -13,6 +13,7 @@ export interface PresetVariableDraft {
     defaultBool: boolean;
     defaultStr: string;
     defaultNum: string;
+    defaultMulti: string[];
     description: string;
     options: PresetVariableOption[];
     allowCustom: boolean;
@@ -34,10 +35,12 @@ export function declarationToDraft(decl?: PresetVariableDeclaration): PresetVari
         defaultStr:
             decl && (decl.type === 'select' || decl.type === 'text' || decl.type === 'textarea')
                 ? String(decl.default)
-                : decl?.type === 'select'
-                    ? String(decl.default)
-                    : '',
+                : '',
         defaultNum: decl?.type === 'number' ? String(decl.default) : '800',
+        defaultMulti:
+            decl?.type === 'multiselect' && Array.isArray(decl.default)
+                ? [...decl.default]
+                : [],
         description: decl?.description ?? '',
         options:
             decl?.options?.map((o) => ({ value: o.value, label: o.label }))
@@ -121,7 +124,7 @@ export function buildDeclarationFromDraft(
         raw.step = step;
         raw.default = def;
         raw.unit = draft.unit.trim() || undefined;
-    } else if (draft.type === 'select') {
+    } else if (draft.type === 'select' || draft.type === 'multiselect') {
         const seen = new Set<string>();
         const opts: PresetVariableOption[] = [];
         for (const o of draft.options) {
@@ -133,15 +136,30 @@ export function buildDeclarationFromDraft(
             opts.push({ value, label: o.label.trim() || value });
         }
         if (opts.length === 0 && !draft.allowCustom) {
-            return { ok: false, error: '单选变量至少需要一个有效选项，或开启「允许自定义值」。' };
+            return { ok: false, error: '选项变量至少需要一个有效选项，或开启「允许自定义值」。' };
         }
         raw.options = opts.length > 0 ? opts : undefined;
         raw.allowCustom = draft.allowCustom;
-        let def = draft.defaultStr;
-        if (opts.length > 0 && !draft.allowCustom && !opts.some((o) => o.value === def)) {
-            def = opts[0].value;
+        if (draft.type === 'select') {
+            let def = draft.defaultStr;
+            if (opts.length > 0 && !draft.allowCustom && !opts.some((o) => o.value === def)) {
+                def = opts[0].value;
+            }
+            raw.default = def;
+        } else {
+            const def: string[] = [];
+            for (const item of draft.defaultMulti) {
+                const s = String(item).trim();
+                if (!s || def.includes(s)) {
+                    continue;
+                }
+                if (!draft.allowCustom && opts.length > 0 && !opts.some((o) => o.value === s)) {
+                    return { ok: false, error: `多选默认值 "${s}" 不在选项列表中。` };
+                }
+                def.push(s);
+            }
+            raw.default = def;
         }
-        raw.default = def;
     } else {
         const maxLength = draft.maxLength.trim() === '' ? undefined : Number(draft.maxLength);
         if (maxLength !== undefined && (!Number.isFinite(maxLength) || maxLength <= 0)) {

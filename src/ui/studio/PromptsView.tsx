@@ -1089,14 +1089,8 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 <SegmentedControl
                     value={promptSubTab}
                     options={[
-                        { value: 'prompts', label: t('提示词积木') },
-                        {
-                            value: 'variables',
-                            label:
-                                (activePreset.presetVariables?.length ?? 0) > 0
-                                    ? `${t('预设变量')} (${activePreset.presetVariables?.length ?? 0})`
-                                    : t('预设变量'),
-                        },
+                        { value: 'prompts', label: t('提示词') },
+                        { value: 'variables', label: t('参数设置') },
                     ]}
                     onChange={(v) => setPromptSubTab(v as 'prompts' | 'variables')}
                     ariaLabel={t('预设编辑子页签')}

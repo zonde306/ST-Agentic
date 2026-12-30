@@ -7240,32 +7240,22 @@ textarea:focus-visible {
     flex-direction: column;
     min-height: 0;
     min-width: 0;
-    padding: 8px 12px 12px;
-    gap: 10px;
+    padding: 6px 0 10px;
+    gap: 8px;
     overflow: hidden;
 }
-.pv-header-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 10px;
-    flex-shrink: 0;
-}
-.pv-title-wrap {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    min-width: 0;
+.pv-panel input:not([type="checkbox"]):not([type="range"]),
+.pv-panel select,
+.pv-panel textarea {
+    font-size: 16px;
 }
 .pv-title {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--foreground);
 }
 .pv-subtitle {
-    font-size: 12px;
+    font-size: 11px;
     color: var(--muted-foreground);
 }
 .pv-actions {
@@ -7274,81 +7264,11 @@ textarea:focus-visible {
     flex-wrap: wrap;
     gap: 8px;
 }
-.pv-banner {
-    background: var(--primary-soft);
-    border: 1px solid var(--card-border);
-    border-radius: var(--radius-lg);
-    padding: 10px 12px;
+.pv-search-slot {
     flex-shrink: 0;
 }
-.pv-banner-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-}
-.pv-banner-text {
-    flex: 1 1 260px;
-    font-size: 12px;
-    line-height: 1.6;
-    color: var(--foreground);
-}
-.pv-text-btn {
-    min-height: 40px;
-    padding: 0 10px;
-    border: none;
-    background: transparent;
-    color: var(--primary);
-    font-size: 12px;
-    font-weight: 600;
-    border-radius: var(--radius-md);
-    cursor: pointer;
-    white-space: nowrap;
-}
-.pv-text-btn:hover {
-    background: var(--hover);
-}
-.pv-usage-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
-    margin-top: 10px;
-}
-.pv-usage-card {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 10px;
-    border-radius: var(--radius-md);
-    background: var(--card);
-    border: 1px solid var(--border);
-    min-width: 0;
-    overflow-x: auto;
-}
-.pv-usage-title {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--foreground);
-}
-.pv-code {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--muted-foreground);
-    white-space: nowrap;
-    overflow-x: auto;
-    display: block;
-}
-.pv-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    flex-shrink: 0;
-}
-.pv-search {
-    flex: 1 1 200px;
-    min-width: 160px;
+.pv-search-slot:empty {
+    display: none;
 }
 .pv-body {
     flex: 1 1 auto;
@@ -7408,23 +7328,24 @@ textarea:focus-visible {
 }
 .pv-scroll {
     overflow-y: auto;
-    padding: 12px;
+    padding: 10px;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
 }
 .pv-group-card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
-    overflow: hidden;
+    overflow: visible;
     flex-shrink: 0;
+    position: relative;
 }
 .pv-group-head {
     width: 100%;
     min-height: 40px;
-    padding: 10px 14px;
+    padding: 8px 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -7434,6 +7355,10 @@ textarea:focus-visible {
     background: transparent;
     cursor: pointer;
     text-align: left;
+}
+.pv-group-card > .pv-group-head:first-child {
+    border-top-left-radius: var(--radius-lg);
+    border-top-right-radius: var(--radius-lg);
 }
 .pv-group-head:hover {
     background: var(--hover);
@@ -7453,7 +7378,7 @@ textarea:focus-visible {
     grid-template-areas: "info control reset";
     align-items: center;
     gap: 12px 20px;
-    padding: 12px 14px;
+    padding: 10px 14px;
     border-bottom: 1px solid var(--card-border);
 }
 .pv-var-row:last-child {
@@ -7464,7 +7389,7 @@ textarea:focus-visible {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
 }
 .pv-var-label-row {
     display: flex;
@@ -7502,6 +7427,9 @@ textarea:focus-visible {
 .pv-var-control {
     grid-area: control;
     min-width: 0;
+}
+.pv-var-control .ag-switch-row {
+    justify-content: flex-start;
 }
 .pv-var-reset {
     grid-area: reset;
@@ -7572,7 +7500,7 @@ textarea:focus-visible {
     gap: 6px;
 }
 .pv-chip {
-    min-height: 40px;
+    min-height: 32px;
     padding: 0 10px;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
@@ -7590,14 +7518,129 @@ textarea:focus-visible {
     color: var(--primary);
     border-color: var(--primary);
 }
+
+/* Multi-select dropdown */
+.pv-ms {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+.pv-ms-trigger {
+    width: 100%;
+    min-height: 40px;
+    padding: 6px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--content);
+    color: var(--foreground);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+.pv-ms-trigger:hover {
+    border-color: var(--border-strong);
+    background: var(--hover);
+}
+.pv-ms-value {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pv-ms-placeholder {
+    color: var(--subtle-foreground);
+}
+.pv-ms-arrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+}
+.pv-ms-count {
+    font-size: 11px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-variant-numeric: tabular-nums;
+}
+.pv-ms-menu {
+    position: absolute;
+    top: calc(100% - 4px);
+    left: 0;
+    right: 0;
+    z-index: 60;
+    max-height: 240px;
+    overflow-y: auto;
+    padding: 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--card);
+    box-shadow: var(--shadow-md);
+}
+.pv-ms-option {
+    min-height: 40px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    color: var(--foreground);
+    cursor: pointer;
+}
+.pv-ms-option:hover {
+    background: var(--hover);
+}
+.pv-ms-option input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--primary);
+    flex-shrink: 0;
+}
+.pv-ms-option-label {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.pv-ms-empty {
+    padding: 10px 8px;
+    font-size: 12px;
+    color: var(--subtle-foreground);
+}
+.pv-ms-custom-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 4px 4px;
+    border-top: 1px solid var(--card-border);
+    margin-top: 4px;
+}
+.pv-ms-custom-row input {
+    flex: 1;
+    min-width: 0;
+}
+.pv-ms-custom-tag {
+    min-height: 40px;
+}
+
 .pv-empty {
     flex: 1;
-    min-height: 200px;
+    min-height: 160px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 10px;
+    gap: 12px;
     text-align: center;
     padding: 24px 20px;
     border: 1px dashed var(--border);
@@ -7606,7 +7649,7 @@ textarea:focus-visible {
     font-size: 13px;
 }
 .pv-empty-small {
-    min-height: 120px;
+    min-height: 100px;
     border: none;
     flex: none;
 }
@@ -7615,11 +7658,6 @@ textarea:focus-visible {
     font-weight: 600;
     color: var(--foreground);
 }
-.pv-empty-desc {
-    max-width: 480px;
-    line-height: 1.6;
-    font-size: 12px;
-}
 
 /* Schema editor */
 .pv-schema {
@@ -7627,7 +7665,7 @@ textarea:focus-visible {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     overflow: hidden;
 }
 .pv-schema-body {
@@ -7648,7 +7686,7 @@ textarea:focus-visible {
 }
 .pv-schema-item {
     width: 100%;
-    min-height: 56px;
+    min-height: 52px;
     text-align: left;
     border: none;
     border-radius: var(--radius-md);
@@ -7684,25 +7722,25 @@ textarea:focus-visible {
 }
 .pv-schema-detail {
     overflow-y: auto;
-    padding: 16px;
+    padding: 12px;
     min-width: 0;
 }
 .pv-schema-form-card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
-    padding: 16px;
+    padding: 14px;
     max-width: 840px;
 }
 .pv-form-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
     gap: 8px;
 }
 .pv-form-title {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--foreground);
 }
@@ -7733,17 +7771,6 @@ textarea:focus-visible {
 .pv-mt-8 {
     margin-top: 8px;
     margin-bottom: 12px;
-}
-.pv-preview-box {
-    background: var(--content);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 12px 0;
-    overflow-x: auto;
 }
 .pv-error-banner {
     padding: 10px 12px;
@@ -7788,20 +7815,19 @@ textarea:focus-visible {
 
 @media (max-width: 767px) {
     .pv-panel {
-        padding: 6px 8px 10px;
+        padding: 4px 0 8px;
         gap: 8px;
     }
     .pv-panel button {
         min-height: 40px;
     }
-    .pv-panel input:not([type="range"]),
-    .pv-panel select,
-    .pv-panel textarea {
-        font-size: 16px;
+    .pv-panel .pv-chip {
         min-height: 40px;
     }
-    .pv-usage-grid {
-        grid-template-columns: minmax(0, 1fr);
+    .pv-panel input:not([type="checkbox"]):not([type="range"]),
+    .pv-panel select,
+    .pv-panel textarea {
+        min-height: 40px;
     }
     .pv-body {
         grid-template-columns: minmax(0, 1fr);
@@ -7832,7 +7858,7 @@ textarea:focus-visible {
     .pv-var-row {
         grid-template-columns: minmax(0, 1fr) 40px;
         grid-template-areas: "info reset" "control control";
-        padding: 12px;
+        padding: 10px 12px;
         gap: 8px 10px;
     }
     .pv-schema-body {
@@ -7845,7 +7871,7 @@ textarea:focus-visible {
         display: none !important;
     }
     .pv-schema-detail {
-        padding: 10px;
+        padding: 8px;
     }
     .pv-schema-form-card {
         padding: 12px;

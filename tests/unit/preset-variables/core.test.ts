@@ -350,3 +350,81 @@ describe('override defaults & constant usage sanity', () => {
         expect(map.p1.flag).toBe(true);
     });
 });
+
+describe('multiselect preset variables', () => {
+    const MS_DECL: PresetVariableDeclaration = {
+        name: 'pv-tags',
+        label: '标签',
+        type: 'multiselect',
+        default: ['a'],
+        options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+            { value: 'c', label: 'C' },
+        ],
+    };
+
+    it('normalizes and validates string array values and defaults', () => {
+        expect(validatePresetVariableValue(MS_DECL, ['a', 'b', 'a'])).toEqual({
+            ok: true,
+            value: ['a', 'b'],
+        });
+        expect(validatePresetVariableValue(MS_DECL, [])).toEqual({ ok: true, value: [] });
+        const rejected = validatePresetVariableValue(MS_DECL, ['a', 'z']);
+        expect(rejected.ok).toBe(false);
+
+        const customDecl: PresetVariableDeclaration = {
+            ...MS_DECL,
+            allowCustom: true,
+        };
+        expect(validatePresetVariableValue(customDecl, ['a', 'z'])).toEqual({
+            ok: true,
+            value: ['a', 'z'],
+        });
+    });
+
+    it('stores only overrides distinct from default and serializes to JSON strings for local variables', () => {
+        const overrides = normalizePresetVariableOverrides(
+            { 'pv-tags': ['a'] },
+            [MS_DECL],
+        );
+        expect(overrides).toEqual({});
+
+        const overrides2 = normalizePresetVariableOverrides(
+            { 'pv-tags': ['b', 'a'] },
+            [MS_DECL],
+        );
+        expect(overrides2).toEqual({ 'pv-tags': ['b', 'a'] });
+
+        const resolved = resolvePresetVariableValues([MS_DECL], overrides2);
+        expect(resolved['pv-tags']).toEqual(['b', 'a']);
+        expect(presetVariableValuesToLocalStrings(resolved)['pv-tags']).toBe('["b","a"]');
+
+        // Same set in different order is treated as default (no override needed):
+        expect(normalizePresetVariableOverrides({ 'pv-tags': ['a'] }, [MS_DECL])).toEqual({});
+    });
+
+    it('round-trips multiselect defaults through draft builder and persists in preset', () => {
+        const draft = declarationToDraft(MS_DECL);
+        expect(draft.defaultMulti).toEqual(['a']);
+        draft.defaultMulti = ['a', 'c'];
+        const built = buildDeclarationFromDraft(draft);
+        expect(built.ok).toBe(true);
+        if (built.ok) {
+            expect(built.declaration.type).toBe('multiselect');
+            expect(built.declaration.default).toEqual(['a', 'c']);
+        }
+
+        draft.defaultMulti = ['not-in-options'];
+        expect(buildDeclarationFromDraft(draft).ok).toBe(false);
+
+        const preset = normalizePreset({ id: 'p-ms', name: 'MS', presetVariables: [MS_DECL] });
+        expect(preset.presetVariables?.[0]).toMatchObject({
+            name: 'pv-tags',
+            type: 'multiselect',
+            default: ['a'],
+        });
+        const exported = exportPreset(preset) as { preset: { presetVariables: PresetVariableDeclaration[] } };
+        expect(exported.preset.presetVariables[0].type).toBe('multiselect');
+    });
+});

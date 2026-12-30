@@ -12,10 +12,30 @@ export const PRESET_VARIABLE_NAME_PATTERN = /^[a-zA-Z](?:[a-zA-Z0-9_-]{0,62}[a-z
 const PRESET_VARIABLE_TYPES = new Set<PresetVariableType>([
     'boolean',
     'select',
+    'multiselect',
     'number',
     'text',
     'textarea',
 ]);
+
+/** Value equality (string arrays compared order-insensitively for default delta detection). */
+export function isEqualPresetVariableValue(
+    a: PresetVariableValue,
+    b: PresetVariableValue,
+): boolean {
+    if (Array.isArray(a) || Array.isArray(b)) {
+        if (!Array.isArray(a) || !Array.isArray(b)) {
+            return false;
+        }
+        if (a.length !== b.length) {
+            return false;
+        }
+        const sa = [...a].sort();
+        const sb = [...b].sort();
+        return sa.every((v, i) => v === sb[i]);
+    }
+    return Object.is(a, b);
+}
 
 const VARIABLE_JSON_VFS_PATHS = new Set([
     '/state/variables.json',
@@ -180,6 +200,32 @@ export function normalizePresetVariableDeclaration(
             def = options[0].value;
         }
         decl.default = def;
+    } else if (type === 'multiselect') {
+        const options = normalizeOptions(raw.options);
+        if (options.length > 0) {
+            decl.options = options;
+        }
+        const allowCustom = raw.allowCustom === true;
+        if (allowCustom) {
+            decl.allowCustom = true;
+        }
+        const rawDefaults = Array.isArray(raw.default)
+            ? raw.default
+            : raw.default === undefined || raw.default === null || raw.default === ''
+                ? []
+                : [String(raw.default)];
+        const def: string[] = [];
+        for (const item of rawDefaults) {
+            const s = String(item);
+            if (!s || def.includes(s)) {
+                continue;
+            }
+            if (!allowCustom && options.length > 0 && !options.some((o) => o.value === s)) {
+                continue;
+            }
+            def.push(s);
+        }
+        decl.default = def;
     } else {
         const maxLengthRaw = toFiniteNumber(raw.maxLength);
         if (maxLengthRaw !== undefined && maxLengthRaw > 0) {
@@ -266,6 +312,25 @@ export function validatePresetVariableValue(
         }
         return { ok: true, value: text };
     }
+    if (decl.type === 'multiselect') {
+        const rawItems = Array.isArray(raw)
+            ? raw
+            : raw === undefined || raw === null || raw === ''
+                ? []
+                : [raw];
+        const options = decl.options ?? [];
+        const clean: string[] = [];
+        for (const item of rawItems) {
+            if (typeof item !== 'string' || item.length === 0 || clean.includes(item)) {
+                continue;
+            }
+            if (!decl.allowCustom && options.length > 0 && !options.some((o) => o.value === item)) {
+                return { ok: false, error: `多选值 "${item}" 不在预设选项中。` };
+            }
+            clean.push(item);
+        }
+        return { ok: true, value: clean };
+    }
     if (decl.maxLength !== undefined && text.length > decl.maxLength) {
         return { ok: false, error: `长度不能超过 ${decl.maxLength} 个字符。` };
     }
@@ -294,12 +359,15 @@ export function normalizePresetVariableOverrides(
     if (!declarations) {
         const out: PresetVariableOverrides = {};
         for (const [key, val] of Object.entries(raw)) {
-            if (
-                isValidPresetVariableName(key)
-                && (typeof val === 'string' || typeof val === 'boolean' || typeof val === 'number')
-                && !(typeof val === 'number' && !Number.isFinite(val))
-            ) {
+            if (!isValidPresetVariableName(key)) {
+                continue;
+            }
+            if (typeof val === 'string' || typeof val === 'boolean') {
                 out[key] = val;
+            } else if (typeof val === 'number' && Number.isFinite(val)) {
+                out[key] = val;
+            } else if (Array.isArray(val)) {
+                out[key] = val.filter((v): v is string => typeof v === 'string');
             }
         }
         return out;
@@ -311,7 +379,7 @@ export function normalizePresetVariableOverrides(
             continue;
         }
         const validated = validatePresetVariableValue(decl, raw[decl.name]);
-        if (validated.ok && validated.value !== decl.default) {
+        if (validated.ok && !isEqualPresetVariableValue(validated.value, decl.default)) {
             out[decl.name] = validated.value;
         }
     }
@@ -336,7 +404,7 @@ export function resolvePresetVariableValues(
                 continue;
             }
         }
-        out[decl.name] = decl.default;
+        out[decl.name] = Array.isArray(decl.default) ? [...decl.default] : decl.default;
     }
     return out;
 }
@@ -347,7 +415,11 @@ export function presetVariableValuesToLocalStrings(
 ): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [key, value] of Object.entries(values)) {
-        out[key] = typeof value === 'string' ? value : String(value);
+        out[key] = Array.isArray(value)
+            ? JSON.stringify(value)
+            : typeof value === 'string'
+                ? value
+                : String(value);
     }
     return out;
 }

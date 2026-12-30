@@ -7,9 +7,10 @@
  * Agentic `vars` / pre/post hook payloads) and removed afterwards.
  */
 
-export type PresetVariableType = 'boolean' | 'select' | 'number' | 'text' | 'textarea';
+export type PresetVariableType = 'boolean' | 'select' | 'multiselect' | 'number' | 'text' | 'textarea';
 
-export type PresetVariableValue = boolean | number | string;
+/** Effective value for a preset variable; `multiselect` values are string arrays. */
+export type PresetVariableValue = boolean | number | string | string[];
 
 export interface PresetVariableOption {
     value: string;

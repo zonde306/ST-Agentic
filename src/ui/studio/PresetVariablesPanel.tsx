@@ -4,6 +4,7 @@ import {
     buildDeclarationFromDraft,
     buildPresetVariablePatchPayload,
     declarationToDraft,
+    isEqualPresetVariableValue,
     normalizePresetVariableDeclarations,
     normalizePresetVariableOverrides,
     resolvePresetVariableValues,
@@ -12,6 +13,7 @@ import {
 } from '@/core/preset-variables';
 import type {
     PresetVariableDeclaration,
+    PresetVariableOption,
     PresetVariableOverrides,
     PresetVariableType,
     PresetVariableValue,
@@ -19,8 +21,9 @@ import type {
 import {
     Badge,
     Button,
+    CollapsibleSearchBar,
     FormField,
-    SegmentedControl,
+    SearchToggleButton,
     SelectInput,
     ShadowModal,
     TextAreaInput,
@@ -29,9 +32,11 @@ import {
 } from '@/ui/components';
 import {
     IconArrowLeft,
+    IconChevronDown,
     IconCopy,
     IconDownload,
     IconEdit,
+    IconExport,
     IconImport,
     IconPlus,
     IconRefresh,
@@ -48,12 +53,21 @@ const ALL_GROUPS_KEY = '__all__';
 const TYPE_LABELS: Record<PresetVariableType, string> = {
     boolean: '开关',
     select: '单选',
+    multiselect: '多选',
     number: '数字',
     text: '文本',
     textarea: '多行文本',
 };
 
-type FilterKind = 'all' | 'modified' | 'sameName';
+const TYPE_ORDER: PresetVariableType[] = [
+    'boolean',
+    'select',
+    'multiselect',
+    'number',
+    'text',
+    'textarea',
+];
+
 type ExportKind = 'patch-decl' | 'patch-both' | 'values-only' | 'agentic-preset';
 
 function groupKeyOf(decl: PresetVariableDeclaration): string {
@@ -71,6 +85,14 @@ function formatDefaultLabel(decl: PresetVariableDeclaration): string {
     if (decl.type === 'select') {
         const found = decl.options?.find((o) => o.value === decl.default);
         return found ? found.label : String(decl.default);
+    }
+    if (decl.type === 'multiselect') {
+        const arr = Array.isArray(decl.default) ? decl.default : [];
+        if (arr.length === 0) {
+            return t('（空）');
+        }
+        const labels = arr.map((v) => decl.options?.find((o) => o.value === v)?.label ?? v);
+        return labels.join('、');
     }
     if (decl.type === 'number') {
         return `${String(decl.default)}${decl.unit ? ` ${decl.unit}` : ''}`;
@@ -198,14 +220,6 @@ function TextValueControl({
         onCommit(checked.value as string);
     };
 
-    const revertOnBlur = () => {
-        const checked = validatePresetVariableValue(decl, draft);
-        if (!checked.ok) {
-            setDraft(value);
-            setError('');
-        }
-    };
-
     return (
         <div class="pv-text-control">
             {multiline ? (
@@ -215,7 +229,6 @@ function TextValueControl({
                     ariaLabel={decl.label}
                     onInput={handleInput}
                     onChange={handleInput}
-                    className="pv-textarea"
                 />
             ) : (
                 <input
@@ -224,10 +237,164 @@ function TextValueControl({
                     value={draft}
                     aria-label={decl.label}
                     onInput={(e) => handleInput(e.currentTarget.value)}
-                    onBlur={revertOnBlur}
+                    onBlur={() => {
+                        const checked = validatePresetVariableValue(decl, draft);
+                        if (!checked.ok) {
+                            setDraft(value);
+                            setError('');
+                        }
+                    }}
                 />
             )}
             {error ? <div class="pv-control-hint pv-error-text">{error}</div> : null}
+        </div>
+    );
+}
+
+function MultiSelectDropdown({
+    value,
+    options,
+    allowCustom = false,
+    ariaLabel,
+    onChange,
+}: {
+    value: string[];
+    options: readonly PresetVariableOption[];
+    allowCustom?: boolean;
+    ariaLabel: string;
+    onChange: (next: string[]) => void;
+}) {
+    const [open, setOpen] = useState(false);
+    const [customDraft, setCustomDraft] = useState('');
+    const rootRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        if (!open) {
+            return;
+        }
+        const onPointerDown = (event: PointerEvent) => {
+            const root = rootRef.current;
+            if (!root) {
+                return;
+            }
+            const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+            if (!path.includes(root) && !root.contains(event.target as Node | null)) {
+                setOpen(false);
+            }
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape' && !event.defaultPrevented) {
+                event.preventDefault();
+                event.stopPropagation();
+                setOpen(false);
+            }
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('keydown', onKeyDown, true);
+        return () => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('keydown', onKeyDown, true);
+        };
+    }, [open]);
+
+    const selectedLabels = value.map((v) => options.find((o) => o.value === v)?.label ?? v);
+    const customValues = value.filter((v) => !options.some((o) => o.value === v));
+
+    const toggleOption = (optValue: string) => {
+        if (value.includes(optValue)) {
+            onChange(value.filter((v) => v !== optValue));
+        } else {
+            onChange([...value, optValue]);
+        }
+    };
+
+    const addCustomValue = () => {
+        const s = customDraft.trim();
+        if (!s || value.includes(s)) {
+            return;
+        }
+        onChange([...value, s]);
+        setCustomDraft('');
+    };
+
+    return (
+        <div class="pv-ms" ref={rootRef}>
+            <button
+                type="button"
+                class="pv-ms-trigger"
+                aria-expanded={open}
+                aria-haspopup="listbox"
+                aria-label={ariaLabel}
+                onClick={() => setOpen((v) => !v)}
+            >
+                <span class={value.length > 0 ? 'pv-ms-value' : 'pv-ms-value pv-ms-placeholder'}>
+                    {value.length > 0 ? selectedLabels.join('、') : t('请选择（可多选）')}
+                </span>
+                <span class="pv-ms-arrow">
+                    {value.length > 0 ? (
+                        <span class="pv-ms-count">{value.length}</span>
+                    ) : null}
+                    <IconChevronDown size={15} />
+                </span>
+            </button>
+            {open ? (
+                <div class="pv-ms-menu ag-thin-scroll" role="listbox" aria-multiselectable="true" aria-label={ariaLabel}>
+                    {options.length === 0 && !allowCustom ? (
+                        <div class="pv-ms-empty">{t('暂无可选项')}</div>
+                    ) : (
+                        options.map((opt) => (
+                            <label key={opt.value} class="pv-ms-option">
+                                <input
+                                    type="checkbox"
+                                    checked={value.includes(opt.value)}
+                                    onChange={() => toggleOption(opt.value)}
+                                />
+                                <span class="pv-ms-option-label">{opt.label}</span>
+                            </label>
+                        ))
+                    )}
+                    {allowCustom ? (
+                        <div class="pv-ms-custom-row">
+                            <input
+                                type="text"
+                                class="ag-input"
+                                value={customDraft}
+                                placeholder={t('自定义值')}
+                                aria-label={t('添加自定义多选值')}
+                                onInput={(e) => setCustomDraft(e.currentTarget.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        addCustomValue();
+                                    }
+                                }}
+                            />
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={addCustomValue}
+                            >
+                                {t('添加')}
+                            </Button>
+                        </div>
+                    ) : null}
+                </div>
+            ) : null}
+            {customValues.length > 0 ? (
+                <div class="pv-chip-row">
+                    {customValues.map((cv) => (
+                        <button
+                            key={cv}
+                            type="button"
+                            class="pv-chip pv-ms-custom-tag"
+                            title={t('移除自定义值 {value}', { value: cv })}
+                            onClick={() => onChange(value.filter((v) => v !== cv))}
+                        >
+                            {cv} ×
+                        </button>
+                    ))}
+                </div>
+            ) : null}
         </div>
     );
 }
@@ -252,8 +419,7 @@ export function PresetVariablesPanel({
     const [mode, setMode] = useState<'list' | 'schema'>('list');
     const [selectedGroup, setSelectedGroup] = useState<string>(ALL_GROUPS_KEY);
     const [search, setSearch] = useState('');
-    const [filter, setFilter] = useState<FilterKind>('all');
-    const [usageOpen, setUsageOpen] = useState(false);
+    const [searchOpen, setSearchOpen] = useState(false);
     const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
     const [exportOpen, setExportOpen] = useState(false);
     const [exportKind, setExportKind] = useState<ExportKind>('patch-decl');
@@ -265,13 +431,11 @@ export function PresetVariablesPanel({
     const [mobileSchemaPane, setMobileSchemaPane] = useState<'list' | 'detail'>('list');
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-    // Same-name local chat variable hints (read-only snapshot, refreshed periodically).
     const [chatVars, setChatVars] = useState<Record<string, unknown>>({});
     useEffect(() => {
         const refresh = () => {
             try {
-                const next = store.services.readChatVariables?.() ?? {};
-                setChatVars(next);
+                setChatVars(store.services.readChatVariables?.() ?? {});
             } catch {
                 setChatVars({});
             }
@@ -287,10 +451,15 @@ export function PresetVariablesPanel({
         [decls, overrides],
     );
     const modifiedCount = modifiedNames.size;
-    const sameNameCount = useMemo(
-        () => decls.filter((d) => sameNameSet.has(d.name)).length,
-        [decls, sameNameSet],
-    );
+
+    const handleToggleSearch = () => {
+        if (searchOpen || search.length > 0) {
+            setSearch('');
+            setSearchOpen(false);
+        } else {
+            setSearchOpen(true);
+        }
+    };
 
     const commitOverrides = (next: PresetVariableOverrides): void => {
         void store.updateSettings((prev) => ({
@@ -308,7 +477,7 @@ export function PresetVariablesPanel({
             return;
         }
         const next: PresetVariableOverrides = { ...overrides };
-        if (checked.value === decl.default) {
+        if (isEqualPresetVariableValue(checked.value, decl.default)) {
             delete next[decl.name];
         } else {
             next[decl.name] = checked.value;
@@ -356,29 +525,17 @@ export function PresetVariablesPanel({
             if (selectedGroup !== ALL_GROUPS_KEY && groupKeyOf(d) !== selectedGroup) {
                 return false;
             }
-            if (filter === 'modified' && !modifiedNames.has(d.name)) {
+            if (q && !`${d.label} ${d.name} ${d.description ?? ''}`.toLowerCase().includes(q)) {
                 return false;
-            }
-            if (filter === 'sameName' && !sameNameSet.has(d.name)) {
-                return false;
-            }
-            if (q) {
-                const hay = `${d.label} ${d.name} ${d.description ?? ''}`.toLowerCase();
-                if (!hay.includes(q)) {
-                    return false;
-                }
             }
             return true;
         });
-    }, [decls, selectedGroup, filter, search, modifiedNames, sameNameSet]);
+    }, [decls, selectedGroup, search]);
 
     const visibleGroups = useMemo(
         () => groupList.filter((g) => filteredDecls.some((d) => groupKeyOf(d) === g)),
         [groupList, filteredDecls],
     );
-
-    const sampleBool = decls.find((d) => d.type === 'boolean')?.name ?? 'my_flag';
-    const sampleVar = decls.find((d) => d.type !== 'boolean')?.name ?? 'my_var';
 
     const renderControl = (decl: PresetVariableDeclaration) => {
         const current = values[decl.name];
@@ -386,8 +543,18 @@ export function PresetVariablesPanel({
             return (
                 <ToggleSwitch
                     checked={current === true}
-                    label={current === true ? t('开启') : t('关闭')}
                     onChange={(v) => setValue(decl, v)}
+                />
+            );
+        }
+        if (decl.type === 'multiselect') {
+            return (
+                <MultiSelectDropdown
+                    value={Array.isArray(current) ? current : []}
+                    options={decl.options ?? []}
+                    allowCustom={decl.allowCustom}
+                    ariaLabel={decl.label}
+                    onChange={(next) => setValue(decl, next)}
                 />
             );
         }
@@ -486,7 +653,7 @@ export function PresetVariablesPanel({
             name: 'tmp_var',
             label: 'tmp',
             type: nextType,
-            default: nextType === 'boolean' ? true : nextType === 'number' ? 0 : '',
+            default: nextType === 'boolean' ? true : nextType === 'number' ? 0 : nextType === 'multiselect' ? [] : '',
         });
         setDraft({
             ...base,
@@ -495,10 +662,7 @@ export function PresetVariablesPanel({
             group: draft.group,
             description: draft.description,
             defaultBool: nextType === 'boolean' ? draft.defaultBool : true,
-            defaultStr:
-                nextType === 'select'
-                    ? (draft.defaultStr || draft.options[0]?.value || '')
-                    : draft.defaultStr,
+            defaultStr: nextType === 'select' ? (draft.defaultStr || draft.options[0]?.value || '') : '',
         });
         setSchemaError('');
     };
@@ -547,15 +711,15 @@ export function PresetVariablesPanel({
         setDraft(declarationToDraft(saved));
         setEditingOriginalName(saved.name);
         setSchemaError('');
-        store.pushToast(t('已保存变量声明：{name}', { name: saved.label }), 'success');
+        store.pushToast(t('已保存变量定义：{name}', { name: saved.label }), 'success');
     };
 
     const handleDeleteDecl = (name: string) => {
         const target = decls.find((d) => d.name === name);
         store.openModal({
             kind: 'confirm',
-            title: t('删除变量声明确认'),
-            message: t('确定删除声明「{name}」吗？本机保存的对应当前值也会一并移除。', {
+            title: t('删除变量定义确认'),
+            message: t('确定删除变量定义「{name}」吗？本机保存的对应当前值也会一并移除。', {
                 name: target?.label ?? name,
             }),
             confirmLabel: t('确认删除'),
@@ -589,7 +753,7 @@ export function PresetVariablesPanel({
                     setEditingOriginalName(null);
                     setMobileSchemaPane('list');
                 }
-                store.pushToast(t('已删除变量声明：{name}', { name }), 'warning');
+                store.pushToast(t('已删除变量定义：{name}', { name }), 'warning');
             },
         });
     };
@@ -612,7 +776,7 @@ export function PresetVariablesPanel({
         const imported = normalizePresetVariableDeclarations(rawList);
         if (imported.length === 0) {
             store.pushToast(
-                t('未找到有效的 presetVariables 声明（支持 { extensions: { presetVariables: [...] } } 或数组）'),
+                t('未找到有效的预设变量定义（支持 { extensions: { presetVariables: [...] } } 或数组）'),
                 'error',
             );
             return;
@@ -655,10 +819,8 @@ export function PresetVariablesPanel({
         });
         setDraft(null);
         setEditingOriginalName(null);
-        store.pushToast(t('已导入 {count} 项变量声明', { count: imported.length }), 'success');
+        store.pushToast(t('已导入 {count} 项变量定义', { count: imported.length }), 'success');
     };
-
-    // ----- Export JSON -----
 
     const exportPayload = useMemo(() => {
         if (exportKind === 'agentic-preset') {
@@ -699,38 +861,51 @@ export function PresetVariablesPanel({
         <div class="pv-panel">
             {mode === 'list' ? (
                 <>
-                    <div class="pv-header-bar">
-                        <div class="pv-title-wrap">
-                            <span class="pv-title">{activePreset.name}</span>
-                            <span class="pv-subtitle">
-                                {decls.length > 0
-                                    ? t('{count} 项声明 · 当前值仅保存在本机', { count: decls.length })
-                                    : t('为现代预设的开关与选项提供统一设置面板')}
-                            </span>
-                            {modifiedCount > 0 ? (
-                                <Badge tone="primary">{t('已修改 {count} 项', { count: modifiedCount })}</Badge>
-                            ) : null}
+                    <div
+                        class="ag-row-wrap pv-compact-bar"
+                        style={{
+                            justifyContent: 'space-between',
+                            padding: '10px 12px',
+                            borderRadius: '10px',
+                            border: '1px solid var(--border)',
+                            background: 'var(--content)',
+                            flexShrink: 0,
+                        }}
+                    >
+                        <div class="ag-stack-v" style={{ gap: '4px', flex: '1 1 200px' }}>
+                            <div class="ag-row-wrap" style={{ alignItems: 'center' }}>
+                                <Badge tone="primary">{t('预设变量')}</Badge>
+                                {modifiedCount > 0 ? (
+                                    <Badge tone="warning">
+                                        {t('已修改 {count} 项', { count: modifiedCount })}
+                                    </Badge>
+                                ) : null}
+                                <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
+                                    {t('当前值仅保存在本机，不随预设导出')}
+                                </span>
+                            </div>
                         </div>
-                        <div class="pv-actions">
+
+                        <div class="ag-row-wrap" style={{ alignItems: 'center', gap: '8px' }}>
+                            {decls.length > 0 ? (
+                                <SearchToggleButton
+                                    expanded={searchOpen || search.length > 0}
+                                    hasQuery={search.length > 0}
+                                    ariaLabel={t('搜索预设变量')}
+                                    onToggle={handleToggleSearch}
+                                />
+                            ) : null}
                             <Button
-                                variant="secondary"
                                 size="sm"
+                                variant="secondary"
                                 icon={<IconEdit size={14} />}
                                 onClick={openSchemaMode}
                             >
-                                {t('声明变量')}
+                                {t('定义变量')}
                             </Button>
                             <Button
-                                variant="secondary"
                                 size="sm"
-                                icon={<IconDownload size={14} />}
-                                onClick={() => setExportOpen(true)}
-                            >
-                                {t('导出')}
-                            </Button>
-                            <Button
                                 variant="secondary"
-                                size="sm"
                                 icon={<IconRefresh size={14} />}
                                 disabled={modifiedCount === 0}
                                 onClick={requestResetAll}
@@ -740,50 +915,9 @@ export function PresetVariablesPanel({
                         </div>
                     </div>
 
-                    <div class="pv-banner">
-                        <div class="pv-banner-row">
-                            <div class="pv-banner-text">
-                                {t(
-                                    '临时变量：构建与提示词处理阶段写入变量系统，结束后自动删除（撞名时恢复原值）。当前值不随预设导出。',
-                                )}
-                            </div>
-                            <button
-                                type="button"
-                                class="pv-text-btn"
-                                onClick={() => setUsageOpen((v) => !v)}
-                            >
-                                {usageOpen ? t('收起读取说明') : t('模板中如何读取')}
-                            </button>
-                        </div>
-                        {usageOpen ? (
-                            <div class="pv-usage-grid">
-                                <div class="pv-usage-card">
-                                    <div class="pv-usage-title">{t('ST 原生宏（if / getvar）')}</div>
-                                    <code class="pv-code">{`{{if .${sampleBool}}}…{{/if}}`}</code>
-                                    <code class="pv-code">{`{{getvar::${sampleVar}}}`}</code>
-                                </div>
-                                <div class="pv-usage-card">
-                                    <div class="pv-usage-title">ST-Prompt-Template EJS</div>
-                                    <code class="pv-code">{`<%_ if (getvar('${sampleBool}', { scope: 'local' })) { _%>`}</code>
-                                    <code class="pv-code">{`<%= getvar('${sampleVar}', { scope: 'local' }) %>`}</code>
-                                </div>
-                                <div class="pv-usage-card">
-                                    <div class="pv-usage-title">{t('Agentic 预处理 / 后处理')}</div>
-                                    <code class="pv-code">{`payload.meta.vars['${sampleVar}']`}</code>
-                                    <code class="pv-code">{`await ctx.vars.get('${sampleVar}')`}</code>
-                                </div>
-                            </div>
-                        ) : null}
-                    </div>
-
                     {decls.length === 0 ? (
                         <div class="pv-empty">
-                            <div class="pv-empty-title">{t('当前预设尚未声明预设变量')}</div>
-                            <div class="pv-empty-desc">
-                                {t(
-                                    '可声明开关、单选、数字与文本变量替代散落的 setvar 开关；也可通过「导入声明」加载 ST 原生预设中的 extensions.presetVariables。',
-                                )}
-                            </div>
+                            <div class="pv-empty-title">{t('暂无预设变量')}</div>
                             <div class="pv-actions">
                                 <Button
                                     variant="primary"
@@ -794,7 +928,7 @@ export function PresetVariablesPanel({
                                         openCreateDraft();
                                     }}
                                 >
-                                    {t('新建变量声明')}
+                                    {t('新建变量')}
                                 </Button>
                                 <Button
                                     variant="secondary"
@@ -802,39 +936,25 @@ export function PresetVariablesPanel({
                                     icon={<IconImport size={14} />}
                                     onClick={() => {
                                         setMode('schema');
-                                        fileInputRef.current?.click();
+                                        setMobileSchemaPane('list');
+                                        requestAnimationFrame(() => fileInputRef.current?.click());
                                     }}
                                 >
-                                    {t('导入声明')}
+                                    {t('导入定义')}
                                 </Button>
                             </div>
                         </div>
                     ) : (
                         <>
-                            <div class="pv-toolbar">
-                                <div class="pv-search">
-                                    <TextInput
-                                        value={search}
-                                        placeholder={t('搜索名称、变量名或说明…')}
-                                        ariaLabel={t('搜索预设变量')}
-                                        onInput={setSearch}
-                                    />
-                                </div>
-                                <SegmentedControl
-                                    value={filter}
-                                    options={[
-                                        { value: 'all', label: t('全部') },
-                                        {
-                                            value: 'modified',
-                                            label: t('已修改 ({count})', { count: modifiedCount }),
-                                        },
-                                        {
-                                            value: 'sameName',
-                                            label: t('同名提示 ({count})', { count: sameNameCount }),
-                                        },
-                                    ]}
-                                    onChange={(v) => setFilter(v as FilterKind)}
-                                    ariaLabel={t('筛选预设变量')}
+                            <div class="pv-search-slot">
+                                <CollapsibleSearchBar
+                                    value={search}
+                                    onChange={setSearch}
+                                    expanded={searchOpen}
+                                    onExpandedChange={setSearchOpen}
+                                    hideToggle
+                                    ariaLabel={t('搜索预设变量')}
+                                    placeholder={t('搜索名称或变量名…')}
                                 />
                             </div>
 
@@ -881,7 +1001,7 @@ export function PresetVariablesPanel({
                                 <div class="pv-scroll ag-thin-scroll">
                                     {visibleGroups.length === 0 ? (
                                         <div class="pv-empty pv-empty-small">
-                                            {t('没有符合当前筛选条件的变量。')}
+                                            {t('没有匹配的变量。')}
                                         </div>
                                     ) : (
                                         visibleGroups.map((g) => {
@@ -891,7 +1011,7 @@ export function PresetVariablesPanel({
                                             const gMod = items.filter((d) =>
                                                 modifiedNames.has(d.name),
                                             ).length;
-                                            const collapsed = Boolean(collapsedGroups[g]) && filter === 'all' && !search.trim();
+                                            const collapsed = Boolean(collapsedGroups[g]);
                                             return (
                                                 <div key={g} class="pv-group-card">
                                                     <button
@@ -946,9 +1066,7 @@ export function PresetVariablesPanel({
                                                                           ) : null}
                                                                           {collided ? (
                                                                               <div class="pv-var-collide-hint">
-                                                                                  {t(
-                                                                                      '当前聊天已有同名变量，构建结束后会自动恢复原同名值。',
-                                                                                  )}
+                                                                                  {t('构建结束后恢复原同名值。')}
                                                                               </div>
                                                                           ) : null}
                                                                       </div>
@@ -981,8 +1099,18 @@ export function PresetVariablesPanel({
                 </>
             ) : (
                 <div class="pv-schema">
-                    <div class="pv-header-bar">
-                        <div class="pv-title-wrap">
+                    <div
+                        class="ag-row-wrap pv-compact-bar"
+                        style={{
+                            justifyContent: 'space-between',
+                            padding: '10px 12px',
+                            borderRadius: '10px',
+                            border: '1px solid var(--border)',
+                            background: 'var(--content)',
+                            flexShrink: 0,
+                        }}
+                    >
+                        <div class="ag-row-wrap" style={{ alignItems: 'center', gap: '8px' }}>
                             {isMobile && mobileSchemaPane === 'detail' ? (
                                 <Button
                                     variant="ghost"
@@ -1001,19 +1129,25 @@ export function PresetVariablesPanel({
                             >
                                 {t('返回设置')}
                             </Button>
-                            <span class="pv-title">{t('声明预设变量')}</span>
-                            <span class="pv-subtitle">
-                                {t('{count} 项 · 写入 preset.presetVariables', { count: decls.length })}
-                            </span>
+                            <span class="pv-title">{t('定义变量')}</span>
+                            <span class="pv-subtitle">{t('随预设导出的预设变量定义')}</span>
                         </div>
-                        <div class="pv-actions">
+                        <div class="ag-row-wrap" style={{ alignItems: 'center', gap: '8px' }}>
                             <Button
                                 variant="secondary"
                                 size="sm"
                                 icon={<IconImport size={14} />}
                                 onClick={() => fileInputRef.current?.click()}
                             >
-                                {t('导入声明')}
+                                {t('导入')}
+                            </Button>
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<IconExport size={14} />}
+                                onClick={() => setExportOpen(true)}
+                            >
+                                {t('导出')}
                             </Button>
                             <Button
                                 variant="primary"
@@ -1031,7 +1165,7 @@ export function PresetVariablesPanel({
                             class={`pv-schema-list ag-thin-scroll${isMobile && mobileSchemaPane === 'detail' ? ' pv-hidden-mobile' : ''}`}
                         >
                             {decls.length === 0 ? (
-                                <div class="pv-empty pv-empty-small">{t('暂无声明')}</div>
+                                <div class="pv-empty pv-empty-small">{t('暂无定义')}</div>
                             ) : (
                                 decls.map((d) => {
                                     const active = editingOriginalName === d.name;
@@ -1061,7 +1195,7 @@ export function PresetVariablesPanel({
                             <div class="pv-schema-detail ag-thin-scroll">
                                 <div class="pv-schema-form-card">
                                     <div class="pv-form-head">
-                                        <span class="pv-form-title">{t('编辑变量声明')}</span>
+                                        <span class="pv-form-title">{t('编辑变量定义')}</span>
                                         <Badge tone="success">{t('随预设导出')}</Badge>
                                     </div>
 
@@ -1069,33 +1203,24 @@ export function PresetVariablesPanel({
                                         <FormField
                                             label={t('变量名')}
                                             required
-                                            hint={t(
-                                                '实际写入的 ST local variable 名，不自动加前缀；构建结束后删除。',
-                                            )}
+                                            hint={t('写入 ST local 变量，不自动加前缀，构建结束后删除。')}
                                         >
                                             <TextInput
                                                 value={draft.name}
                                                 placeholder="ta-player-autowrite"
-                                                onInput={(v) =>
-                                                    setDraft({ ...draft, name: v })
-                                                }
+                                                onInput={(v) => setDraft({ ...draft, name: v })}
                                             />
                                         </FormField>
                                         <FormField label={t('显示名称')} required>
                                             <TextInput
                                                 value={draft.label}
-                                                placeholder={t('显示名称')}
-                                                onInput={(v) =>
-                                                    setDraft({ ...draft, label: v })
-                                                }
+                                                onInput={(v) => setDraft({ ...draft, label: v })}
                                             />
                                         </FormField>
                                         <FormField label={t('变量类型')}>
                                             <SelectInput
                                                 value={draft.type}
-                                                options={(
-                                                    ['boolean', 'select', 'number', 'text', 'textarea'] as PresetVariableType[]
-                                                ).map((tp) => ({
+                                                options={TYPE_ORDER.map((tp) => ({
                                                     value: tp,
                                                     label: t(TYPE_LABELS[tp]),
                                                 }))}
@@ -1104,16 +1229,11 @@ export function PresetVariablesPanel({
                                                 }
                                             />
                                         </FormField>
-                                        <FormField
-                                            label={t('所属分组')}
-                                            hint={t('输入分组名称（留空归入「未分组」）')}
-                                        >
+                                        <FormField label={t('所属分组')} hint={t('留空归入未分组')}>
                                             <TextInput
                                                 value={draft.group}
                                                 placeholder={t('核心开关')}
-                                                onInput={(v) =>
-                                                    setDraft({ ...draft, group: v })
-                                                }
+                                                onInput={(v) => setDraft({ ...draft, group: v })}
                                             />
                                         </FormField>
                                     </div>
@@ -1127,10 +1247,7 @@ export function PresetVariablesPanel({
                                                     { value: 'false', label: t('关闭 (false)') },
                                                 ]}
                                                 onChange={(v) =>
-                                                    setDraft({
-                                                        ...draft,
-                                                        defaultBool: v === 'true',
-                                                    })
+                                                    setDraft({ ...draft, defaultBool: v === 'true' })
                                                 }
                                             />
                                         </FormField>
@@ -1184,7 +1301,7 @@ export function PresetVariablesPanel({
                                                 />
                                             </FormField>
                                         </>
-                                    ) : draft.type === 'select' ? (
+                                    ) : draft.type === 'select' || draft.type === 'multiselect' ? (
                                         <>
                                             <div class="pv-form-options-head">
                                                 <span class="pv-form-sub-label">{t('选项列表')}</span>
@@ -1260,8 +1377,20 @@ export function PresetVariablesPanel({
                                                     }
                                                 />
                                             </div>
-                                            <FormField label={t('默认值')} required>
-                                                {draft.allowCustom || draft.options.length === 0 ? (
+                                            <FormField label={t('默认值')} required={draft.type === 'select'}>
+                                                {draft.type === 'multiselect' ? (
+                                                    <MultiSelectDropdown
+                                                        value={draft.defaultMulti}
+                                                        options={draft.options.filter((o) =>
+                                                            o.value.trim(),
+                                                        )}
+                                                        allowCustom={draft.allowCustom}
+                                                        ariaLabel={t('默认值')}
+                                                        onChange={(next) =>
+                                                            setDraft({ ...draft, defaultMulti: next })
+                                                        }
+                                                    />
+                                                ) : draft.allowCustom || draft.options.length === 0 ? (
                                                     <TextInput
                                                         value={draft.defaultStr}
                                                         onInput={(v) =>
@@ -1335,21 +1464,12 @@ export function PresetVariablesPanel({
                                         <TextAreaInput
                                             value={draft.description}
                                             rows={2}
-                                            placeholder={t('向使用者说明该变量的作用')}
+                                            placeholder={t('可选说明')}
                                             onInput={(v) =>
                                                 setDraft({ ...draft, description: v })
                                             }
                                         />
                                     </FormField>
-
-                                    <div class="pv-preview-box">
-                                        <div class="pv-form-sub-label">{t('构建期模板读取预览')}</div>
-                                        <code class="pv-code">
-                                            {draft.type === 'boolean'
-                                                ? `{{if .${draft.name || 'name'}}}…{{/if}}`
-                                                : `{{getvar::${draft.name || 'name'}}}`}
-                                        </code>
-                                    </div>
 
                                     {schemaError ? <div class="pv-error-banner">{schemaError}</div> : null}
 
@@ -1362,7 +1482,7 @@ export function PresetVariablesPanel({
                                                 className="pv-danger-btn"
                                                 onClick={() => handleDeleteDecl(editingOriginalName)}
                                             >
-                                                {t('删除声明')}
+                                                {t('删除定义')}
                                             </Button>
                                         ) : (
                                             <span />
@@ -1380,7 +1500,7 @@ export function PresetVariablesPanel({
                                                 {t('取消')}
                                             </Button>
                                             <Button variant="primary" size="sm" onClick={handleSaveDraft}>
-                                                {t('保存声明')}
+                                                {t('保存')}
                                             </Button>
                                         </div>
                                     </div>
@@ -1388,7 +1508,7 @@ export function PresetVariablesPanel({
                             </div>
                         ) : (
                             <div class="pv-schema-detail pv-empty">
-                                {t('选择左侧声明进行编辑，或点击「新建变量」创建声明。')}
+                                {t('选择左侧定义进行编辑，或点击「新建变量」创建。')}
                             </div>
                         )}
                     </div>
@@ -1455,28 +1575,26 @@ export function PresetVariablesPanel({
                 <div class="pv-export-body">
                     <FormField
                         label={t('导出内容')}
-                        hint={t(
-                            '默认不包含当前值；如需分享给他人当前配置，可选择「声明 + 当前值」或「仅当前值」。',
-                        )}
+                        hint={t('默认不含当前值，也可选择同时导出当前值或仅导出当前值。')}
                     >
                         <SelectInput
                             value={exportKind}
                             options={[
                                 {
                                     value: 'patch-decl',
-                                    label: t('预设变量声明片段（不含当前值）— extensions.presetVariables'),
+                                    label: t('预设变量定义片段（不含当前值）— extensions.presetVariables'),
                                 },
                                 {
                                     value: 'patch-both',
-                                    label: t('预设变量声明 + 当前变量值（片段）'),
+                                    label: t('预设变量定义 + 当前变量值（片段）'),
                                 },
                                 {
                                     value: 'values-only',
-                                    label: t('仅导出当前变量值 JSON（不含声明）'),
+                                    label: t('仅导出当前变量值 JSON（不含定义）'),
                                 },
                                 {
                                     value: 'agentic-preset',
-                                    label: t('完整 ST-Agentic 预设 JSON（含声明，不含当前值）'),
+                                    label: t('完整 ST-Agentic 预设 JSON（含定义，不含当前值）'),
                                 },
                             ]}
                             onChange={(v) => setExportKind(v as ExportKind)}
