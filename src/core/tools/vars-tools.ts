@@ -4,6 +4,10 @@ import { DecoratorParser } from '@/core/lore';
 import type { MessageTarget, RawLoreEntry, VariableScope } from '@/core/types';
 import { canonicalClone, canonicalStringify, stripJsonSchemaMeta } from '@/core/utils';
 import type { VirtualFileSystem } from '@/core/vfs';
+import {
+    filterHiddenVariablesFromRecord,
+    getHiddenPresetVariableNames,
+} from '@/core/preset-variables';
 import { formatZodIssues, type ToolDefinition, type ToolValidationIssue } from './registry';
 import { createAbortError, isAbortError, type SchemaEvaluator, throwIfAborted } from './script-sandbox';
 
@@ -662,6 +666,38 @@ export interface VfsVarsAdapterOptions {
     source?: string;
     signal?: AbortSignal;
     getSchema?: () => DynamicVariableSchema | undefined;
+    /** Override hidden variable names (defaults to active preset variables registry). */
+    getHiddenVariableNames?: () => ReadonlySet<string>;
+}
+
+function topLevelVarKey(path: string): string | undefined {
+    const trimmed = path.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+    const seg = trimmed.startsWith('/')
+        ? trimmed.slice(1).split('/')[0]?.replace(/~1/g, '/').replace(/~0/g, '~')
+        : trimmed.split(/[./]/)[0];
+    return seg || undefined;
+}
+
+function preserveHiddenVars(
+    target: Record<string, unknown>,
+    source: Record<string, unknown>,
+    hidden: ReadonlySet<string>,
+): Record<string, unknown> {
+    if (hidden.size === 0) {
+        return target;
+    }
+    const out = { ...target };
+    for (const key of hidden) {
+        if (Object.hasOwn(source, key)) {
+            out[key] = source[key];
+        } else {
+            delete out[key];
+        }
+    }
+    return out;
 }
 
 /**
@@ -674,6 +710,7 @@ export class VfsVarsAdapter implements VariableSchemaAwareApi {
     private readonly source: string;
     private readonly signal?: AbortSignal;
     private readonly schemaProvider?: () => DynamicVariableSchema | undefined;
+    private readonly hiddenNamesProvider?: () => ReadonlySet<string>;
 
     constructor(
         private readonly vfs: VirtualFileSystem,
@@ -684,6 +721,17 @@ export class VfsVarsAdapter implements VariableSchemaAwareApi {
         this.source = options.source ?? 'tool-vars';
         this.signal = options.signal;
         this.schemaProvider = options.getSchema;
+        this.hiddenNamesProvider = options.getHiddenVariableNames;
+    }
+
+    private hiddenNames(): ReadonlySet<string> {
+        try {
+            return this.hiddenNamesProvider
+                ? this.hiddenNamesProvider()
+                : getHiddenPresetVariableNames();
+        } catch {
+            return new Set();
+        }
     }
 
     getSchema(): DynamicVariableSchema | undefined {
@@ -698,21 +746,34 @@ export class VfsVarsAdapter implements VariableSchemaAwareApi {
             staged: this.staged,
             scope,
         });
+        const hidden = this.hiddenNames();
+        const visible = hidden.size > 0
+            ? filterHiddenVariablesFromRecord(vars as Record<string, unknown>, hidden)
+            : vars;
         if (!path || !path.trim()) {
-            return vars;
+            return visible;
         }
-        return readNestedVarPath(vars, path.trim());
+        return readNestedVarPath(visible, path.trim());
     }
 
     async set(path: string, value: unknown, opts?: ToolVarsOptions): Promise<void> {
         throwIfAborted(this.signal);
         const scope: VariableScope = opts?.scope ?? 'message';
+        const hidden = this.hiddenNames();
+        const top = topLevelVarKey(path);
+        if (top && hidden.has(top)) {
+            throw new Error(`Variable "${top}" is managed by preset variables and cannot be modified by tools.`);
+        }
         const current = await this.vfs.readVariables({
             target: this.target,
             staged: this.staged,
             scope,
         });
-        const candidate = setNestedVarPath(current, path, value);
+        const candidate = preserveHiddenVars(
+            setNestedVarPath(current, path, value),
+            current,
+            hidden,
+        );
         const validation =
             scope === 'message'
                 ? validateVariablesWithSchema(candidate, this.getSchema())
@@ -720,7 +781,7 @@ export class VfsVarsAdapter implements VariableSchemaAwareApi {
         if (!validation.ok) {
             throw new Error(validation.error);
         }
-        await this.vfs.writeVariables(validation.data ?? candidate, {
+        await this.vfs.writeVariables(preserveHiddenVars(validation.data ?? candidate, current, hidden), {
             target: this.target,
             staged: this.staged,
             source: this.source,
@@ -739,9 +800,14 @@ export class VfsVarsAdapter implements VariableSchemaAwareApi {
             staged: this.staged,
             scope,
         });
-        const candidate = Array.isArray(ops)
-            ? applyJsonPatch(current, ops as unknown as JsonPatchOperation[])
-            : applyJsonMergePatch(current, ops);
+        const hidden = this.hiddenNames();
+        const candidate = preserveHiddenVars(
+            Array.isArray(ops)
+                ? applyJsonPatch(current, ops as unknown as JsonPatchOperation[])
+                : applyJsonMergePatch(current, ops),
+            current,
+            hidden,
+        );
 
         const validation =
             scope === 'message'
@@ -751,14 +817,14 @@ export class VfsVarsAdapter implements VariableSchemaAwareApi {
             throw new Error(validation.error);
         }
 
-        const finalVars = validation.data ?? candidate;
+        const finalVars = preserveHiddenVars(validation.data ?? candidate, current, hidden);
         await this.vfs.writeVariables(finalVars, {
             target: this.target,
             staged: this.staged,
             source: this.source,
             scope,
         });
-        return finalVars;
+        return filterHiddenVariablesFromRecord(finalVars, hidden);
     }
 
     async replaceAll(
@@ -767,22 +833,32 @@ export class VfsVarsAdapter implements VariableSchemaAwareApi {
     ): Promise<Record<string, unknown>> {
         throwIfAborted(this.signal);
         const scope: VariableScope = opts?.scope ?? 'message';
-        const normalized = isPlainObject(nextVars) ? deepCloneJson(nextVars) : nextVars;
+        const hidden = this.hiddenNames();
+        const current = await this.vfs.readVariables({
+            target: this.target,
+            staged: this.staged,
+            scope,
+        });
+        const rawCandidate = preserveHiddenVars(
+            isPlainObject(nextVars) ? deepCloneJson(nextVars) : {},
+            current,
+            hidden,
+        );
         const validation =
             scope === 'message'
-                ? validateVariablesWithSchema(normalized, this.getSchema())
-                : { ok: true, data: normalized };
+                ? validateVariablesWithSchema(rawCandidate, this.getSchema())
+                : { ok: true, data: rawCandidate };
         if (!validation.ok) {
             throw new Error(validation.error);
         }
-        const finalVars = validation.data ?? normalized;
+        const finalVars = preserveHiddenVars(validation.data ?? rawCandidate, current, hidden);
         await this.vfs.writeVariables(finalVars, {
             target: this.target,
             staged: this.staged,
             source: this.source,
             scope,
         });
-        return finalVars;
+        return filterHiddenVariablesFromRecord(finalVars, hidden);
     }
 }
 

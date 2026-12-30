@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import type { ToolEditOperation, ToolExecutionContext } from '@/core/bridge';
 import { isSpillPath } from '@/core/context';
+import {
+    filterPresetVariablesFromJsonText,
+    getHiddenPresetVariableNames,
+    isPresetVariablesJsonPath,
+} from '@/core/preset-variables';
 import type { VfsEntryStat, VfsSearchHit } from '@/core/types';
 import { hashText, isPathAllowed, normalizeVfsPath } from '@/core/utils';
 import {
@@ -729,9 +734,12 @@ export function createFsTools(): ToolDefinition[] {
                     ...(ctx.agentId ? { transformAgentId: ctx.agentId } : {}),
                     ...(ctx.phase ? { transformPhase: ctx.phase } : {}),
                 });
+                const visibleContent = isPresetVariablesJsonPath(normalizedPath)
+                    ? filterPresetVariablesFromJsonText(rawContent, getHiddenPresetVariableNames())
+                    : rawContent;
                 const formatted = formatFileReadResult({
                     path: normalizedPath,
-                    rawContent,
+                    rawContent: visibleContent,
                     startLine: args.start_line,
                     endLine: args.end_line,
                     lineNumbers: args.line_numbers,

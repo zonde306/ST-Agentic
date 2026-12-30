@@ -1,0 +1,1437 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>预设变量 · UI 原型（Iris v2）</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      background: #0a0a0d;
+      color: #c8c8d2;
+      font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      min-height: 100vh;
+    }
+    button, input, select, textarea { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { opacity: .42; cursor: not-allowed; }
+
+    /* 原型预览工具条（不属于扩展 UI） */
+    .preview-bar {
+      max-width: 1440px; margin: 0 auto; padding: 10px 16px;
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      font-size: 12px; color: #a1a1ab;
+    }
+    .preview-bar strong { color: #ececf1; font-weight: 600; font-size: 13px; margin-right: 4px; }
+    .preview-bar .sep { width: 1px; height: 20px; background: #2a2a30; margin: 0 4px; }
+    .pv-btn {
+      min-height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid #2a2a30;
+      background: #16161a; color: #c8c8d2; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .pv-btn:hover { border-color: #3a3a42; color: #fff; }
+    .pv-btn[aria-pressed="true"] { background: rgba(125,123,246,.14); border-color: rgba(125,123,246,.45); color: #b9b8ff; }
+
+    .shell-stage {
+      container-type: inline-size;
+      width: min(1440px, calc(100vw - 32px));
+      height: calc(100vh - 76px);
+      min-height: 680px;
+      margin: 0 auto 20px;
+      position: relative;
+    }
+    .shell-stage[data-device="mobile"] {
+      width: 390px; height: 844px; min-height: 844px;
+      border: 6px solid #2a2a30; border-radius: 30px; overflow: hidden;
+      box-shadow: 0 24px 80px rgba(0,0,0,.6);
+    }
+
+    /* ===== Iris v2 设计令牌（与 src/ui/shell/styles.ts 对齐） ===== */
+    .console-shell {
+      --background: #0e0e10;
+      --sidebar: #141416;
+      --content: #19191c;
+      --card: #1f1f23;
+      --secondary: #28282d;
+      --hover: rgba(255,255,255,.045);
+      --active: rgba(255,255,255,.07);
+      --border: #2a2a30;
+      --card-border: #25252a;
+      --border-strong: #3a3a42;
+      --foreground: #ececf1;
+      --muted-foreground: #a1a1ab;
+      --subtle-foreground: #6c6c77;
+      --primary: #7d7bf6;
+      --primary-hover: #8e8cf8;
+      --primary-foreground: #ffffff;
+      --primary-soft: rgba(125,123,246,.14);
+      --ring: rgba(125,123,246,.55);
+      --success: #4cc38a;
+      --warning: #e8a93c;
+      --error: #f06470;
+      --radius-xs: 4px; --radius-sm: 6px; --radius-md: 8px; --radius-lg: 10px; --radius-xl: 14px; --radius-window: 16px;
+      --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+      --shadow-xs: 0 1px 2px rgba(0,0,0,.3);
+      --shadow-md: 0 8px 24px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04);
+      --shadow-lg: 0 24px 64px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.04);
+      width: 100%; height: 100%;
+      background: var(--sidebar); color: var(--foreground);
+      border: 1px solid var(--border); border-radius: var(--radius-window);
+      box-shadow: var(--shadow-lg); overflow: hidden;
+      display: flex; flex-direction: column;
+      font-family: var(--font-sans); font-size: 13px; line-height: 20px;
+      position: relative;
+    }
+    .console-shell[data-theme="light"] {
+      --background: #ececef;
+      --sidebar: #f4f4f6;
+      --content: #fbfbfc;
+      --card: #ffffff;
+      --secondary: #efeff2;
+      --hover: rgba(15,15,30,.04);
+      --active: rgba(15,15,30,.06);
+      --border: #e3e3e8;
+      --card-border: #ececf0;
+      --border-strong: #d0d0d8;
+      --foreground: #1a1a1f;
+      --muted-foreground: #62626d;
+      --subtle-foreground: #9c9ca7;
+      --primary: #5753e0;
+      --primary-hover: #4a46d3;
+      --primary-soft: rgba(87,83,224,.09);
+      --ring: rgba(87,83,224,.45);
+      --success: #1a8a52;
+      --warning: #b5650b;
+      --error: #d3344a;
+      --shadow-md: 0 8px 24px rgba(20,20,40,.09), 0 1px 3px rgba(20,20,40,.06);
+      --shadow-lg: 0 24px 64px rgba(20,20,40,.16);
+    }
+
+    .ag-header {
+      height: 52px; flex-shrink: 0; background: var(--sidebar);
+      display: flex; align-items: center; gap: 12px; padding: 0 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 14px; letter-spacing: -.01em; white-space: nowrap; }
+    .brand-mark { width: 28px; height: 28px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; }
+    .runmode { display: flex; align-items: center; background: var(--content); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 3px; }
+    .runmode button { min-height: 40px; padding: 0 10px; border: 0; background: transparent; color: var(--muted-foreground); border-radius: var(--radius-md); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+    .runmode button.active { background: var(--card); color: var(--foreground); box-shadow: var(--shadow-xs); }
+    .runmode .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--subtle-foreground); }
+    .runmode button.active[data-mode="companion"] { color: var(--success); }
+    .runmode button.active[data-mode="companion"] .dot { background: var(--success); }
+    .ctx-group { display: flex; align-items: center; gap: 4px; min-width: 0; position: relative; }
+    .ctx-select {
+      height: 40px; min-width: 0; max-width: 250px; padding: 0 10px; border: 0; border-radius: var(--radius-md);
+      background: transparent; color: var(--muted-foreground); display: inline-flex; align-items: center; gap: 7px; font-size: 12px;
+    }
+    .ctx-select:hover, .ctx-select[aria-expanded="true"] { background: var(--hover); color: var(--foreground); }
+    .ctx-select .ctx-val { color: var(--foreground); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .header-spacer { flex: 1; }
+    .header-actions { display: flex; align-items: center; gap: 4px; }
+    .v-sep { width: 1px; height: 20px; background: var(--border); margin: 0 6px; }
+
+    .ag-body { flex: 1; min-height: 0; display: flex; }
+    .ag-sidebar { width: 212px; flex-shrink: 0; background: var(--sidebar); padding: 4px 8px 8px; display: flex; flex-direction: column; transition: width 180ms cubic-bezier(.2,.8,.2,1); overflow: hidden; }
+    .ag-sidebar[data-collapsed="true"] { width: 60px; }
+    .ag-sidebar[data-collapsed="true"] .nav-label, .ag-sidebar[data-collapsed="true"] .nav-group-title, .ag-sidebar[data-collapsed="true"] .sidebar-bottom-label { display: none; }
+    .nav-group-title { font-size: 11px; font-weight: 500; color: var(--subtle-foreground); letter-spacing: .02em; padding: 12px 10px 6px; white-space: nowrap; }
+    .nav-item {
+      min-height: 40px; width: 100%; border: 0; background: transparent; color: var(--muted-foreground);
+      border-radius: var(--radius-md); padding: 0 10px; display: flex; align-items: center; gap: 9px; font-size: 13px; text-align: left; white-space: nowrap; position: relative;
+    }
+    .nav-item:hover { background: var(--hover); color: var(--foreground); }
+    .nav-item.active { background: var(--active); color: var(--foreground); }
+    .nav-item.active svg { color: var(--primary); }
+    .nav-item.active::before { content: ''; position: absolute; left: -8px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--primary); }
+    .sidebar-spacer { flex: 1; }
+
+    .mobile-nav { display: none; }
+
+    .ag-main {
+      flex: 1; min-width: 0; margin: 0 8px 8px 0; border: 1px solid var(--border);
+      border-radius: var(--radius-xl); background: var(--content); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .view-top { flex-shrink: 0; background: var(--content); border-bottom: 1px solid var(--card-border); padding: 12px 20px 12px; }
+    .subbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .subbar-title { font-size: 15px; font-weight: 600; line-height: 22px; display: flex; align-items: center; gap: 10px; }
+    .subbar-title span.muted { font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+
+    .ag-segmented { display: inline-flex; align-items: center; background: var(--content); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 3px; gap: 2px; }
+    .view-top .ag-segmented { background: var(--card); }
+    .ag-segmented button { min-height: 40px; padding: 0 12px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted-foreground); font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .ag-segmented button:hover { color: var(--foreground); }
+    .ag-segmented button.active { background: var(--content); color: var(--foreground); box-shadow: 0 0 0 1px var(--border), var(--shadow-xs); }
+    .view-top .ag-segmented button.active { background: var(--secondary); }
+
+    .preset-bar { margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .preset-identity { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+    .preset-icon { width: 34px; height: 34px; border-radius: var(--radius-md); background: var(--card); border: 1px solid var(--border); display: grid; place-items: center; color: var(--primary); flex-shrink: 0; }
+    .preset-name { font-weight: 600; font-size: 14px; }
+    .preset-sub { font-size: 11px; color: var(--muted-foreground); }
+    .preset-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .btn {
+      min-height: 40px; padding: 0 14px; border-radius: var(--radius-md); border: 1px solid transparent;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      font-size: 13px; font-weight: 500; background: transparent; color: var(--foreground); white-space: nowrap;
+      transition: background-color 120ms, border-color 120ms, color 120ms;
+    }
+    .btn-secondary { background: var(--card); border-color: var(--border); }
+    .btn-secondary:hover:not(:disabled) { border-color: var(--border-strong); }
+    .btn-ghost { color: var(--muted-foreground); }
+    .btn-ghost:hover:not(:disabled) { background: var(--hover); color: var(--foreground); }
+    .btn-primary { background: var(--primary); color: var(--primary-foreground); box-shadow: var(--shadow-xs); }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-danger { color: var(--error); }
+    .btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 12%, transparent); }
+    .btn-danger-solid { background: var(--error); color: #fff; }
+    .icon-btn { width: 40px; min-width: 40px; height: 40px; padding: 0; border-radius: var(--radius-md); border: 0; background: transparent; color: var(--muted-foreground); display: inline-grid; place-items: center; }
+    .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--foreground); }
+    .icon-btn.modified { background: var(--primary-soft); color: var(--primary); }
+
+    .badge { height: 20px; padding: 0 7px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; line-height: 1; background: var(--secondary); color: var(--muted-foreground); white-space: nowrap; }
+    .badge-primary { background: var(--primary-soft); color: var(--primary); }
+    .badge-success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
+    .badge-warning { background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); }
+    .badge-error { background: color-mix(in srgb, var(--error) 12%, transparent); color: var(--error); }
+    .mono { font-family: var(--font-mono); font-size: 11px; }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    .ag-banner {
+      margin-top: 12px; border-radius: var(--radius-lg); padding: 9px 12px;
+      font-size: 12px; line-height: 1.6; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      background: var(--primary-soft); color: var(--muted-foreground);
+    }
+    .ag-banner::before { content: ''; align-self: stretch; width: 3px; border-radius: 2px; background: var(--primary); margin: -9px 0; margin-left: -12px; display: none; }
+    .ag-banner svg.banner-ico { color: var(--primary); flex-shrink: 0; }
+    .ag-banner strong { color: var(--foreground); font-weight: 500; }
+    .ag-banner .banner-text { flex: 1; min-width: 220px; }
+    .banner-link { min-height: 40px; padding: 0 8px; border: 0; background: transparent; color: var(--primary); font-size: 12px; font-weight: 500; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 4px; }
+    .banner-link:hover { background: var(--hover); }
+
+    .usage-panel { margin-top: 10px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px; display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+    .usage-cell { min-width: 0; }
+    .usage-label { font-size: 11px; color: var(--muted-foreground); margin-bottom: 5px; }
+    .usage-code { font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--foreground); background: var(--content); border: 1px solid var(--card-border); border-radius: var(--radius-sm); padding: 8px 10px; overflow-x: auto; white-space: nowrap; }
+    .usage-code .tok { color: var(--warning); }
+
+    .toolbar-row { margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .search-wrap { flex: 1; min-width: 200px; position: relative; }
+    .search-wrap svg { position: absolute; left: 11px; top: 12px; color: var(--subtle-foreground); pointer-events: none; }
+    .text-input, select.text-input, textarea.text-input {
+      width: 100%; height: 40px; border-radius: var(--radius-md); border: 1px solid var(--border);
+      background: var(--content); color: var(--foreground); padding: 0 12px; font-size: 16px; line-height: 22px; outline: none;
+    }
+    .text-input:hover { border-color: var(--border-strong); }
+    .text-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+    .text-input.invalid { border-color: var(--error); }
+    textarea.text-input { height: auto; min-height: 76px; padding: 8px 12px; resize: vertical; }
+    select.text-input {
+      appearance: none; padding-right: 34px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1ab' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat; background-position: right 12px center;
+    }
+    .search-wrap .text-input { padding-left: 34px; background-color: var(--card); }
+    .save-hint { display: inline-flex; align-items: center; gap: 6px; color: var(--subtle-foreground); font-size: 11px; white-space: nowrap; margin-left: auto; }
+    .save-hint .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
+
+    /* 变量设置 Master / 分组布局 */
+    .var-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 216px minmax(0, 1fr); }
+    .group-rail { background: var(--content); border-right: 1px solid var(--card-border); padding: 12px 10px; overflow-y: auto; display: flex; flex-direction: column; }
+    .rail-title { font-size: 11px; font-weight: 500; color: var(--subtle-foreground); letter-spacing: .02em; padding: 0 8px 8px; }
+    .rail-chip-scroll { display: contents; }
+    .group-item { min-height: 40px; width: 100%; border: 0; background: transparent; color: var(--muted-foreground); border-radius: var(--radius-md); padding: 0 10px; display: flex; align-items: center; gap: 8px; text-align: left; font-size: 13px; margin-bottom: 2px; }
+    .group-item:hover { background: var(--hover); color: var(--foreground); }
+    .group-item.active { background: var(--primary-soft); color: var(--foreground); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 38%, transparent); }
+    .group-item .g-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .group-item .g-count { font-size: 11px; color: var(--subtle-foreground); font-variant-numeric: tabular-nums; }
+    .group-item .g-mod { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: 11px; display: inline-grid; place-items: center; }
+    .isolation-note { margin-top: auto; padding: 14px 8px 4px; border-top: 1px solid var(--card-border); font-size: 11px; color: var(--muted-foreground); line-height: 1.6; }
+    .isolation-head { display: flex; align-items: center; gap: 6px; color: var(--success); font-weight: 500; font-size: 12px; margin-bottom: 4px; }
+
+    .var-scroll { overflow-y: auto; padding: 16px 20px 32px; min-width: 0; }
+    .var-section { margin-bottom: 18px; }
+    .var-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; padding: 0 2px; }
+    .var-section-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .var-section-sub { font-size: 11px; color: var(--muted-foreground); font-weight: 400; }
+    .group-collapse-btn { min-width: 40px; height: 40px; margin: -8px 0; }
+    .var-group { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+    .var-row { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(210px, 310px) 40px; grid-template-areas: "info control reset"; align-items: center; gap: 12px 20px; padding: 14px 16px; border-bottom: 1px solid var(--card-border); }
+    .var-row:last-child { border-bottom: 0; }
+    .var-info { grid-area: info; min-width: 0; }
+    .var-label-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .var-label { font-size: 13px; font-weight: 500; color: var(--foreground); }
+    .var-key-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; font-size: 11px; color: var(--subtle-foreground); }
+    .var-key { font-family: var(--font-mono); font-size: 11px; color: var(--muted-foreground); }
+    .var-desc { font-size: 12px; color: var(--muted-foreground); margin-top: 4px; line-height: 1.55; }
+    .conflict-hint { font-size: 11px; color: var(--warning); margin-top: 5px; display: flex; align-items: center; gap: 5px; }
+    .var-control { grid-area: control; min-width: 0; }
+    .var-reset { grid-area: reset; }
+    .control-inline { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+    .control-hint { font-size: 11px; color: var(--subtle-foreground); margin-top: 4px; }
+    .var-error { font-size: 12px; color: var(--error); margin-top: 4px; }
+    .console-shell input { font-size: 16px; }
+    input[type="range"].range-input { flex: 1; accent-color: var(--primary); height: 40px; min-width: 60px; margin: 0; cursor: pointer; }
+    .num-input { width: 96px; flex-shrink: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+    /* ToggleSwitch（36x20 视觉 + 40x40 热区） */
+    .switch-hit { width: 40px; height: 40px; padding: 0; border: 0; background: transparent; display: inline-grid; place-items: center; flex-shrink: 0; }
+    .switch-track { width: 36px; height: 20px; border-radius: 999px; background: var(--secondary); position: relative; transition: background-color 180ms; }
+    .switch-track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-xs); transition: transform 180ms cubic-bezier(.2,.8,.2,1); }
+    .switch-hit[aria-checked="true"] .switch-track { background: var(--primary); }
+    .switch-hit[aria-checked="true"] .switch-track::after { transform: translateX(16px); }
+
+    .empty-state { min-height: 320px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px 20px; }
+    .empty-icon { width: 44px; height: 44px; border-radius: var(--radius-lg); background: var(--secondary); color: var(--muted-foreground); display: grid; place-items: center; margin-bottom: 12px; }
+    .empty-title { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+    .empty-desc { font-size: 12px; color: var(--muted-foreground); max-width: 420px; line-height: 1.65; margin-bottom: 16px; }
+
+    /* 声明（作者）模式 */
+    .schema-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--card-border); flex-shrink: 0; flex-wrap: wrap; }
+    .schema-topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+    .schema-title { font-size: 15px; font-weight: 600; }
+    .schema-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(240px, 300px) minmax(0,1fr); }
+    .schema-list-pane { border-right: 1px solid var(--border); overflow-y: auto; padding: 12px; background: var(--content); }
+    .schema-list-item { width: 100%; min-height: 56px; text-align: left; border: 0; border-radius: var(--radius-md); background: transparent; padding: 9px 10px; color: var(--foreground); display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
+    .schema-list-item:hover { background: var(--hover); }
+    .schema-list-item.active { background: var(--primary-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 40%, transparent); }
+    .schema-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+    .schema-item-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .schema-item-key { font-family: var(--font-mono); font-size: 11px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+    .schema-detail-pane { overflow-y: auto; padding: 20px; min-width: 0; }
+    .form-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; max-width: 820px; }
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+    .form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+    .form-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin-bottom: 16px; }
+    .form-field:last-child { margin-bottom: 0; }
+    .form-label { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
+    .form-label .req { color: var(--error); }
+    .form-hint { font-size: 11px; color: var(--subtle-foreground); line-height: 1.5; }
+    .form-section-title { font-size: 13px; font-weight: 600; margin: 4px 0 12px; padding-top: 14px; border-top: 1px solid var(--card-border); }
+    .opt-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) 40px; gap: 8px; margin-bottom: 8px; align-items: center; }
+    .opt-row-head { font-size: 11px; color: var(--subtle-foreground); margin-bottom: 4px; }
+    .form-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+    .form-footer-right { display: flex; align-items: center; gap: 8px; }
+    .mobile-back-btn { display: none; }
+
+    /* 提示词积木占位视图（验证子页签归属） */
+    .blocks-pane { padding: 20px; overflow-y: auto; }
+    .block-row { background: var(--card); border: 1px solid var(--border); border-left: 3px solid var(--success); border-radius: var(--radius-md); padding: 10px 14px; margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .block-row.off { border-left-color: var(--border); opacity: .65; }
+
+    /* 浮层 / 菜单 / 模态 / Toast */
+    .dropdown { position: absolute; z-index: 40; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); padding: 4px; min-width: 230px; }
+    .dropdown-menu-item { width: 100%; min-height: 40px; border: 0; background: transparent; color: var(--foreground); border-radius: var(--radius-sm); padding: 0 10px; display: flex; align-items: center; gap: 8px; font-size: 13px; text-align: left; }
+    .dropdown-menu-item:hover { background: var(--hover); }
+    .dropdown-sep { height: 1px; background: var(--border); margin: 4px; }
+    .export-pop { top: calc(100% + 6px); right: 0; width: 310px; padding: 12px; }
+    .export-pop-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+    .check-row { display: flex; align-items: flex-start; gap: 8px; min-height: 40px; cursor: pointer; }
+    .check-row input { width: 18px; height: 18px; margin: 10px 0 0; accent-color: var(--primary); flex-shrink: 0; }
+    .check-row-label { font-size: 13px; padding-top: 6px; }
+    .check-row-sub { font-size: 11px; color: var(--muted-foreground); line-height: 1.5; }
+    .export-summary { margin: 10px 0; padding: 8px 10px; border-radius: var(--radius-md); background: var(--content); font-size: 11px; color: var(--muted-foreground); line-height: 1.6; }
+
+    .modal-backdrop { position: absolute; inset: 0; z-index: 60; background: color-mix(in srgb, var(--background) 78%, transparent); display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .modal-card { width: min(440px, 100%); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); overflow: hidden; }
+    .modal-head { padding: 14px 16px; border-bottom: 1px solid var(--card-border); display: flex; align-items: center; justify-content: space-between; font-size: 15px; font-weight: 600; }
+    .modal-body { padding: 16px; font-size: 13px; color: var(--muted-foreground); line-height: 1.65; }
+    .modal-foot { padding: 12px 16px; border-top: 1px solid var(--card-border); display: flex; justify-content: flex-end; gap: 8px; }
+    .toast-stack { position: absolute; top: 62px; left: 50%; transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
+    .toast { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); padding: 9px 14px; font-size: 12px; color: var(--foreground); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+    .toast svg { color: var(--success); }
+
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted-foreground) 24%, transparent); border-radius: 999px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    @container (max-width: 767px) {
+      .console-shell { border: 0; border-radius: 0; box-shadow: none; }
+      .ag-header { height: auto; min-height: 52px; flex-wrap: wrap; padding: 6px 10px; gap: 4px 8px; }
+      .brand { font-size: 13px; }
+      .header-actions .hide-mobile { display: none; }
+      .ctx-group { order: 5; width: 100%; overflow-x: auto; }
+      .ctx-select { max-width: 190px; padding: 0 6px; }
+      .ctx-select.conn-select { display: none; }
+      .runmode { order: 6; display: none; }
+      .mobile-nav { display: flex; align-items: center; gap: 6px; overflow-x: auto; padding: 4px 12px 8px; background: var(--sidebar); flex-shrink: 0; }
+      .mobile-nav button { min-height: 40px; padding: 0 13px; border-radius: 999px; border: 0; background: transparent; color: var(--muted-foreground); font-size: 13px; white-space: nowrap; flex-shrink: 0; }
+      .mobile-nav button.active { background: var(--active); color: var(--foreground); }
+      .ag-sidebar { display: none; }
+      .ag-main { margin: 0; border: 0; border-radius: 0; }
+      .view-top { padding: 10px 12px; }
+      .subbar-title span.muted { display: none; }
+      .subbar .ag-segmented { width: 100%; overflow-x: auto; }
+      .subbar .ag-segmented button { flex: 1; }
+      .preset-bar { margin-top: 10px; }
+      .preset-actions { width: 100%; }
+      .preset-actions .btn { flex: 1; padding: 0 10px; }
+      .ag-banner { padding: 8px 10px; font-size: 12px; }
+      .ag-banner .banner-text { min-width: 180px; }
+      .usage-panel { grid-template-columns: 1fr; }
+      .save-hint { display: none; }
+      .var-layout { display: block; overflow-y: auto; }
+      .group-rail { position: sticky; top: 0; z-index: 10; border-right: 0; border-bottom: 1px solid var(--card-border); padding: 6px 12px; overflow: hidden; display: block; background: var(--content); }
+      .rail-title, .isolation-note { display: none; }
+      .rail-chip-scroll { display: flex; gap: 6px; overflow-x: auto; }
+      .group-item { width: auto; flex-shrink: 0; min-height: 40px; padding: 0 12px; border-radius: 999px; background: var(--card); margin: 0; font-size: 12px; }
+      .group-item.active { background: var(--active); box-shadow: inset 0 0 0 1px var(--border-strong); }
+      .var-scroll { overflow: visible; padding: 12px 12px 24px; }
+      .var-row { grid-template-columns: minmax(0,1fr) 40px; grid-template-areas: "info reset" "control control"; padding: 12px; gap: 8px 10px; }
+      .var-control { width: 100%; }
+      .var-reset { justify-self: end; }
+      .schema-topbar { padding: 10px 12px; }
+      .schema-split { display: block; overflow-y: auto; }
+      .schema-list-pane, .schema-detail-pane { border-right: 0; padding: 12px; overflow: visible; }
+      .schema-split.mobile-detail-open .schema-list-pane { display: none; }
+      .schema-split:not(.mobile-detail-open) .schema-detail-pane { display: none; }
+      .mobile-back-btn { display: inline-flex; }
+      .form-card { padding: 12px; border-radius: var(--radius-lg); }
+      .form-grid, .form-grid-3 { grid-template-columns: 1fr; gap: 0; }
+      .opt-row { grid-template-columns: minmax(0,1fr) 40px; }
+      .opt-row .opt-label-input { grid-column: 1; }
+      .opt-row .opt-del { grid-column: 2; grid-row: 1 / span 2; }
+      .opt-row-head { display: none; }
+      .modal-backdrop { padding: 12px; }
+      .toast-stack { width: calc(100% - 24px); top: 104px; }
+      .toast { white-space: normal; text-align: center; }
+    }
+    @media (max-width: 767px) {
+      .shell-stage { width: 100vw; height: 100dvh; min-height: 0; margin: 0; }
+      .shell-stage[data-device="mobile"] { border: 0; border-radius: 0; width: 100vw; height: 100dvh; }
+      .preview-bar { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="preview-bar" role="toolbar" aria-label="原型预览控制">
+    <strong>预设变量 · UI 原型</strong>
+    <button class="pv-btn" id="pv-device-desktop" aria-pressed="true">桌面控制台</button>
+    <button class="pv-btn" id="pv-device-mobile" aria-pressed="false">手机 390 × 844</button>
+    <span class="sep"></span>
+    <button class="pv-btn" id="pv-theme-btn">切换浅色主题</button>
+    <span class="sep"></span>
+    <span>数据说明：值为原型本地模拟；导出按钮会真实下载 JSON</span>
+    <span style="flex:1"></span>
+    <button class="pv-btn" id="pv-reset-btn">重置演示数据</button>
+  </div>
+
+  <div class="shell-stage" id="shell-stage" data-device="desktop">
+    <div class="console-shell" id="console-shell" data-theme="dark">
+      <header class="ag-header" id="ag-header"></header>
+      <nav class="mobile-nav" id="mobile-nav" aria-label="主导航"></nav>
+      <div class="ag-body">
+        <aside class="ag-sidebar" id="ag-sidebar" aria-label="侧边导航"></aside>
+        <main class="ag-main" id="ag-main"></main>
+      </div>
+      <div id="dropdown-layer"></div>
+      <div id="modal-layer"></div>
+      <div class="toast-stack" id="toast-layer" aria-live="polite"></div>
+    </div>
+  </div>
+  <script>
+  /* ===== SVG 图标（Lucide 风格，stroke-width 1.8） ===== */
+  const ICONS = {
+    diamond: '<path d="M12 3l8 9-8 9-8-9z"/><path d="M12 8l3.5 4L12 16l-3.5-4z"/>',
+    sliders: '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>',
+    layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="m22 12.5-9.17 4.17a2 2 0 0 1-1.66 0L2 12.5"/><path d="m22 17.5-9.17 4.17a2 2 0 0 1-1.66 0L2 17.5"/>',
+    prompt: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h2"/><path d="M8 17h8"/>',
+    bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+    workflow: '<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M9 6h6a3 3 0 0 1 3 3v6"/><path d="m16 12 2 3 2-3"/>',
+    wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+    regex: '<path d="m4 4 16 16"/><path d="M20 4 4 20"/><circle cx="12" cy="12" r="9"/>',
+    book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+    plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+    folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+    database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
+    moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+    maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+    close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    chevronDown: '<path d="m6 9 6 6 6-6"/>',
+    chevronUp: '<path d="m18 15-6-6-6 6"/>',
+    chevronRight: '<path d="m9 18 6-6-6-6"/>',
+    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    rotate: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+    shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    panelLeft: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+    arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
+  };
+  function icon(name, size = 16) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.info}</svg>`;
+  }
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
+  /* ===== 示例预设声明（放 extensions.presetVariables） ===== */
+  const INITIAL_PRESETS = [
+    {
+      id: 'transam',
+      name: 'TRANS-AM v7.8.72',
+      short: 'TRANS-AM',
+      origin: '原生 ST 预设 · 迁移自内置控制台脚本',
+      hasSchema: true,
+      groups: [
+        { id: 'core', label: '核心开关' },
+        { id: 'prose', label: '叙事与文风' },
+        { id: 'relation', label: '关系与选项' },
+        { id: 'advanced', label: '高级兼容' }
+      ],
+      variables: [
+        { name: 'ta-player-autowrite', label: '允许代写玩家行动', group: 'core', type: 'boolean', default: false, description: '关闭时保持玩家行动权在角色卡与用户手中；开启后模型可补全合理的角色行动。' },
+        { name: 'ta-parallel-view', label: '双视角叙事', group: 'core', type: 'boolean', default: false, description: '额外输出一段配角限知视角段落，受主视角门禁与角色卡授权约束。' },
+        { name: 'ta-card-compatibility', label: '角色卡兼容策略', group: 'core', type: 'select', default: 'auto', description: '决定预设规则与角色卡自带格式、状态面板冲突时的优先级。', options: [{ value: 'auto', label: '自动适配' }, { value: 'strict', label: '严格遵循卡片' }, { value: 'loose', label: '宽松兼容' }] },
+        { name: 'ta-choices', label: '行动选项', group: 'core', type: 'boolean', default: true, description: '在回复末尾输出可选行动建议块。' },
+        { name: 'ta-prose-wordlist', label: '启用文风词表', group: 'prose', type: 'boolean', default: false, description: '在提示词中挂载文风速查词表，增加少量常驻 Token。' },
+        { name: 'ta-min-words', label: '正文字数下限', group: 'prose', type: 'number', default: 800, min: 0, max: 5000, step: 100, unit: '字', description: '每轮正文的建议最低字数；设为 0 时不额外施加字数约束。' },
+        { name: 'ta-prose-style', label: '文风倾向', group: 'prose', type: 'select', allowCustom: true, default: '写实简洁', description: '可从常用文风选择，也可以直接输入自定义文风描述。', options: [{ value: '写实简洁', label: '写实简洁' }, { value: '细腻留白', label: '细腻留白' }, { value: '华丽浓郁', label: '华丽浓郁' }, { value: '冷峻克制', label: '冷峻克制' }] },
+        { name: 'ta-output-format', label: '正文容器格式', group: 'prose', type: 'select', default: 'ta_zh', description: '控制正文外层标签，方便正则与前端渲染脚本识别。', options: [{ value: 'ta_zh', label: '标准标签 (<ta_zh>)' }, { value: 'plain', label: '纯文本无标签' }, { value: 'paragraph', label: 'Markdown 段落' }] },
+        { name: 'ta-affection-hub', label: '关系快照', group: 'relation', type: 'boolean', default: true, description: '输出 <ta_hub> 关系快照；角色卡自带好感系统时可单独关闭。' },
+        { name: 'ta-choice-count', label: '选项数量', group: 'relation', type: 'number', default: 3, min: 1, max: 6, step: 1, unit: '个', description: '每次生成的行动建议条数。' },
+        { name: 'ta-relationship-pacing', label: '关系推进节奏', group: 'relation', type: 'select', default: 'natural', description: '控制好感增长与关系升级的克制程度。', options: [{ value: 'natural', label: '自然渐进' }, { value: 'slow', label: '慢热克制' }, { value: 'fast', label: '快速升温' }] },
+        { name: 'ta-4h-deep-execution', label: '深度规则执行', group: 'advanced', type: 'boolean', default: false, description: '强化规则自检提示，可能增加思考长度并降低缓存命中率。' },
+        { name: 'ta-history-fold', label: '折叠早期历史', group: 'advanced', type: 'boolean', default: true, description: '构建时折叠较旧楼层正文，仅保留摘要窗口内容。' },
+        { name: 'style', label: '补充文风标签', group: 'advanced', type: 'text', default: '冷峻克制', maxLength: 60, description: '示例：故意使用通用变量名，演示与已有聊天变量同名时的提示。' }
+      ]
+    },
+    {
+      id: 'meowssiah',
+      name: 'Meowssiah · 猫神 2.4',
+      short: 'Meowssiah',
+      origin: '原生 ST 预设 · 对应悬浮球与猫神菜单开关',
+      hasSchema: true,
+      groups: [
+        { id: 'thinking', label: '思考与创作' },
+        { id: 'cache', label: '缓存与增量' },
+        { id: 'chapter', label: '章节与摘要' }
+      ],
+      variables: [
+        { name: 'meow_think_depth', label: '思考深度档位', group: 'thinking', type: 'select', default: 'auto', description: '对应猫神菜单中的思考档位快捷切换。', options: [{ value: 'auto', label: '自动' }, { value: 'deep', label: '深度推演' }, { value: 'light', label: '轻量思考' }, { value: 'off', label: '关闭思考' }] },
+        { name: 'meow_prose_pace', label: '行文节奏', group: 'thinking', type: 'select', default: 'balanced', description: '调整场景推进速度与细节密度。', options: [{ value: 'tight', label: '紧凑推进' }, { value: 'balanced', label: '均衡' }, { value: 'lush', label: '细腻铺陈' }] },
+        { name: 'tailIncremental', label: '开关与绿灯尾部增量', group: 'thinking', type: 'boolean', default: false, description: '开关变化追加在对话末尾，避免破坏前文 KV 缓存。' },
+        { name: 'meow_keep_meta', label: '保留场外小纸条', group: 'thinking', type: 'boolean', default: false, description: '在构建时保留最近一次场外提示。' },
+        { name: 'meow_cache_tier', label: '缓存总档位', group: 'cache', type: 'select', default: 'balanced', description: '调整提示词前缀稳定策略；拨动细分项后可切回自定义。', options: [{ value: 'stable', label: '极致缓存稳定' }, { value: 'balanced', label: '均衡' }, { value: 'aggressive', label: '实时设定优先' }] },
+        { name: 'meow_context_window', label: '历史参考轮数', group: 'cache', type: 'number', default: 32, min: 8, max: 128, step: 4, unit: '楼', description: '构建时纳入的最近历史楼层范围。' },
+        { name: 'meow_summary_mode', label: '章节摘要模式', group: 'chapter', type: 'select', default: 'auto', description: '控制历史摘要注入时机。', options: [{ value: 'off', label: '关闭' }, { value: 'auto', label: '自动' }, { value: 'force', label: '每轮强制' }] },
+        { name: 'meow_chapter_detail', label: '章节卷宗附注', group: 'chapter', type: 'textarea', default: '', maxLength: 200, description: '附加到章节摘要模块末尾的自由文本。' }
+      ]
+    },
+    {
+      id: 'legacy',
+      name: '纯原生经典预设（无声明）',
+      short: '纯原生经典预设',
+      origin: '未包含 presetVariables 扩展字段 · 向后兼容示例',
+      hasSchema: false,
+      groups: [{ id: 'default', label: '默认分组' }],
+      variables: []
+    }
+  ];
+
+  const TYPE_LABEL = { boolean: '开关', select: '单选', number: '数字', text: '单行文本', textarea: '多行文本' };
+  const NAV_GROUPS = [
+    { label: '助手与幕后', items: [['assistant', '助手工作台', 'bot'], ['sidegen', '支线注释', 'terminal']] },
+    { label: '当前会话', items: [['files', '文件与变量', 'folder'], ['logs', '运行日志', 'terminal'], ['cache', '上下文压缩', 'database']] },
+    { label: '预设与系统', items: [['prompts', '预设与提示词', 'prompt'], ['agents', '智能体', 'layers'], ['pipeline', '自动任务', 'workflow'], ['tools', '工具与脚本', 'wrench'], ['regex', '正则清洗', 'regex'], ['wi', '世界书路由', 'book'], ['conn', 'API 连接', 'plug']] }
+  ];
+  const STORAGE_KEY = 'st-agentic:preset-vars-ui-prototype:v1';
+
+  function defaultOverrides(presetId) {
+    if (presetId === 'transam') return { 'ta-player-autowrite': true, 'ta-min-words': 1200, 'ta-prose-style': '克制电影感' };
+    if (presetId === 'meowssiah') return { tailIncremental: true };
+    return {};
+  }
+
+  const state = {
+    theme: 'dark',
+    device: 'desktop',
+    runMode: 'companion',
+    sidebarCollapsed: false,
+    activeNav: 'prompts',
+    promptTab: 'variables',
+    presetId: 'transam',
+    mode: 'settings', // settings | schema
+    selectedGroup: 'all',
+    statusFilter: 'all', // all | modified | attention
+    search: '',
+    showUsage: false,
+    includeValuesOnExport: false,
+    openMenu: null, // preset | export
+    modal: null, // { type: 'resetAll' } | { type: 'deleteVar', name }
+    mobileSchemaDetail: false,
+    schemaDraft: null,
+    schemaOriginalName: null,
+    values: Object.fromEntries(INITIAL_PRESETS.map((p) => [p.id, defaultOverrides(p.id)])),
+    presets: structuredClone(INITIAL_PRESETS),
+    toast: null
+  };
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if (saved && saved.values && typeof saved.values === 'object') state.values = saved.values;
+  } catch (_) {}
+
+  function persistValues() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.values)); } catch (_) {}
+  }
+
+  function currentPreset() { return state.presets.find((p) => p.id === state.presetId) || state.presets[0]; }
+  function sidecar(presetId = state.presetId) { return state.values[presetId] || (state.values[presetId] = {}); }
+  function currentValue(v) {
+    const bag = sidecar();
+    return Object.prototype.hasOwnProperty.call(bag, v.name) ? bag[v.name] : v.default;
+  }
+  function isModified(v) { return currentValue(v) !== v.default; }
+  function modifiedVars(preset = currentPreset()) { return preset.variables.filter(isModified); }
+  function collisionFor(v) {
+    if (state.presetId === 'transam' && v.name === 'style') return { scope: '当前聊天变量', value: '哥特' };
+    return null;
+  }
+  function groupLabel(preset, id) { return (preset.groups.find((g) => g.id === id) || {}).label || id || '未分组'; }
+  function formatDefault(v) {
+    if (v.type === 'boolean') return v.default ? '开启' : '关闭';
+    if (v.type === 'select') {
+      const opt = (v.options || []).find((o) => o.value === v.default);
+      return opt ? opt.label : String(v.default);
+    }
+    if (v.default === '') return '空字符串';
+    return `${v.default}${v.unit ? ' ' + v.unit : ''}`;
+  }
+
+  function toast(message) {
+    state.toast = message;
+    renderToast();
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => { state.toast = null; renderToast(); }, 2800);
+  }
+
+  function renderToast() {
+    document.getElementById('toast-layer').innerHTML = state.toast
+      ? `<div class="toast">${icon('check')}<span>${esc(state.toast)}</span></div>` : '';
+  }
+
+  /* ===== 外壳渲染 ===== */
+  function renderHeader() {
+    const p = currentPreset();
+    document.getElementById('ag-header').innerHTML = `
+      <div class="brand"><div class="brand-mark">${icon('diamond', 18)}</div><span>ST-Agentic</span></div>
+      <div class="runmode" role="group" aria-label="运行模式">
+        <button data-action="set-runmode" data-mode="off" class="${state.runMode === 'off' ? 'active' : ''}">关闭</button>
+        <button data-action="set-runmode" data-mode="companion" class="${state.runMode === 'companion' ? 'active' : ''}"><span class="dot"></span>伴生</button>
+        <button data-action="set-runmode" data-mode="takeover" class="${state.runMode === 'takeover' ? 'active' : ''}">接管</button>
+      </div>
+      <div class="ctx-group">
+        <button class="ctx-select conn-select" data-action="demo-nav-toast" title="选择主连接">${icon('plug', 15)}<span>连接</span><span class="ctx-val">OpenAI 主线路</span>${icon('chevronDown', 13)}</button>
+        <div style="position:relative">
+          <button class="ctx-select" data-action="toggle-menu" data-menu="preset" aria-expanded="${state.openMenu === 'preset'}" title="切换预设；可直达当前预设的变量设置">
+            ${icon('sliders', 15)}<span>预设</span><span class="ctx-val">${esc(p.name)}</span>${icon('chevronDown', 13)}
+          </button>
+          ${state.openMenu === 'preset' ? renderPresetDropdown() : ''}
+        </div>
+      </div>
+      <div class="header-spacer"></div>
+      <div class="header-actions">
+        <button class="btn btn-ghost hide-mobile" data-action="demo-import">${icon('upload', 15)}导入</button>
+        <span class="v-sep hide-mobile"></span>
+        <button class="icon-btn" data-action="toggle-theme" aria-label="切换深浅主题" title="切换深浅主题">${icon(state.theme === 'dark' ? 'sun' : 'moon')}</button>
+        <button class="icon-btn hide-mobile" data-action="demo-fullscreen" aria-label="全屏" title="全屏">${icon('maximize')}</button>
+        <button class="icon-btn" data-action="close-demo" aria-label="关闭控制台" title="关闭（原型仅提示）">${icon('close')}</button>
+      </div>`;
+  }
+
+  function renderPresetDropdown() {
+    return `<div class="dropdown" style="top:calc(100% + 6px);left:0;width:276px" role="menu">
+      ${state.presets.map((p) => `<button class="dropdown-menu-item" data-action="switch-preset" data-preset="${p.id}" role="menuitem">
+        ${icon(p.id === state.presetId ? 'check' : 'sliders', 14)}
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>
+        ${p.variables.length ? `<span class="badge">${p.variables.length}</span>` : `<span class="badge">无声明</span>`}
+      </button>`).join('')}
+      <div class="dropdown-sep"></div>
+      <button class="dropdown-menu-item" data-action="open-current-vars" role="menuitem">${icon('sliders', 14)}设置当前预设变量</button>
+    </div>`;
+  }
+
+  function renderMobileNav() {
+    const flat = NAV_GROUPS.flatMap((g) => g.items);
+    document.getElementById('mobile-nav').innerHTML = flat.map(([id, label]) =>
+      `<button data-action="nav" data-tab="${id}" class="${state.activeNav === id ? 'active' : ''}">${esc(label)}</button>`
+    ).join('');
+  }
+
+  function renderSidebar() {
+    const sb = document.getElementById('ag-sidebar');
+    sb.dataset.collapsed = String(state.sidebarCollapsed);
+    sb.innerHTML = NAV_GROUPS.map((g) => `
+      <div class="nav-group-title">${esc(g.label)}</div>
+      ${g.items.map(([id, label, ico]) => `<button class="nav-item ${state.activeNav === id ? 'active' : ''}" data-action="nav" data-tab="${id}" title="${esc(label)}">${icon(ico, 16)}<span class="nav-label">${esc(label)}</span></button>`).join('')}
+    `).join('') + `
+      <div class="sidebar-spacer"></div>
+      <button class="nav-item" data-action="toggle-sidebar" aria-expanded="${!state.sidebarCollapsed}" aria-controls="ag-sidebar" title="${state.sidebarCollapsed ? '展开侧栏' : '收起侧栏'}">${icon('panelLeft', 16)}<span class="sidebar-bottom-label nav-label">${state.sidebarCollapsed ? '' : '收起侧栏'}</span></button>`;
+  }
+
+  function applyShellTheme() {
+    document.getElementById('console-shell').dataset.theme = state.theme;
+    document.getElementById('shell-stage').dataset.device = state.device;
+    document.getElementById('pv-device-desktop').setAttribute('aria-pressed', String(state.device === 'desktop'));
+    document.getElementById('pv-device-mobile').setAttribute('aria-pressed', String(state.device === 'mobile'));
+    document.getElementById('pv-theme-btn').textContent = state.theme === 'dark' ? '切换浅色主题' : '切换深色主题';
+  }
+
+  /* ===== 主视图：预设变量设置 ===== */
+  function renderMain() {
+    const main = document.getElementById('ag-main');
+    if (state.activeNav !== 'prompts') {
+      const navLabel = NAV_GROUPS.flatMap((g) => g.items).find((x) => x[0] === state.activeNav)?.[1] || '';
+      main.innerHTML = `<div class="empty-state"><div class="empty-icon">${icon('layers', 22)}</div><div class="empty-title">${esc(navLabel)}（原型占位）</div><div class="empty-desc">本原型用于评审「预设与提示词 → 预设变量」面板与声明编辑器，其余控制台视图未展开。</div><button class="btn btn-primary" data-action="nav" data-tab="prompts">返回预设与提示词</button></div>`;
+      return;
+    }
+
+    const p = currentPreset();
+    const hasVars = p.hasSchema && p.variables.length > 0;
+    const mods = modifiedVars(p).length;
+
+    if (state.mode === 'schema') {
+      main.innerHTML = renderSchemaMode(p);
+      return;
+    }
+
+    main.innerHTML = `
+      <div class="view-top">
+        <div class="subbar">
+          <div class="ag-segmented" role="tablist" aria-label="预设与提示词子页签">
+            <button role="tab" aria-selected="${state.promptTab === 'blocks'}" class="${state.promptTab === 'blocks' ? 'active' : ''}" data-action="set-prompt-tab" data-value="blocks">提示词积木</button>
+            <button role="tab" aria-selected="${state.promptTab === 'variables'}" class="${state.promptTab === 'variables' ? 'active' : ''}" data-action="set-prompt-tab" data-value="variables">预设变量${hasVars ? `<span class="badge">${p.variables.length}</span>` : ''}</button>
+          </div>
+          <span class="save-hint"><span class="dot"></span>当前值仅保存在本机 · 修改即生效</span>
+        </div>
+        <div class="preset-bar">
+          <div class="preset-identity">
+            <div class="preset-icon">${icon('sliders', 18)}</div>
+            <div>
+              <div class="preset-name">${esc(p.name)}</div>
+              <div class="preset-sub">${esc(p.origin)}</div>
+            </div>
+            ${mods ? `<span class="badge badge-primary tabular">已修改 ${mods} 项</span>` : (hasVars ? `<span class="badge">全部为默认值</span>` : '')}
+          </div>
+          ${state.promptTab === 'variables' ? `<div class="preset-actions">
+            <button class="btn btn-secondary" data-action="open-schema">${icon('edit', 15)}声明变量</button>
+            <div style="position:relative">
+              <button class="btn btn-secondary" data-action="toggle-menu" data-menu="export" aria-expanded="${state.openMenu === 'export'}">${icon('download', 15)}导出${icon('chevronDown', 13)}</button>
+              ${state.openMenu === 'export' ? renderExportPopover(p) : ''}
+            </div>
+            <button class="btn btn-ghost" data-action="reset-all" ${mods ? '' : 'disabled'} title="将所有已修改变量恢复为声明的默认值">${icon('rotate', 15)}恢复默认</button>
+          </div>` : ''}
+        </div>
+        ${state.promptTab === 'variables' ? `
+          <div class="ag-banner">
+            ${icon('info', 16).replace('aria-hidden="true"', 'aria-hidden="true" class="banner-ico"')}
+            <div class="banner-text"><strong>临时变量</strong>：构建与提示词处理阶段写入变量系统，结束后自动删除（撞名时恢复原值）。当前值不随预设导出。</div>
+            <button class="banner-link" data-action="toggle-usage">${state.showUsage ? '收起读取示例' : '模板中如何读取'}${icon(state.showUsage ? 'chevronUp' : 'chevronDown', 14)}</button>
+          </div>
+          ${state.showUsage ? renderUsagePanel(p) : ''}
+        ` : ''}
+      </div>
+      ${state.promptTab === 'blocks' ? renderBlocksPlaceholder() : (hasVars ? `
+        <div class="view-top" style="padding-top:0;padding-bottom:10px">
+          ${renderFilterToolbar(p)}
+        </div>
+        ${renderVariablesBody(p)}
+      ` : renderNoSchemaEmpty(p))}`;
+  }
+
+  function renderExportPopover(p) {
+    const count = modifiedVars(p).length;
+    return `<div class="dropdown export-pop" role="dialog" aria-label="导出预设">
+      <div class="export-pop-title">导出当前预设</div>
+      <label class="check-row">
+        <input type="checkbox" id="include-values-check" data-action="include-values" ${state.includeValuesOnExport ? 'checked' : ''} />
+        <span><span class="check-row-label">同时导出当前变量值</span><div class="check-row-sub">默认不勾选，避免把个人配置污染到分享出去的预设</div></span>
+      </label>
+      <div class="export-summary">
+        ${state.includeValuesOnExport
+          ? `将包含：变量声明（${p.variables.length} 项）+ 当前值快照（含 ${count} 项本地修改）。导入方会被询问是否采用这些值。`
+          : `将包含：仅变量声明与默认值（${p.variables.length} 项）。<br/>不包含本机修改值、不包含聊天变量。`}
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="btn btn-secondary" data-action="export-values-only" ${count ? '' : 'disabled'}>仅导出当前值</button>
+        <button class="btn btn-primary" data-action="do-export">导出 JSON</button>
+      </div>
+    </div>`;
+  }
+
+  function renderUsagePanel(p) {
+    const sampleBool = p.variables.find((v) => v.type === 'boolean') || { name: 'my_flag' };
+    const sampleAny = p.variables.find((v) => v.type !== 'boolean') || sampleBool;
+    return `<div class="usage-panel">
+      <div class="usage-cell"><div class="usage-label">ST 原生宏 · 条件开关</div><div class="usage-code"><span class="tok">{{if .${esc(sampleBool.name)}}}</span>正文…<span class="tok">{{else}}</span>…<span class="tok">{{/if}}</span></div></div>
+      <div class="usage-cell"><div class="usage-label">ST 原生宏 / JS-Slash-Runner 取值</div><div class="usage-code"><span class="tok">{{getvar::${esc(sampleAny.name)}}}</span></div></div>
+      <div class="usage-cell"><div class="usage-label">ST-Prompt-Template (EJS)</div><div class="usage-code">&lt;%- getvar('${esc(sampleAny.name)}') %&gt;</div></div>
+    </div>`;
+  }
+
+  function renderFilterToolbar(p) {
+    const mods = p.variables.filter(isModified).length;
+    const att = p.variables.filter(collisionFor).length;
+    return `<div class="toolbar-row" style="margin-top:0">
+      <div class="search-wrap">${icon('search', 16)}<input class="text-input" type="search" placeholder="搜索名称、变量名或说明…" value="${esc(state.search)}" data-focus-id="var-search" data-input="var-search" aria-label="搜索预设变量" /></div>
+      <div class="ag-segmented" role="group" aria-label="状态筛选">
+        <button class="${state.statusFilter === 'all' ? 'active' : ''}" data-action="status-filter" data-value="all">全部</button>
+        <button class="${state.statusFilter === 'modified' ? 'active' : ''}" data-action="status-filter" data-value="modified">已修改${mods ? ` (${mods})` : ''}</button>
+        ${att ? `<button class="${state.statusFilter === 'attention' ? 'active' : ''}" data-action="status-filter" data-value="attention">同名提示 (${att})</button>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function filteredVariables(p) {
+    const q = state.search.trim().toLowerCase();
+    return p.variables.filter((v) => {
+      if (state.selectedGroup !== 'all' && v.group !== state.selectedGroup) return false;
+      if (state.statusFilter === 'modified' && !isModified(v)) return false;
+      if (state.statusFilter === 'attention' && !collisionFor(v)) return false;
+      if (q && ![v.name, v.label, v.description].some((s) => String(s || '').toLowerCase().includes(q))) return false;
+      return true;
+    });
+  }
+
+  function renderGroupRail(p) {
+    const groups = p.groups.filter((g) => p.variables.some((v) => v.group === g.id));
+    const totalMods = p.variables.filter(isModified).length;
+    return `<div class="group-rail" aria-label="变量分组">
+      <div class="rail-title">变量分组</div>
+      <div class="rail-chip-scroll">
+        <button class="group-item ${state.selectedGroup === 'all' ? 'active' : ''}" data-action="select-group" data-group="all">
+          <span class="g-name">全部变量</span><span class="g-count">${p.variables.length}</span>${totalMods ? `<span class="g-mod" title="${totalMods} 项已修改">${totalMods}</span>` : ''}
+        </button>
+        ${groups.map((g) => {
+          const list = p.variables.filter((v) => v.group === g.id);
+          const m = list.filter(isModified).length;
+          return `<button class="group-item ${state.selectedGroup === g.id ? 'active' : ''}" data-action="select-group" data-group="${esc(g.id)}">
+            <span class="g-name">${esc(g.label)}</span><span class="g-count">${list.length}</span>${m ? `<span class="g-mod" title="${m} 项已修改">${m}</span>` : ''}
+          </button>`;
+        }).join('')}
+      </div>
+      <div class="isolation-note">
+        <div class="isolation-head">${icon('shield', 14)}Agent 工具侧隔离</div>
+        声明的 ${p.variables.length} 个变量名对 <span class="mono">read_variables</span>、<span class="mono">patch_variables</span> 和 <span class="mono">*/variables.json</span> 隐藏；旧预设其他变量不受影响。
+      </div>
+    </div>`;
+  }
+
+  function renderVariablesBody(p) {
+    const list = filteredVariables(p);
+    return `<div class="var-layout">
+      ${renderGroupRail(p)}
+      <div class="var-scroll" id="var-scroll">
+        ${list.length === 0 ? `<div class="empty-state"><div class="empty-icon">${icon('search', 20)}</div><div class="empty-title">没有匹配的变量</div><div class="empty-desc">试试清空搜索关键词或切换分组筛选。</div><button class="btn btn-secondary" data-action="clear-filters">清空筛选</button></div>` : renderVariableSections(p, list)}
+      </div>
+    </div>`;
+  }
+
+  function renderVariableSections(p, list) {
+    const order = [...p.groups.map((g) => g.id), ...new Set(list.map((v) => v.group).filter((g) => !p.groups.some((x) => x.id === g)))];
+    return order.map((gid) => {
+      const items = list.filter((v) => v.group === gid);
+      if (!items.length) return '';
+      const totalInGroup = p.variables.filter((v) => v.group === gid).length;
+      const modsInGroup = p.variables.filter((v) => v.group === gid && isModified(v)).length;
+      return `<section class="var-section">
+        <div class="var-section-head">
+          <div class="var-section-title">${esc(groupLabel(p, gid))}<span class="var-section-sub tabular">${items.length}${items.length !== totalInGroup ? ` / ${totalInGroup}` : ''} 项${modsInGroup ? ` · ${modsInGroup} 项已修改` : ''}</span></div>
+        </div>
+        <div class="var-group">${items.map((v) => renderVariableRow(v)).join('')}</div>
+      </section>`;
+    }).join('');
+  }
+
+  function renderVariableRow(v) {
+    const cur = currentValue(v);
+    const mod = isModified(v);
+    const collision = collisionFor(v);
+    const safeId = v.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `<div class="var-row" data-row-name="${esc(v.name)}">
+      <div class="var-info">
+        <div class="var-label-row"><span class="var-label">${esc(v.label || v.name)}</span>${mod ? '<span class="badge badge-primary">已修改</span>' : ''}${collision ? '<span class="badge badge-warning">同名提示</span>' : ''}</div>
+        <div class="var-key-line"><span class="var-key">${esc(v.name)}</span><span>· ${esc(TYPE_LABEL[v.type] || v.type)}</span><span>· 默认：${esc(formatDefault(v))}</span></div>
+        ${v.description ? `<div class="var-desc">${esc(v.description)}</div>` : ''}
+        ${collision ? `<div class="conflict-hint">${icon('alert', 13)}与${esc(collision.scope)}「${esc(v.name)} = ${esc(collision.value)}」同名；构建结束后将恢复原值。</div>` : ''}
+      </div>
+      <div class="var-control">${renderVariableControl(v, cur, safeId)}</div>
+      <button class="icon-btn var-reset ${mod ? 'modified' : ''}" data-action="reset-var" data-name="${esc(v.name)}" ${mod ? '' : 'disabled'} aria-label="恢复默认值：${esc(v.label)}" title="${mod ? `恢复默认值（${esc(formatDefault(v))}）` : '当前已是默认值'}">${icon('rotate', 16)}</button>
+    </div>`;
+  }
+
+  function renderVariableControl(v, cur, safeId) {
+    const nameAttr = esc(v.name);
+    if (v.type === 'boolean') {
+      return `<div class="control-inline"><button type="button" class="switch-hit" role="switch" aria-checked="${cur === true}" data-action="toggle-var" data-name="${nameAttr}" aria-label="${esc(v.label)}"><span class="switch-track"></span></button><span style="font-size:13px;color:${cur === true ? 'var(--foreground)' : 'var(--muted-foreground)'}">${cur === true ? '开启' : '关闭'}</span></div>`;
+    }
+    if (v.type === 'select' && !v.allowCustom) {
+      return `<select class="text-input" data-var-select="${nameAttr}" data-focus-id="sel-${safeId}" aria-label="${esc(v.label)}">${(v.options || []).map((o) => `<option value="${esc(o.value)}" ${o.value === cur ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+    }
+    if (v.type === 'select') {
+      return `<input class="text-input" list="dl-${safeId}" value="${esc(cur)}" placeholder="选择或直接输入…" data-var-text="${nameAttr}" data-focus-id="txt-${safeId}" aria-label="${esc(v.label)}" />
+        <datalist id="dl-${safeId}">${(v.options || []).map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')}</datalist>
+        <div class="control-hint">支持多选一，也可输入自定义值</div>`;
+    }
+    if (v.type === 'number') {
+      return `<div class="control-inline">
+        <input type="range" class="range-input" min="${v.min ?? 0}" max="${v.max ?? 100}" step="${v.step ?? 1}" value="${esc(cur)}" data-var-number="${nameAttr}" data-kind="range" aria-label="${esc(v.label)}滑块" />
+        <input type="number" class="text-input num-input" min="${v.min ?? 0}" max="${v.max ?? 100}" step="${v.step ?? 1}" value="${esc(cur)}" data-var-number="${nameAttr}" data-kind="num" data-focus-id="num-${safeId}" aria-label="${esc(v.label)}数值" />
+      </div>
+      <div class="var-error" data-error-for="${nameAttr}" hidden></div>
+      <div class="control-hint">范围 ${v.min ?? 0}–${v.max ?? 100}${v.unit ? ' ' + esc(v.unit) : ''} · 步长 ${v.step ?? 1}（越界输入不会生效）</div>`;
+    }
+    if (v.type === 'textarea') {
+      return `<textarea class="text-input" rows="2" ${v.maxLength ? `maxlength="${v.maxLength}"` : ''} data-var-text="${nameAttr}" data-focus-id="txt-${safeId}" aria-label="${esc(v.label)}">${esc(cur)}</textarea>
+        ${v.maxLength ? `<div class="control-hint tabular">最多 ${v.maxLength} 字</div>` : ''}`;
+    }
+    return `<input type="text" class="text-input" value="${esc(cur)}" ${v.maxLength ? `maxlength="${v.maxLength}"` : ''} placeholder="输入文本…" data-var-text="${nameAttr}" data-focus-id="txt-${safeId}" aria-label="${esc(v.label)}" />
+      ${v.maxLength ? `<div class="control-hint tabular">最多 ${v.maxLength} 字</div>` : ''}`;
+  }
+
+  function renderNoSchemaEmpty(p) {
+    return `<div style="flex:1;overflow-y:auto"><div class="empty-state">
+      <div class="empty-icon">${icon('sliders', 22)}</div>
+      <div class="empty-title">此预设未声明预设变量</div>
+      <div class="empty-desc">旧预设的 <span class="mono">{{setvar::...}}</span>、普通提示词和原有脚本菜单完全不受影响。<br/>为它声明变量后，可获得带校验与默认值、不随预设导出当前值的统一开关面板。</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn btn-primary" data-action="new-variable">${icon('plus', 15)}新建变量声明</button><button class="btn btn-secondary" data-action="demo-import-schema">导入声明 JSON</button></div>
+    </div></div>`;
+  }
+
+  function renderBlocksPlaceholder() {
+    return `<div class="blocks-pane">
+      <div class="toolbar-row" style="margin-top:0;justify-content:space-between"><div><div style="font-weight:600">提示词积木</div><div class="preset-sub">当前预设的提示词条目与顺序（此处为布局参照占位）</div></div><button class="btn btn-secondary">${icon('plus', 15)}新建积木</button></div>
+      ${[['核心规则与输出契约', true], ['角色卡与世界书注入点', true], ['文风与视角模块（受预设变量控制）', true], ['旧版开关占位条目 {{setvar::...}}', false]].map(([t, on]) => `<div class="block-row ${on ? '' : 'off'}"><span>${esc(t)}</span><span class="badge">${on ? '已启用' : '已停用'}</span></div>`).join('')}
+    </div>`;
+  }
+
+  /* ===== 声明（作者）编辑模式 ===== */
+  function draftFromVariable(p, v) {
+    const d = structuredClone(v);
+    d.groupLabel = groupLabel(p, v.group);
+    return d;
+  }
+
+  function newDraft(p) {
+    const g = p.groups[0] || { id: 'default', label: '默认分组' };
+    return { name: '', label: '', group: g.id, groupLabel: g.label, type: 'boolean', default: false, description: '', options: [{ value: 'option_a', label: '选项 A' }, { value: 'option_b', label: '选项 B' }], allowCustom: false, min: 0, max: 100, step: 1 };
+  }
+
+  function renderSchemaMode(p) {
+    const d = state.schemaDraft;
+    return `
+      <div class="schema-topbar">
+        <div class="schema-topbar-left">
+          <button class="btn btn-ghost" data-action="close-schema">${icon('arrowLeft', 16)}变量设置</button>
+          <span style="color:var(--border)">/</span>
+          <span class="schema-title">声明预设变量</span>
+          <span class="badge">${p.variables.length} 项</span>
+          <span class="preset-sub">写入 presetVariables</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-secondary" data-action="demo-import-schema">${icon('upload', 15)}导入声明</button>
+          <button class="btn btn-secondary" data-action="new-variable">${icon('plus', 15)}新建变量</button>
+        </div>
+      </div>
+      <div class="schema-split ${state.mobileSchemaDetail ? 'mobile-detail-open' : ''}">
+        <div class="schema-list-pane">
+          <div class="search-wrap" style="margin-bottom:8px">${icon('search', 16)}<input class="text-input" placeholder="搜索声明…" value="${esc(state.schemaSearch || '')}" data-input="schema-search" data-focus-id="schema-search" aria-label="搜索变量声明" /></div>
+          ${renderSchemaListItems(p)}
+          <button class="btn btn-ghost" style="width:100%;margin-top:8px" data-action="new-variable">${icon('plus', 15)}新建变量声明</button>
+        </div>
+        <div class="schema-detail-pane">
+          ${d ? renderDraftEditor(p, d) : `<div class="empty-state"><div class="empty-icon">${icon('sliders', 22)}</div><div class="empty-title">选择或新建一个变量声明</div><div class="empty-desc">声明决定变量名、默认值、类型与校验规则；用户修改后的当前值不会写入这里。</div><button class="btn btn-primary" data-action="new-variable">${icon('plus', 15)}新建变量声明</button></div>`}
+        </div>
+      </div>`;
+  }
+
+  function renderSchemaListItems(p) {
+    const q = (state.schemaSearch || '').trim().toLowerCase();
+    const list = p.variables.filter((v) => !q || v.name.toLowerCase().includes(q) || (v.label || '').toLowerCase().includes(q));
+    if (!list.length) return `<div style="padding:18px 8px;font-size:12px;color:var(--muted-foreground);text-align:center">${p.variables.length ? '没有匹配的声明' : '尚未声明任何变量'}</div>`;
+    return list.map((v) => `<button class="schema-list-item ${state.schemaOriginalName === v.name ? 'active' : ''}" data-action="edit-var" data-name="${esc(v.name)}">
+      <span class="schema-item-top"><span class="schema-item-name">${esc(v.label || v.name)}</span><span class="badge">${esc(TYPE_LABEL[v.type] || v.type)}</span></span>
+      <span class="schema-item-key">${esc(v.name)}</span>
+    </button>`).join('');
+  }
+
+  function renderDraftEditor(p, d) {
+    const editingExisting = state.schemaOriginalName !== null;
+    const previewName = d.name || 'variable_name';
+    const previewMacro = d.type === 'boolean' ? `{{if .${previewName}}}…{{/if}}` : `{{getvar::${previewName}}}`;
+    return `<div class="form-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;gap:8px;flex-wrap:wrap">
+        <div><div style="font-size:14px;font-weight:600">${editingExisting ? '编辑变量声明' : '新建变量声明'}</div><div class="preset-sub">当前值不在此编辑；此处只保存随预设导出的定义</div></div>
+        ${editingExisting ? '<span class="badge badge-success">已随预设导出</span>' : '<span class="badge">未保存草稿</span>'}
+      </div>
+      ${state.formError ? `<div class="var-error" style="font-size:13px;padding:8px 10px;border-radius:var(--radius-md);background:color-mix(in srgb, var(--error) 10%, transparent);margin-bottom:14px">${esc(state.formError)}</div>` : ''}
+
+      <div class="form-grid">
+        <div class="form-field">
+          <label class="form-label">变量名 <span class="req">*</span></label>
+          <input class="text-input" style="font-family:var(--font-mono)" value="${esc(d.name)}" placeholder="例如 ta-player-autowrite" data-draft="name" />
+          <div class="form-hint">实际写入的 ST local variable 名，不自动加前缀。临时变量，构建后删除；请避免与已有变量重名。</div>
+        </div>
+        <div class="form-field">
+          <label class="form-label">显示名称 <span class="req">*</span></label>
+          <input class="text-input" value="${esc(d.label)}" placeholder="例如 允许代写玩家行动" data-draft="label" />
+        </div>
+        <div class="form-field">
+          <label class="form-label">变量类型</label>
+          <select class="text-input" data-draft="type">${Object.entries(TYPE_LABEL).map(([k, v]) => `<option value="${k}" ${d.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        </div>
+        <div class="form-field">
+          <label class="form-label">所属分组</label>
+          <input class="text-input" list="draft-groups" value="${esc(d.groupLabel || '')}" placeholder="分组名称" data-draft="groupLabel" />
+          <datalist id="draft-groups">${p.groups.map((g) => `<option value="${esc(g.label)}"></option>`).join('')}</datalist>
+          <div class="form-hint">输入已有分组名或新分组名</div>
+        </div>
+      </div>
+
+      <div class="form-field" style="margin-top:16px">
+        <label class="form-label">默认值 <span class="req">*</span></label>
+        ${d.type === 'boolean'
+          ? `<select class="text-input" data-draft="defaultBool"><option value="true" ${d.default === true ? 'selected' : ''}>开启（true）</option><option value="false" ${d.default !== true ? 'selected' : ''}>关闭（false）</option></select>`
+          : d.type === 'textarea'
+            ? `<textarea class="text-input" rows="2" data-draft="default">${esc(d.default)}</textarea>`
+            : `<input class="text-input" type="${d.type === 'number' ? 'number' : 'text'}" value="${esc(d.default)}" data-draft="default" ${d.type === 'number' ? `min="${d.min ?? 0}" max="${d.max ?? 100}" step="${d.step ?? 1}"` : ''} />`}
+        <div class="form-hint">「恢复默认」和「恢复全部默认」会回到此值；用户未改动的项始终跟随声明默认值。</div>
+      </div>
+
+      ${d.type === 'select' ? `
+        <div class="form-section-title">选项列表</div>
+        <div class="opt-row opt-row-head"><span>选项值（存入变量）</span><span>显示名称</span><span></span></div>
+        ${(d.options || []).map((o, i) => `<div class="opt-row">
+          <input class="text-input opt-value-input" value="${esc(o.value)}" placeholder="value" data-opt-index="${i}" data-opt-field="value" />
+          <input class="text-input opt-label-input" value="${esc(o.label)}" placeholder="显示名称" data-opt-index="${i}" data-opt-field="label" />
+          <button class="icon-btn btn-danger opt-del" data-action="remove-option" data-index="${i}" aria-label="删除选项 ${i + 1}" title="删除选项">${icon('trash', 15)}</button>
+        </div>`).join('')}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:8px">
+          <button class="btn btn-secondary" data-action="add-option">${icon('plus', 14)}添加选项</button>
+          <div class="control-inline" style="gap:8px">
+            <button type="button" class="switch-hit" role="switch" aria-checked="${!!d.allowCustom}" data-action="draft-toggle-custom" aria-label="允许自定义值"><span class="switch-track"></span></button>
+            <span style="font-size:12px">允许输入选项之外的自定义值</span>
+          </div>
+        </div>` : ''}
+
+      ${d.type === 'number' ? `
+        <div class="form-section-title">数值范围与校验</div>
+        <div class="form-grid-3">
+          <div class="form-field"><label class="form-label">最小值</label><input type="number" class="text-input" value="${esc(d.min ?? 0)}" data-draft="min" /></div>
+          <div class="form-field"><label class="form-label">最大值</label><input type="number" class="text-input" value="${esc(d.max ?? 100)}" data-draft="max" /></div>
+          <div class="form-field"><label class="form-label">步长</label><input type="number" class="text-input" value="${esc(d.step ?? 1)}" data-draft="step" /></div>
+        </div>` : ''}
+
+      ${d.type === 'text' || d.type === 'textarea' ? `
+        <div class="form-section-title">文本约束（可选）</div>
+        <div class="form-grid">
+          <div class="form-field"><label class="form-label">最大长度</label><input type="number" class="text-input" value="${esc(d.maxLength ?? '')}" placeholder="不限制" data-draft="maxLength" /></div>
+          <div class="form-field"><label class="form-label">校验正则</label><input class="text-input" style="font-family:var(--font-mono)" value="${esc(d.pattern || '')}" placeholder="例如 ^[^\\n]+$" data-draft="pattern" /><div class="form-hint">非法输入不会覆盖上次有效值</div></div>
+        </div>` : ''}
+
+      <div class="form-section-title">说明与预览</div>
+      <div class="form-field">
+        <label class="form-label">变量说明</label>
+        <textarea class="text-input" rows="2" placeholder="向使用者解释这个开关控制什么、何时建议开启…" data-draft="description">${esc(d.description || '')}</textarea>
+      </div>
+      <div class="usage-cell">
+        <div class="usage-label">构建期模板读取预览</div>
+        <div class="usage-code" id="draft-macro-preview">${esc(previewMacro)}</div>
+      </div>
+
+      <div class="form-footer">
+        ${editingExisting ? `<button class="btn btn-danger" data-action="open-delete-var" data-name="${esc(state.schemaOriginalName)}">${icon('trash', 15)}删除声明</button>` : '<span></span>'}
+        <div class="form-footer-right">
+          <button class="btn btn-secondary" data-action="cancel-draft">取消</button>
+          <button class="btn btn-primary" data-action="save-draft">保存声明</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderModal() {
+    const layer = document.getElementById('modal-layer');
+    if (!state.modal) { layer.innerHTML = ''; return; }
+    if (state.modal.type === 'resetAll') {
+      const n = modifiedVars().length;
+      layer.innerHTML = `<div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-label="恢复全部默认">
+        <div class="modal-head"><span>恢复全部默认值？</span><button class="icon-btn" data-action="close-modal" aria-label="关闭">${icon('close')}</button></div>
+        <div class="modal-body">将清除当前预设在<strong style="color:var(--foreground)">本机保存的 ${n} 项覆盖值</strong>，全部恢复为声明默认值。不会影响聊天或全局变量，也不会修改预设文件。</div>
+        <div class="modal-foot"><button class="btn btn-secondary" data-action="close-modal">取消</button><button class="btn btn-primary" data-action="confirm-reset-all">恢复默认</button></div>
+      </div></div>`;
+    } else if (state.modal.type === 'deleteVar') {
+      layer.innerHTML = `<div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-label="删除变量声明">
+        <div class="modal-head"><span>删除变量声明</span><button class="icon-btn" data-action="close-modal" aria-label="关闭">${icon('close')}</button></div>
+        <div class="modal-body">确定删除声明 <span class="mono" style="color:var(--foreground)">${esc(state.modal.name)}</span> 吗？对应的本地覆盖值也会一并清理。此操作只影响声明，不删除聊天里的其他变量。</div>
+        <div class="modal-foot"><button class="btn btn-secondary" data-action="close-modal">取消</button><button class="btn btn-danger-solid" data-action="confirm-delete-var" data-name="${esc(state.modal.name)}">删除声明</button></div>
+      </div></div>`;
+    }
+  }
+
+  /* ===== 值更新与导出 ===== */
+  function setVarValue(name, value) {
+    const v = currentPreset().variables.find((x) => x.name === name);
+    if (!v) return;
+    const bag = sidecar();
+    if (value === v.default) delete bag[v.name]; else bag[v.name] = value;
+    persistValues();
+  }
+
+  function rerenderWithFocus(focusSelector) {
+    renderMain();
+    if (focusSelector) {
+      requestAnimationFrame(() => {
+        const el = document.querySelector(focusSelector);
+        if (el) el.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  function downloadJson(filename, data) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function cleanVariableForExport(v) {
+    const keys = ['name', 'label', 'group', 'type', 'default', 'description', 'options', 'allowCustom', 'min', 'max', 'step', 'unit', 'maxLength', 'pattern'];
+    const out = {};
+    for (const k of keys) if (v[k] !== undefined && v[k] !== false && !(k === 'description' && v[k] === '')) out[k] = v[k];
+    return out;
+  }
+
+  function doExportPreset() {
+    const p = currentPreset();
+    const payload = {
+      name: p.name,
+      prompts: [{ name: '示例提示词', content: '此处为原型示意；真实预设完整导出提示词条目。' }],
+      extensions: {
+        presetVariables: { version: 1, groups: p.groups, variables: p.variables.map(cleanVariableForExport) }
+      }
+    };
+    if (state.includeValuesOnExport) payload.extensions.presetVariablesValues = { ...sidecar(p.id) };
+    downloadJson(`${p.short}-preset-variables.json`, payload);
+    state.openMenu = null;
+    renderMain();
+    toast(state.includeValuesOnExport ? '已导出预设（包含当前值快照）' : '已导出预设（不含本机当前值）');
+  }
+
+  function commitDraftFromDom() {
+    // 文本字段在 change/input 时已同步到 state.schemaDraft；此处集中规整数值
+    const d = state.schemaDraft;
+    if (!d) return;
+    d.name = String(d.name || '').trim();
+    d.label = String(d.label || '').trim() || d.name;
+    d.groupLabel = String(d.groupLabel || '').trim() || '默认分组';
+    d.description = String(d.description || '');
+  }
+
+  function saveDraft() {
+    const p = currentPreset();
+    const d = state.schemaDraft;
+    if (!d) return;
+    commitDraftFromDom();
+    const errEl = () => renderMain();
+    if (!d.name || /[\s:{}]/.test(d.name)) { state.formError = '变量名不能为空，且不能包含空格、冒号或大括号。'; errEl(); return; }
+    const dup = p.variables.find((v) => v.name === d.name && v.name !== state.schemaOriginalName);
+    if (dup) { state.formError = `变量名「${d.name}」已在声明列表中存在。`; errEl(); return; }
+
+    let group = p.groups.find((g) => g.label === d.groupLabel);
+    if (!group) { group = { id: `g_${Date.now().toString(36)}`, label: d.groupLabel }; p.groups.push(group); }
+
+    const item = { name: d.name, label: d.label, group: group.id, type: d.type, default: d.default, description: d.description };
+    if (d.type === 'number') {
+      const def = Number(d.default);
+      const min = Number(d.min); const max = Number(d.max); const step = Number(d.step);
+      item.min = Number.isFinite(min) ? min : 0; item.max = Number.isFinite(max) ? max : 100; item.step = step > 0 ? step : 1;
+      if (!Number.isFinite(def) || def < item.min || def > item.max) { state.formError = `数字默认值需位于 ${item.min}–${item.max} 之间。`; errEl(); return; }
+      item.default = def; item.unit = d.unit || '';
+    } else if (d.type === 'boolean') {
+      item.default = d.default === true || d.default === 'true';
+    } else {
+      item.default = String(d.default ?? '');
+      if (d.maxLength !== undefined && d.maxLength !== '') item.maxLength = Number(d.maxLength);
+      if (d.pattern) item.pattern = d.pattern;
+    }
+    if (d.type === 'select') {
+      const opts = (d.options || []).filter((o) => String(o.value).trim() !== '').map((o) => ({ value: String(o.value), label: String(o.label || o.value) }));
+      if (!opts.length && !d.allowCustom) { state.formError = '单选变量至少需要一个有效选项，或开启「允许自定义值」。'; errEl(); return; }
+      item.options = opts;
+      item.allowCustom = !!d.allowCustom;
+      if (!item.allowCustom && opts.length && !opts.some((o) => o.value === item.default)) item.default = opts[0].value;
+    }
+    if (item.pattern) { try { new RegExp(item.pattern); } catch (_) { state.formError = '校验正则语法无效。'; errEl(); return; } }
+
+    if (state.schemaOriginalName) {
+      const idx = p.variables.findIndex((v) => v.name === state.schemaOriginalName);
+      if (idx >= 0) p.variables[idx] = item; else p.variables.push(item);
+      if (state.schemaOriginalName !== item.name) {
+        const bag = sidecar();
+        if (Object.prototype.hasOwnProperty.call(bag, state.schemaOriginalName)) { bag[item.name] = bag[state.schemaOriginalName]; delete bag[state.schemaOriginalName]; persistValues(); }
+      }
+    } else {
+      p.variables.push(item);
+    }
+    p.hasSchema = true;
+    state.schemaOriginalName = item.name;
+    state.schemaDraft = draftFromVariable(p, item);
+    state.formError = '';
+    renderMain();
+    toast('声明已更新（原型内存），当前值仍单独保存');
+  }
+
+  /* ===== 交互事件委托 ===== */
+  function renderAllShell() {
+    applyShellTheme();
+    renderHeader();
+    renderMobileNav();
+    renderSidebar();
+    renderMain();
+    renderModal();
+    renderToast();
+  }
+
+  function updateDraftField(el) {
+    const d = state.schemaDraft;
+    if (!d) return;
+    const f = el.dataset.draft;
+    if (f === 'defaultBool') d.default = el.value === 'true';
+    else d[f] = el.value;
+    const preview = document.getElementById('draft-macro-preview');
+    if (preview) {
+      const n = d.name || 'variable_name';
+      preview.textContent = d.type === 'boolean' ? `{{if .${n}}}…{{/if}}` : `{{getvar::${n}}}`;
+    }
+  }
+
+  document.addEventListener('click', (ev) => {
+    if (state.openMenu && !ev.target.closest('.dropdown') && !ev.target.closest('[data-action="toggle-menu"]')) {
+      state.openMenu = null; renderHeader(); renderMain();
+    }
+    const btn = ev.target.closest('[data-action]');
+    if (!btn || btn.matches('input[type="checkbox"]')) return;
+    const action = btn.dataset.action;
+    const p = currentPreset();
+
+    switch (action) {
+      case 'set-runmode': state.runMode = btn.dataset.mode; renderHeader(); break;
+      case 'toggle-theme': state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyShellTheme(); renderHeader(); break;
+      case 'demo-fullscreen': toast('原型提示：实际控制台会切换浏览器全屏'); break;
+      case 'close-demo': toast('原型提示：实际环境此处关闭 <dialog id="agentic-app">'); break;
+      case 'demo-nav-toast': toast('主连接切换沿用顶栏现有选择器'); break;
+      case 'demo-import': toast('演示入口：与现有控制台「导入」一致'); break;
+      case 'demo-import-schema': toast('演示入口：从 JSON 读取 presetVariables 声明并合并'); break;
+      case 'toggle-sidebar': state.sidebarCollapsed = !state.sidebarCollapsed; renderSidebar(); break;
+      case 'nav': state.activeNav = btn.dataset.tab; state.mode = 'settings'; state.openMenu = null; renderHeader(); renderMobileNav(); renderSidebar(); renderMain(); break;
+      case 'toggle-menu': {
+        const m = btn.dataset.menu;
+        state.openMenu = state.openMenu === m ? null : m;
+        renderHeader(); renderMain();
+        break;
+      }
+      case 'switch-preset':
+        state.presetId = btn.dataset.preset;
+        state.selectedGroup = 'all'; state.statusFilter = 'all'; state.search = ''; state.schemaSearch = '';
+        state.mode = 'settings'; state.promptTab = 'variables'; state.schemaDraft = null; state.schemaOriginalName = null;
+        state.openMenu = null; state.activeNav = 'prompts';
+        renderAllShell();
+        break;
+      case 'open-current-vars':
+        state.openMenu = null; state.activeNav = 'prompts'; state.promptTab = 'variables'; state.mode = 'settings';
+        renderAllShell();
+        toast(`已定位到「${currentPreset().short}」的预设变量`);
+        break;
+      case 'set-prompt-tab': state.promptTab = btn.dataset.value; renderMain(); break;
+      case 'toggle-usage': state.showUsage = !state.showUsage; renderMain(); break;
+      case 'select-group': state.selectedGroup = btn.dataset.group; renderMain(); break;
+      case 'status-filter': state.statusFilter = btn.dataset.value; renderMain(); break;
+      case 'clear-filters': state.search = ''; state.selectedGroup = 'all'; state.statusFilter = 'all'; renderMain(); break;
+      case 'toggle-var': {
+        const v = p.variables.find((x) => x.name === btn.dataset.name);
+        if (!v) break;
+        setVarValue(v.name, !(currentValue(v) === true));
+        renderMain();
+        requestAnimationFrame(() => document.querySelector(`[data-action="toggle-var"][data-name="${CSS.escape(v.name)}"]`)?.focus({ preventScroll: true }));
+        break;
+      }
+      case 'reset-var':
+        delete sidecar()[btn.dataset.name]; persistValues(); renderMain();
+        toast('已恢复该变量的默认值');
+        break;
+      case 'reset-all': state.modal = { type: 'resetAll' }; renderModal(); break;
+      case 'close-modal': state.modal = null; renderModal(); break;
+      case 'confirm-reset-all':
+        state.values[state.presetId] = {}; persistValues();
+        state.modal = null; renderModal(); renderMain(); toast('当前预设已全部恢复为默认值');
+        break;
+      case 'open-schema': {
+        state.mode = 'schema'; state.openMenu = null; state.formError = ''; state.mobileSchemaDetail = false;
+        if (p.variables.length) { state.schemaOriginalName = p.variables[0].name; state.schemaDraft = draftFromVariable(p, p.variables[0]); }
+        else { state.schemaOriginalName = null; state.schemaDraft = null; }
+        renderMain();
+        break;
+      }
+      case 'close-schema': state.mode = 'settings'; renderMain(); break;
+      case 'new-variable':
+        state.mode = 'schema'; state.schemaDraft = newDraft(p); state.schemaOriginalName = null; state.formError = ''; state.mobileSchemaDetail = true;
+        renderMain();
+        break;
+      case 'edit-var': {
+        const v = p.variables.find((x) => x.name === btn.dataset.name);
+        if (!v) break;
+        state.schemaOriginalName = v.name; state.schemaDraft = draftFromVariable(p, v); state.formError = ''; state.mobileSchemaDetail = true;
+        renderMain();
+        break;
+      }
+      case 'add-option':
+        if (state.schemaDraft) { state.schemaDraft.options = state.schemaDraft.options || []; state.schemaDraft.options.push({ value: '', label: '' }); renderMain(); }
+        break;
+      case 'remove-option':
+        if (state.schemaDraft && state.schemaDraft.options) { state.schemaDraft.options.splice(Number(btn.dataset.index), 1); renderMain(); }
+        break;
+      case 'draft-toggle-custom':
+        if (state.schemaDraft) { state.schemaDraft.allowCustom = !state.schemaDraft.allowCustom; renderMain(); }
+        break;
+      case 'cancel-draft':
+        state.formError = '';
+        if (state.schemaOriginalName) {
+          const v = p.variables.find((x) => x.name === state.schemaOriginalName);
+          state.schemaDraft = v ? draftFromVariable(p, v) : null;
+        } else if (p.variables.length) {
+          state.schemaOriginalName = p.variables[0].name; state.schemaDraft = draftFromVariable(p, p.variables[0]); state.mobileSchemaDetail = false;
+        } else { state.schemaDraft = null; state.mobileSchemaDetail = false; }
+        renderMain();
+        break;
+      case 'save-draft': saveDraft(); break;
+      case 'open-delete-var': state.modal = { type: 'deleteVar', name: btn.dataset.name }; renderModal(); break;
+      case 'confirm-delete-var': {
+        const name = state.modal?.name || btn.dataset.name;
+        const idx = p.variables.findIndex((v) => v.name === name);
+        if (idx >= 0) p.variables.splice(idx, 1);
+        delete sidecar()[name]; persistValues();
+        state.modal = null; renderModal();
+        state.schemaDraft = null; state.schemaOriginalName = null; state.mobileSchemaDetail = false;
+        renderMain(); toast('已删除变量声明及对应的本地覆盖值');
+        break;
+      }
+      case 'export-values-only':
+        downloadJson(`${p.short}-current-values.json`, { preset: p.name, values: { ...sidecar(p.id) } });
+        state.openMenu = null; renderMain(); toast('已单独导出当前值配置');
+        break;
+      case 'do-export': doExportPreset(); break;
+      default: break;
+    }
+  });
+
+  document.addEventListener('input', (ev) => {
+    const el = ev.target;
+    if (el.dataset.input === 'var-search' || el.dataset.input === 'schema-search') {
+      const pos = el.selectionStart;
+      const scrollTop = document.querySelector('.var-scroll')?.scrollTop || 0;
+      if (el.dataset.input === 'var-search') state.search = el.value; else state.schemaSearch = el.value;
+      renderMain();
+      const next = document.querySelector(`[data-focus-id="${CSS.escape(el.dataset.focusId)}"]`);
+      const vs = document.querySelector('.var-scroll'); if (vs) vs.scrollTop = scrollTop;
+      if (next) { next.focus({ preventScroll: true }); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+      return;
+    }
+    if (el.dataset.draft) { if (el.dataset.draft !== 'type') updateDraftField(el); return; }
+    if (el.dataset.optIndex !== undefined && state.schemaDraft) {
+      const opt = state.schemaDraft.options[Number(el.dataset.optIndex)];
+      if (opt) opt[el.dataset.optField] = el.value;
+      return;
+    }
+    if (el.dataset.varNumber && el.dataset.kind === 'range') {
+      const row = el.closest('.var-row');
+      const num = row && row.querySelector('input[data-kind="num"]');
+      if (num) num.value = el.value;
+      return;
+    }
+    if (el.dataset.varNumber && el.dataset.kind === 'num') {
+      const v = currentPreset().variables.find((x) => x.name === el.dataset.varNumber);
+      const raw = el.value.trim();
+      const n = Number(raw);
+      const invalid = raw === '' || !Number.isFinite(n) || (v.min !== undefined && n < v.min) || (v.max !== undefined && n > v.max);
+      const row = el.closest('.var-row');
+      const err = row && row.querySelector('[data-error-for]');
+      el.classList.toggle('invalid', invalid);
+      if (err) { err.hidden = !invalid; err.textContent = invalid ? `需在 ${v.min ?? 0}–${v.max ?? 100} 之间，失焦后回退到上次有效值` : ''; }
+    }
+  });
+
+  document.addEventListener('change', (ev) => {
+    const el = ev.target;
+    if (el.dataset.action === 'include-values') {
+      state.includeValuesOnExport = el.checked; renderMain(); return;
+    }
+    if (el.dataset.varSelect) {
+      setVarValue(el.dataset.varSelect, el.value); renderMain(); return;
+    }
+    if (el.dataset.varText) {
+      const v = currentPreset().variables.find((x) => x.name === el.dataset.varText);
+      if (!v) return;
+      if (v.maxLength && el.value.length > v.maxLength) { toast(`最多输入 ${v.maxLength} 字，未保存`); renderMain(); return; }
+      setVarValue(v.name, el.value); renderMain(); return;
+    }
+    if (el.dataset.varNumber) {
+      const v = currentPreset().variables.find((x) => x.name === el.dataset.varNumber);
+      const raw = String(el.value).trim(); const n = Number(raw);
+      if (!v || raw === '' || !Number.isFinite(n) || (v.min !== undefined && n < v.min) || (v.max !== undefined && n > v.max)) {
+        renderMain(); toast('数值超出有效范围，已保留上次有效值'); return;
+      }
+      setVarValue(v.name, n); renderMain(); return;
+    }
+    if (el.dataset.draft) {
+      const oldType = state.schemaDraft?.type;
+      updateDraftField(el);
+      if (el.dataset.draft === 'type' && state.schemaDraft && state.schemaDraft.type !== oldType) {
+        const d = state.schemaDraft;
+        if (d.type === 'boolean') d.default = false;
+        else if (d.type === 'number') { d.default = d.min ?? 0; }
+        else if (d.type === 'select') { if (!d.options || !d.options.length) d.options = [{ value: 'a', label: '选项 A' }, { value: 'b', label: '选项 B' }]; d.default = d.options[0].value; }
+        else d.default = typeof d.default === 'string' ? d.default : '';
+        renderMain();
+      }
+    }
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      ev.stopPropagation();
+      if (state.modal) { state.modal = null; renderModal(); }
+      else if (state.openMenu) { state.openMenu = null; renderHeader(); renderMain(); }
+    }
+    if (ev.key === 'Enter' && ev.target.matches('input[data-var-number][data-kind="num"]')) ev.target.blur();
+  });
+
+  /* 预览工具条 */
+  document.getElementById('pv-device-desktop').addEventListener('click', () => { state.device = 'desktop'; applyShellTheme(); });
+  document.getElementById('pv-device-mobile').addEventListener('click', () => { state.device = 'mobile'; applyShellTheme(); });
+  document.getElementById('pv-theme-btn').addEventListener('click', () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyShellTheme(); renderHeader(); });
+  document.getElementById('pv-reset-btn').addEventListener('click', () => {
+    try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+    state.presets = structuredClone(INITIAL_PRESETS);
+    state.values = Object.fromEntries(INITIAL_PRESETS.map((p) => [p.id, defaultOverrides(p.id)]));
+    Object.assign(state, { presetId: 'transam', mode: 'settings', promptTab: 'variables', selectedGroup: 'all', statusFilter: 'all', search: '', openMenu: null, modal: null, schemaDraft: null, schemaOriginalName: null, includeValuesOnExport: false, activeNav: 'prompts' });
+    renderAllShell(); toast('已重置演示数据');
+  });
+
+  renderAllShell();
+  </script>
+</body>
+</html>

@@ -195,6 +195,7 @@ export function createDefaultPreset(overrides: Partial<Preset> = {}): Preset {
         ...(overrides.preprocessScript
             ? { preprocessScript: canonicalClone(overrides.preprocessScript) }
             : {}),
+        ...(overrides.presetVariables ? { presetVariables: canonicalClone(overrides.presetVariables) } : {}),
         ...(overrides.postprocessScript
             ? { postprocessScript: canonicalClone(overrides.postprocessScript) }
             : {}),
@@ -238,5 +239,8 @@ export function createDefaultSettings(overrides: Partial<Settings> = {}): Settin
             ? createDefaultStorageSettings(overrides.storage)
             : createDefaultStorageSettings(),
         migrations: overrides.migrations ? { ...overrides.migrations } : {},
+        ...(overrides.presetVariableValues
+            ? { presetVariableValues: canonicalClone(overrides.presetVariableValues) }
+            : {}),
     };
 }

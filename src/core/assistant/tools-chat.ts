@@ -11,6 +11,11 @@ import {
     type TransientToolSpillStore,
 } from '@/core/context';
 import type { TraceLogger } from '@/core/logger';
+import {
+    filterPresetVariablesFromJsonText,
+    getHiddenPresetVariableNames,
+    isPresetVariablesJsonPath,
+} from '@/core/preset-variables';
 import type { ChatDataStore } from '@/core/store';
 import {
     formatValidationError,
@@ -837,9 +842,12 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
                 raw: editable,
                 editable,
             });
+            const visibleContent = isPresetVariablesJsonPath(normalizedPath)
+                ? filterPresetVariablesFromJsonText(rawContent, getHiddenPresetVariableNames())
+                : rawContent;
             const formatted = formatFileReadResult({
                 path: normalizedPath,
-                rawContent,
+                rawContent: visibleContent,
                 startLine: args.start_line,
                 endLine: args.end_line,
                 lineNumbers: args.line_numbers,

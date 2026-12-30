@@ -10,6 +10,7 @@ import {
     DEFAULT_FILE_MAP_SIZE_LIMIT,
     exportPreset,
     importConnections,
+    isPlainRecord,
     importPreset,
     importSettings,
     normalizeSettings,
@@ -20,6 +21,10 @@ import {
     validatePromptsImport,
     validateSettingsImport,
 } from '@/core/config';
+import {
+    normalizePresetVariableOverrides,
+    resolvePresetVariableValues,
+} from '@/core/preset-variables';
 import {
     ContextAssembler,
     TrajectoryStore,
@@ -109,6 +114,7 @@ import {
 } from '@/core/vfs';
 import type { AgenticAssistantPublicApi, AgenticPublicApi } from '@/globals';
 import { type CompanionHooksHandle, setupCompanionHooks } from '@/host/companion-hooks';
+import { setupPresetVariableRuntime } from '@/host/preset-variable-runtime';
 import {
     createHostPromptInjectionSession,
     evaluateOptionalEjs,
@@ -241,6 +247,9 @@ function persistAgenticSettings(next: Settings, persistDebounced = true): Settin
     const bucket = ensureAgenticBucket();
     // Merge normalized settings fields while preserving auxiliary extension data keys (e.g. global VFS files).
     Object.assign(bucket, canonicalClone(normalized));
+    if (!normalized.presetVariableValues || Object.keys(normalized.presetVariableValues).length === 0) {
+        delete (bucket as Record<string, unknown>).presetVariableValues;
+    }
     if (persistDebounced) {
         saveSettingsDebounced();
     }
@@ -2075,6 +2084,10 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
             return orchestrator.bypassTurnBarriers();
         },
 
+        readChatVariables(): Record<string, unknown> {
+            return bridge.readChatVariables?.() ?? {};
+        },
+
         async saveSettings(nextSettings: Settings): Promise<void> {
             const prevCustomToolsJson = JSON.stringify(
                 resolveActivePreset(getSettings()).customTools,
@@ -2228,6 +2241,28 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                 const imported = importSillyTavernOpenAIPreset(rawJson, {
                     presetName: options?.presetName,
                 });
+                const importedDecls = imported.preset.presetVariables ?? [];
+                const rawVarValues = isPlainRecord(rawJson)
+                    && isPlainRecord((rawJson as Record<string, unknown>).extensions)
+                    ? ((rawJson as Record<string, unknown>).extensions as Record<string, unknown>).presetVariableValues
+                    : undefined;
+                let nextPresetVariableValues = prevSettings.presetVariableValues;
+                if (importedDecls.length > 0 && isPlainRecord(rawVarValues)) {
+                    const baseValues = resolvePresetVariableValues(
+                        importedDecls,
+                        prevSettings.presetVariableValues?.[imported.preset.id],
+                    );
+                    const merged = normalizePresetVariableOverrides(
+                        { ...baseValues, ...rawVarValues },
+                        importedDecls,
+                    );
+                    nextPresetVariableValues = { ...(prevSettings.presetVariableValues ?? {}) };
+                    if (Object.keys(merged).length > 0) {
+                        nextPresetVariableValues[imported.preset.id] = merged;
+                    } else {
+                        delete nextPresetVariableValues[imported.preset.id];
+                    }
+                }
                 const nextSettings = setSettings({
                     ...prevSettings,
                     presets: {
@@ -2235,6 +2270,7 @@ export function createLiveUiServices(deps: RuntimeServicesDeps): AgenticUIServic
                         [imported.preset.id]: imported.preset,
                     },
                     currentPresetId: imported.preset.id,
+                    ...(nextPresetVariableValues ? { presetVariableValues: nextPresetVariableValues } : {}),
                 });
                 await syncTools();
                 return {
@@ -3575,6 +3611,11 @@ jQuery(async () => {
         });
         runtimeRefs.companionHooksHandle = companionHooksHandle;
 
+        const presetVariableRuntime = setupPresetVariableRuntime({
+            getSettings: () => currentSettings,
+            bridge,
+        });
+
         const sideGenSlashHandle = registerSideGenSlashCommands({
             getSideGen: () => sideGenApi,
             getAbortSignal: () => sideGenLifecycleController.signal,
@@ -3955,6 +3996,7 @@ jQuery(async () => {
             sideGenService.abortAll('unload');
             companionHooksHandle.clearSideBridgePrompt();
             companionHooksHandle.dispose();
+            presetVariableRuntime.dispose();
             sideGenSlashHandle.dispose();
             interceptorHandle.dispose();
             hostMounts.dispose();

@@ -1,5 +1,6 @@
 import type { WICategory } from './lore';
 import type { OffMainlineSettings } from './off-mainline';
+import type { PresetVariableDeclaration, PresetVariableOverrides } from './preset-variables';
 
 export type RunMode = 'off' | 'companion' | 'takeover';
 export type ThemeMode = 'dark' | 'light' | 'auto';
@@ -263,6 +264,8 @@ export interface Preset {
     builtinToolSettings?: Record<string, BuiltinToolConfig>;
     preprocessScript?: PresetMessageScript;
     postprocessScript?: PresetMessageScript;
+    /** Declarative preset variables (exported with preset as `extensions.presetVariables` for ST presets). */
+    presetVariables?: PresetVariableDeclaration[];
 }
 
 export interface StorageSettings {
@@ -286,6 +289,8 @@ export interface Settings {
     storage: StorageSettings;
     migrations: Record<string, boolean>;
     offMainline?: OffMainlineSettings;
+    /** Local-only per-preset variable value overrides (deltas from defaults); never part of preset exports. */
+    presetVariableValues?: Record<string, PresetVariableOverrides>;
 }
 
 export interface MigrationSkippedItem {

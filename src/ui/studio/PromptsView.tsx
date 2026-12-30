@@ -30,6 +30,7 @@ import {
     EmptyState,
     FormField,
     SearchToggleButton,
+    SegmentedControl,
     SelectInput,
     ShadowModal,
     TextInput,
@@ -59,6 +60,7 @@ import {
     useAppStoreInstance,
 } from '@/ui/store';
 import { PresetManagerPanel } from './PresetManagerPanel';
+import { PresetVariablesPanel } from './PresetVariablesPanel';
 import { PromptTriggerPicker } from './PromptTriggerPicker';
 import {
     allocateUniqueId,
@@ -534,6 +536,7 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
     const [exportBlock, setExportBlock] = useState<PromptBlock | null>(null);
 
     // Preset-level message pre/post-process script modal state
+    const [promptSubTab, setPromptSubTab] = useState<'prompts' | 'variables'>('prompts');
     const [scriptModalKind, setScriptModalKind] = useState<'preprocess' | 'postprocess' | null>(
         null,
     );
@@ -1073,6 +1076,34 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                 onPresetChanged={() => setSelectedAgentId('')}
             />
 
+            <div
+                class="pv-subtab-bar"
+                style={{
+                    padding: '6px 12px 4px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    flexWrap: 'wrap',
+                }}
+            >
+                <SegmentedControl
+                    value={promptSubTab}
+                    options={[
+                        { value: 'prompts', label: t('提示词积木') },
+                        {
+                            value: 'variables',
+                            label:
+                                (activePreset.presetVariables?.length ?? 0) > 0
+                                    ? `${t('预设变量')} (${activePreset.presetVariables?.length ?? 0})`
+                                    : t('预设变量'),
+                        },
+                    ]}
+                    onChange={(v) => setPromptSubTab(v as 'prompts' | 'variables')}
+                    ariaLabel={t('预设编辑子页签')}
+                />
+            </div>
+
+            {promptSubTab === 'prompts' ? (
             <div class="ag-view-scroll ag-thin-scroll" style={{ flex: '1 1 auto', minHeight: 0 }}>
                 <div class="ag-stack-v">
                     {/* Independent Preset Summary & Target Agent Bar */}
@@ -1508,6 +1539,9 @@ export function PromptsView({ store: propStore, isMobile: propIsMobile }: Consol
                     </Card>
                 </div>
             </div>
+            ) : (
+                <PresetVariablesPanel store={store} isMobile={isMobile} />
+            )}
 
             {/* Edit / Create Prompt ShadowModal */}
             <ShadowModal

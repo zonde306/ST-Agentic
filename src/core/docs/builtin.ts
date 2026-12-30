@@ -59,7 +59,7 @@ export const BUILTIN_DOCS: readonly BuiltinDocEntry[] = [
     {
         fileName: 'ejs-macros.md',
         path: '/docs/ejs-macros.md',
-        title: 'EJS 模板、提示词积木、宏与 VFS 速查',
+        title: 'EJS 模板、提示词、宏与 VFS 速查',
         summary: 'EJS 执行机制与变量注入、@@*_ejs、PromptBlock、宏与全量 VFS 挂载点',
         content: ejsMacrosDoc,
         source: 'builtin',

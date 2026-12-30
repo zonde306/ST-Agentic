@@ -1,4 +1,5 @@
 import { parse as parseYaml } from 'yaml';
+import { normalizePresetVariableDeclarations } from '../preset-variables';
 import {
     createDefaultConnection,
     createDefaultMainAgent,
@@ -290,6 +291,10 @@ export function importSillyTavernOpenAIPreset(
 
     const connection = extractStConnection(data, presetId, report.warnings);
 
+    const presetVariables = isPlainRecord(data.extensions)
+        ? normalizePresetVariableDeclarations(data.extensions.presetVariables)
+        : [];
+
     const preset: Preset = {
         id: presetId,
         name: presetName,
@@ -300,6 +305,7 @@ export function importSillyTavernOpenAIPreset(
         customTools: [],
         files: {},
         wiRouterOverrides: {},
+        ...(presetVariables.length > 0 ? { presetVariables } : {}),
     };
 
     report.migratedConnections = 1;

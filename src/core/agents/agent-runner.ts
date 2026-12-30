@@ -35,6 +35,13 @@ import {
     resolveConnection,
 } from '@/core/config';
 import {
+    createPresetVariableScriptVarsAdapter,
+    presetVariableValuesToLocalStrings,
+    resolvePresetVariableValues,
+    withTemporaryLocalVariables,
+    withTemporaryLocalVariablesSync,
+} from '@/core/preset-variables';
+import {
     AgenticCompactor,
     applyOutletsToCanonicalMessages,
     buildAgenticMacroOverrides,
@@ -2243,8 +2250,21 @@ export class AgentRunner {
             agent.id,
         );
 
-        const workingVars =
+        const baseWorkingVars =
             input.vars ?? (await this.vfs.readVariables({ target, staged }).catch(() => ({})));
+        const presetVarValues = resolvePresetVariableValues(
+            preset.presetVariables,
+            settings.presetVariableValues?.[preset.id],
+        );
+        const presetLocalVarStrings = presetVariableValuesToLocalStrings(presetVarValues);
+        const hasPresetVars = Object.keys(presetVarValues).length > 0;
+        const workingVars: Record<string, unknown> = hasPresetVars
+            ? { ...baseWorkingVars, ...presetVarValues }
+            : baseWorkingVars;
+        const withPresetLocalVars = <T>(fn: () => Promise<T>): Promise<T> =>
+            hasPresetVars
+                ? withTemporaryLocalVariables(this.bridge, presetLocalVarStrings, fn)
+                : fn();
         throwIfAborted(signal);
 
         const runSandboxScope = `${runId}_s${++agentRunSandboxSeq}`;
@@ -3197,13 +3217,17 @@ export class AgentRunner {
             }
 
             let currentAssembled = input.resumeMessages !== undefined
-                ? this.contextAssembler.assemble({
-                    ...baseAssembleInput,
-                    forceRecompilePrefix: input.forceRecompilePrefix,
-                    inFlightMessages: turnMessages,
-                })
+                ? withTemporaryLocalVariablesSync(
+                    this.bridge,
+                    presetLocalVarStrings,
+                    () => this.contextAssembler.assemble({
+                        ...baseAssembleInput,
+                        forceRecompilePrefix: input.forceRecompilePrefix,
+                        inFlightMessages: turnMessages,
+                    }),
+                )
                 : await racePromiseWithAbort(
-                    this.contextAssembler.assembleWithHost({
+                    withPresetLocalVars(() => this.contextAssembler.assembleWithHost({
                         ...baseAssembleInput,
                         forceRecompilePrefix: input.forceRecompilePrefix,
                         userInput: effectiveUserInput,
@@ -3234,7 +3258,7 @@ export class AgentRunner {
                         transformSessionBag,
                         canEditPath,
                         canWritePath,
-                    }),
+                    })),
                     signal,
                     'Context assembly aborted',
                 );
@@ -3285,11 +3309,15 @@ export class AgentRunner {
             }
 
             const reassembleInFlight = () =>
-                this.contextAssembler.assemble({
-                    ...baseAssembleInput,
-                    recentChatMessages: activeRecentChatMessages,
-                    inFlightMessages: turnMessages,
-                });
+                withTemporaryLocalVariablesSync(
+                    this.bridge,
+                    presetLocalVarStrings,
+                    () => this.contextAssembler.assemble({
+                        ...baseAssembleInput,
+                        recentChatMessages: activeRecentChatMessages,
+                        inFlightMessages: turnMessages,
+                    }),
+                );
 
             const refreshFloatingAndReassembleInFlight = async () => {
                 if (this.bridge.transformPromptText) {
@@ -3956,6 +3984,9 @@ export class AgentRunner {
                         };
                         const preprocessToolCtx: ToolExecutionContext = {
                             ...toolCtx,
+                            ...(hasPresetVars
+                                ? { vars: createPresetVariableScriptVarsAdapter(toolCtx.vars, presetVarValues) }
+                                : {}),
                             messages: preprocessController,
                             body: workingBody,
                             event: preprocessEvent,
@@ -3963,14 +3994,14 @@ export class AgentRunner {
 
                         if (shouldRunPresetPreprocess && effectiveSandbox && presetPreprocess) {
                             await racePromiseWithAbort(
-                                effectiveSandbox.evaluateScript(
+                                withPresetLocalVars(() => effectiveSandbox.evaluateScript(
                                     presetPreprocess.code,
                                     preprocessToolCtx,
                                     {
                                         id: `${runSandboxScope}:preprocess:r${roundIndexForTurn + 1}:a${roundRetriesUsed}`,
                                         signal,
                                     },
-                                ),
+                                )),
                                 signal,
                                 'Preset preprocess script aborted',
                             );
@@ -4041,7 +4072,7 @@ export class AgentRunner {
                                 signal,
                             });
                             await racePromiseWithAbort(
-                                runPromptPreprocessHook(this.bridge, hostPreprocessPayload),
+                                withPresetLocalVars(() => runPromptPreprocessHook(this.bridge, hostPreprocessPayload)),
                                 signal,
                                 'Prompt preprocess hook aborted',
                             );
@@ -4277,6 +4308,9 @@ export class AgentRunner {
                             };
                             const postToolCtx: ToolExecutionContext = {
                                 ...toolCtx,
+                                ...(hasPresetVars
+                                    ? { vars: createPresetVariableScriptVarsAdapter(toolCtx.vars, presetVarValues) }
+                                    : {}),
                                 output: postOutput,
                                 control: postControl,
                                 event: postEvent,
@@ -4304,14 +4338,14 @@ export class AgentRunner {
                                 const prevContent = postOutput.content;
                                 const prevReasoning = postOutput.reasoningContent;
                                 const rawReturn = await racePromiseWithAbort(
-                                    effectiveSandbox.evaluateScript(
+                                    withPresetLocalVars(() => effectiveSandbox.evaluateScript(
                                         presetPostprocess.code,
                                         postToolCtx,
                                         {
                                             id: `${runSandboxScope}:postprocess:r${roundIndexForTurn + 1}:a${roundRetriesUsed}`,
                                             signal,
                                         },
-                                    ),
+                                    )),
                                     signal,
                                     'Preset postprocess script aborted',
                                 );
@@ -4429,7 +4463,7 @@ export class AgentRunner {
                                     signal,
                                 });
                                 await racePromiseWithAbort(
-                                    runOutputPostprocessHook(this.bridge, hostPostPayload),
+                                    withPresetLocalVars(() => runOutputPostprocessHook(this.bridge, hostPostPayload)),
                                     signal,
                                     'Output postprocess hook aborted',
                                 );

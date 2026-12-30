@@ -31,6 +31,10 @@ import type {
     WICategory,
 } from '../types';
 import {
+    normalizePresetVariableDeclarations,
+    normalizePresetVariableOverrides,
+} from '../preset-variables';
+import {
     createDefaultConnection,
     createDefaultMainAgent,
     createDefaultPreset,
@@ -856,6 +860,7 @@ export function normalizePreset(input: unknown, fallbackId: string = DEFAULT_PRE
     const builtinToolSettings = normalizeBuiltinToolSettings(raw.builtinToolSettings);
     const preprocessScript = normalizePresetMessageScript(raw.preprocessScript);
     const postprocessScript = normalizePresetMessageScript(raw.postprocessScript);
+    const presetVariables = normalizePresetVariableDeclarations(raw.presetVariables);
 
     const rawMainAgent = rawAgentsById[mainAgentId];
     if (rawMainAgent && agents[mainAgentId]) {
@@ -908,6 +913,7 @@ export function normalizePreset(input: unknown, fallbackId: string = DEFAULT_PRE
         ...(builtinToolSettings ? { builtinToolSettings } : {}),
         ...(preprocessScript ? { preprocessScript } : {}),
         ...(postprocessScript ? { postprocessScript } : {}),
+        ...(presetVariables.length > 0 ? { presetVariables } : {}),
     };
 }
 
@@ -994,6 +1000,22 @@ export function normalizeSettings(input: unknown): Settings {
     const currentPresetId =
         requestedPresetId && presets[requestedPresetId] ? requestedPresetId : presetKeys[0];
 
+    const presetVariableValues: Settings['presetVariableValues'] = {};
+    if (isPlainRecord(raw.presetVariableValues)) {
+        for (const [presetId, rawOverrides] of Object.entries(raw.presetVariableValues)) {
+            if (!presets[presetId]) {
+                continue;
+            }
+            const cleanOverrides = normalizePresetVariableOverrides(
+                rawOverrides,
+                presets[presetId].presetVariables,
+            );
+            if (Object.keys(cleanOverrides).length > 0) {
+                presetVariableValues[presetId] = cleanOverrides;
+            }
+        }
+    }
+
     const migrations: Record<string, boolean> = {};
     if (isPlainRecord(raw.migrations)) {
         for (const [key, value] of Object.entries(raw.migrations)) {
@@ -1025,6 +1047,7 @@ export function normalizeSettings(input: unknown): Settings {
         currentPresetId,
         storage: normalizeStorageSettings(raw.storage),
         migrations,
+        ...(Object.keys(presetVariableValues).length > 0 ? { presetVariableValues } : {}),
     };
 }
 

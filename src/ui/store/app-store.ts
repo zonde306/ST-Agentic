@@ -375,6 +375,8 @@ export interface AgenticUIServices {
 
     // Settings, Preset Import/Export & Migration (Header / View 4-9)
     saveSettings(settings: Settings): Promise<void>;
+    /** Read current ST local (chat) variables for UI collision hints (read-only). */
+    readChatVariables?(): Record<string, unknown>;
     importPresetOrConfig(
         rawJson: unknown,
         options?: { presetName?: string },
