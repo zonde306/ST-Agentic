@@ -2008,6 +2008,10 @@ function compileGeminiPayload(
     return { body, cacheBreakpointsApplied: 0 };
 }
 
+function escapeNonAsciiInSerializedJson(serialized: string): string {
+    return serialized.replace(/[^\x00-\x7F]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
 /**
  * Compiles canonical `LLMRequest` + `ApiConnection` into OpenAI Chat Completions,
  * Anthropic Messages, or Google Gemini `generateContent` HTTP request payloads with
@@ -2081,10 +2085,13 @@ export class PayloadCompiler {
 
         const canonicalBody =
             connection.cachePolicy === 'auto_prefix' ? canonicalClone(body) : body;
-        const serializedBody =
+        const rawSerializedBody =
             connection.cachePolicy === 'auto_prefix'
                 ? canonicalStringify(canonicalBody)
                 : JSON.stringify(canonicalBody);
+        const serializedBody = request.wireUnicodeEscape
+            ? escapeNonAsciiInSerializedJson(rawSerializedBody)
+            : rawSerializedBody;
 
         return {
             url,

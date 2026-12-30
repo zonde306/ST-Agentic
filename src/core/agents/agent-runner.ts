@@ -1529,6 +1529,13 @@ const PREPROCESS_STANDARD_BODY_KEYS = new Set<string>([
     'stream',
 ]);
 
+/**
+ * Reserved `ctx.body` control key: set to `true` to escape every non-ASCII code unit
+ * in the final serialized request body as `\uXXXX`. Extracted before body overrides
+ * are merged into `connection.includeBody` so it never leaks onto the wire as a field.
+ */
+const PREPROCESS_WIRE_UNICODE_ESCAPE_KEY = '__agenticWireUnicodeEscape';
+
 function buildPreprocessWorkingBody(
     connection: ApiConnection,
     stream: boolean,
@@ -1568,9 +1575,21 @@ function applyPreprocessBodyOverrides(
     workingBody: Record<string, unknown>,
     baselineBody: Record<string, unknown>,
     baseIncludeKeys: ReadonlySet<string>,
-): { connection: ApiConnection; stream: boolean; changed: boolean } {
+): { connection: ApiConnection; stream: boolean; changed: boolean; wireUnicodeEscape?: boolean } {
+    const hasWireUnicodeEscape = Object.prototype.hasOwnProperty.call(
+        workingBody,
+        PREPROCESS_WIRE_UNICODE_ESCAPE_KEY,
+    );
+    const wireUnicodeEscape = hasWireUnicodeEscape
+        ? workingBody[PREPROCESS_WIRE_UNICODE_ESCAPE_KEY] === true
+        : undefined;
+    if (hasWireUnicodeEscape) {
+        delete workingBody[PREPROCESS_WIRE_UNICODE_ESCAPE_KEY];
+    }
+    const wireEscapeField = wireUnicodeEscape === undefined ? {} : { wireUnicodeEscape };
+
     if (canonicalStringify(workingBody) === canonicalStringify(baselineBody)) {
-        return { connection, stream, changed: false };
+        return { connection, stream, changed: false, ...wireEscapeField };
     }
 
     const nextConnection = canonicalClone(connection);
@@ -1652,7 +1671,7 @@ function applyPreprocessBodyOverrides(
     }
     nextConnection.includeBody = nextIncludeBody;
 
-    return { connection: nextConnection, stream: nextStream, changed: true };
+    return { connection: nextConnection, stream: nextStream, changed: true, ...wireEscapeField };
 }
 
 function rollbackTrailingToolRoundsInArray(
@@ -4099,6 +4118,9 @@ export class AgentRunner {
                             connectionId: attemptConnection.id,
                             connection: attemptConnection,
                             stream: attemptStream,
+                            ...(bodyApplied.wireUnicodeEscape === undefined
+                                ? {}
+                                : { wireUnicodeEscape: bodyApplied.wireUnicodeEscape }),
                             ...(clampedBreakpoints && clampedBreakpoints.length > 0
                                 ? { cacheBreakpoints: clampedBreakpoints }
                                 : { cacheBreakpoints: undefined }),

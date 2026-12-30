@@ -66,6 +66,7 @@ class FullRequestCapturingTransport implements LLMTransport {
             toolChoice: request.toolChoice ? canonicalClone(request.toolChoice) : undefined,
             stream: request.stream,
             signal: request.signal,
+            wireUnicodeEscape: request.wireUnicodeEscape,
         });
     }
 
@@ -790,6 +791,46 @@ describe('AgentRunner Wave 2 upgrades', () => {
             expect(String(storedAfter[2].content)).toContain('秘密口令');
             expect(JSON.stringify(storedAfter)).not.toContain('[Preprocess Hint]');
             expect(JSON.stringify(storedAfter)).not.toContain('[External Callback Hint]');
+        });
+
+        it('reads the reserved __agenticWireUnicodeEscape body flag without leaking it into includeBody', async () => {
+            const sandbox = new IframeJsSandbox();
+            const { transport, runner } = makeUpgradeSetup({
+                sandbox,
+                preprocessScript: {
+                    enabled: true,
+                    code: `
+                        ctx.body.__agenticWireUnicodeEscape = true;
+                        ctx.body.temperature = 0.5;
+                    `,
+                },
+            });
+
+            transport.enqueue(
+                {
+                    content: '',
+                    toolCalls: [
+                        {
+                            id: 'w_wire',
+                            name: 'write_file',
+                            arguments: JSON.stringify({ path: '/output.md', content: '中文正文' }),
+                        },
+                    ],
+                },
+                { content: '已完成。' },
+            );
+            await runner.run({
+                agent: 'main',
+                target: { messageId: 1, swipeId: 0 },
+                phase: 'main_turn',
+                userInput: '中文输入',
+            });
+
+            const req0 = transport.requests[0];
+            expect(req0.wireUnicodeEscape).toBe(true);
+            expect(transport.requests[1].wireUnicodeEscape).toBe(true);
+            expect(req0.connection?.temperature).toBe(0.5);
+            expect(req0.connection?.includeBody).toEqual({});
         });
 
         it('honors trigger filters on preprocessScript and supports input.sandbox override', async () => {

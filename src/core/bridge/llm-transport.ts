@@ -28,6 +28,11 @@ export interface LLMRequest {
     toolChoice?: LLMToolChoice;
     stream?: boolean;
     signal?: AbortSignal;
+    /**
+     * Escape every non-ASCII code unit in the final serialized request body as `\uXXXX`.
+     * The JSON payload stays lossless after `JSON.parse`; only the wire text is ASCII-only.
+     */
+    wireUnicodeEscape?: boolean;
 }
 
 export interface LLMResponse {

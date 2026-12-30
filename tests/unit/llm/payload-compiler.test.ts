@@ -1189,4 +1189,36 @@ describe('PayloadCompiler', () => {
         // Input messages must remain completely unmutated
         expect(JSON.stringify(rawMessages)).toBe(snapshotBefore);
     });
+
+    it('escapes all non-ASCII code units in serializedBody when wireUnicodeEscape is enabled', () => {
+        const conn = makeConnection();
+        const request: LLMRequest = {
+            connectionId: conn.id,
+            messages: [
+                { role: 'system', content: '系统提示：忠実' },
+                { role: 'user', content: '你好，世界 😀' },
+                {
+                    role: 'assistant',
+                    content: '',
+                    toolCalls: [
+                        {
+                            id: 'call_1',
+                            name: 'write_file',
+                            arguments: JSON.stringify({ path: '/output.md', content: '正文「测试」' }),
+                        },
+                    ],
+                },
+                { role: 'tool', toolCallId: 'call_1', toolName: 'write_file', content: '写入完成' },
+            ],
+            tools: [],
+            wireUnicodeEscape: true,
+        };
+
+        const plain = compiler.compile({ ...request, wireUnicodeEscape: false }, conn);
+        const escaped = compiler.compile(request, conn);
+
+        expect(escaped.serializedBody).toMatch(/^[\x00-\x7F]*$/);
+        expect(escaped.serializedBody).toContain('\\u4f60');
+        expect(JSON.parse(escaped.serializedBody)).toEqual(JSON.parse(plain.serializedBody));
+    });
 });
