@@ -7470,6 +7470,7 @@ textarea:focus-visible {
     display: flex;
     align-items: center;
     gap: 10px;
+    width: 100%;
 }
 .pv-range {
     flex: 1;
@@ -7479,8 +7480,9 @@ textarea:focus-visible {
     cursor: pointer;
 }
 .pv-num-box {
-    width: 92px;
-    flex-shrink: 0;
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
 }
 .pv-control-hint {
     font-size: 11px;
