@@ -6,8 +6,11 @@ import type {
     PresetVariableValue,
 } from '@/core/types';
 
-/** Names compatible with ST `{{if .name}}` shorthand (`MACRO_VARIABLE_SHORTHAND_PATTERN`) and `{{getvar::name}}`. */
-export const PRESET_VARIABLE_NAME_PATTERN = /^[a-zA-Z](?:[a-zA-Z0-9_-]{0,62}[a-zA-Z0-9])?$/;
+/**
+ * Any non-blank string is accepted, matching JSON keys and ST local variable names.
+ * ST `{{if .name}}` shorthand additionally needs an identifier-like name; use `{{getvar::name}}` otherwise.
+ */
+export const PRESET_VARIABLE_NAME_PATTERN = /^(?=.*\S)[\s\S]*$/;
 
 const PRESET_VARIABLE_TYPES = new Set<PresetVariableType>([
     'boolean',

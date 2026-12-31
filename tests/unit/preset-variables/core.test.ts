@@ -36,12 +36,15 @@ const DECLS: PresetVariableDeclaration[] = [
 ];
 
 describe('preset variable declarations & value validation', () => {
-    it('validates variable names compatible with ST {{if .name}} shorthand', () => {
+    it('accepts any non-blank string as a variable name, like JSON keys and ST local variables', () => {
         expect(PRESET_VARIABLE_NAME_PATTERN.test('pv-flag_1')).toBe(true);
         expect(PRESET_VARIABLE_NAME_PATTERN.test('ta-player-autowrite')).toBe(true);
-        expect(PRESET_VARIABLE_NAME_PATTERN.test('1bad')).toBe(false);
-        expect(PRESET_VARIABLE_NAME_PATTERN.test('a.b')).toBe(false);
-        expect(PRESET_VARIABLE_NAME_PATTERN.test('bad-')).toBe(false);
+        expect(PRESET_VARIABLE_NAME_PATTERN.test('1bad')).toBe(true);
+        expect(PRESET_VARIABLE_NAME_PATTERN.test('a.b')).toBe(true);
+        expect(PRESET_VARIABLE_NAME_PATTERN.test('bad-')).toBe(true);
+        expect(PRESET_VARIABLE_NAME_PATTERN.test('自定义 key')).toBe(true);
+        expect(PRESET_VARIABLE_NAME_PATTERN.test('')).toBe(false);
+        expect(PRESET_VARIABLE_NAME_PATTERN.test('   ')).toBe(false);
     });
 
     it('validates and coerces values per declaration type and constraints', () => {

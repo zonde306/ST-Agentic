@@ -71,7 +71,7 @@ export function buildDeclarationFromDraft(
     if (!isValidPresetVariableName(name)) {
         return {
             ok: false,
-            error: '变量名需以英文字母开头，仅含字母/数字/下划线/连字符（最长 64 字符），不支持点号。',
+            error: '变量名不能为空。',
         };
     }
     if (
