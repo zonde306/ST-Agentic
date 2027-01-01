@@ -2125,12 +2125,7 @@ export function AssistantView({ store, isMobile }: ConsoleViewProps) {
                         <div class="ag-ast-landing-mark" aria-hidden="true">
                             <IconBolt size={20} />
                         </div>
-                        <div class="ag-empty-title">{t('独立线外助手工作台')}</div>
-                        <div class="ag-empty-desc">
-                            {t(
-                                '不占用主线上下文与 KV Cache。直接输入自然语言即可开始新会话，助手将按当前权限自主调用只读或写卡工具。',
-                            )}
-                        </div>
+                        <div class="ag-empty-title">{t('今天要做点什么呢？')}</div>
                     </div>
                 ) : renderedMessages.length === 0 && !showSyntheticStreamingBubble ? (
                     <div class="ag-ast-msg-row ag-ast-msg-row-assistant">

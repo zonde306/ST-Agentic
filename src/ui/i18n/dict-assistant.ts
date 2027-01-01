@@ -456,9 +456,7 @@ export const ASSISTANT_LOCALE_DICT: LocaleDictionary = {
         '新建助手会话': '新建助手會話',
         '写前快照撤销历史 ({count})': '寫前快照撤銷歷史 ({count})',
         '写前快照撤销历史': '寫前快照撤銷歷史',
-        '独立线外助手工作台': '獨立線外助手工作台',
-        '不占用主线上下文与 KV Cache。直接输入自然语言即可开始新会话，助手将按当前权限自主调用只读或写卡工具。':
-            '不佔用主線上下文與 KV Cache。直接輸入自然語言即可開始新會話，助手將按目前權限自主呼叫唯讀或寫卡工具。',
+        '今天要做点什么呢？': '今天要做點什麼呢？',
         '已就绪：': '已就緒：',
         ' · 🛡️ ST 全权管家': ' · 🛡️ ST 全權管家',
         '（独立上下文，0 占用主线 Token）。直接输入你的指令，助手会按需自主读取所需档案与状态。':
@@ -967,9 +965,7 @@ export const ASSISTANT_LOCALE_DICT: LocaleDictionary = {
         '新建助手会话': 'New Assistant Session',
         '写前快照撤销历史 ({count})': 'Pre-write Snapshot Undo History ({count})',
         '写前快照撤销历史': 'Pre-write Snapshot Undo History',
-        '独立线外助手工作台': 'Off-Mainline Assistant Workbench',
-        '不占用主线上下文与 KV Cache。直接输入自然语言即可开始新会话，助手将按当前权限自主调用只读或写卡工具。':
-            'Zero mainline context or KV cache usage. Type naturally to start a session; the assistant automatically uses read or authoring tools permitted by the active mode.',
+        '今天要做点什么呢？': 'What would you like to do today?',
         '已就绪：': 'Ready: ',
         ' · 🛡️ ST 全权管家': ' · 🛡️ ST Admin',
         '（独立上下文，0 占用主线 Token）。直接输入你的指令，助手会按需自主读取所需档案与状态。':

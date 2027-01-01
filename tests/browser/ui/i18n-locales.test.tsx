@@ -767,20 +767,20 @@ describe('ST-Agentic 3-locale Chromium UI verification (#21)', () => {
         await settleLayout(4);
 
         expect(shadowRoot.querySelector('[data-assistant-landing="true"]')?.textContent).toContain(
-            'Off-Mainline Assistant Workbench',
+            'What would you like to do today?',
         );
         assertZeroCjk(shadowRoot.textContent ?? '', 'en:assistant-home-draft');
 
         setLocale('zh-TW');
         await settleLayout(4);
         expect(shadowRoot.querySelector('[data-assistant-landing="true"]')?.textContent).toContain(
-            '獨立線外助手工作台',
+            '今天要做點什麼呢？',
         );
 
         setLocale('zh-CN');
         await settleLayout(4);
         expect(shadowRoot.querySelector('[data-assistant-landing="true"]')?.textContent).toContain(
-            '独立线外助手工作台',
+            '今天要做点什么呢？',
         );
     });
 

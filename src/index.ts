@@ -3669,6 +3669,7 @@ jQuery(async () => {
 
         const appStore = new AppStore({
             initialSettings: currentSettings,
+            initialAssistantDraftActive: true,
             initialTraces: traceLogger.listTraces(),
             initialBackgroundTasks: barrierCoordinator.listTasks(),
             initialTarget: resolveValidTarget(),

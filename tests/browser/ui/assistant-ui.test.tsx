@@ -2594,7 +2594,7 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
 
         const shellA = getShellElements();
         const emptyTitleA = shellA.shadowRoot.querySelector('.ag-empty-title');
-        expect(emptyTitleA?.textContent).toContain('独立线外助手工作台');
+        expect(emptyTitleA?.textContent).toContain('今天要做点什么呢？');
 
         const modeBtnA = shellA.shadowRoot.querySelector(
             '[data-assistant-mode-btn="true"]',
@@ -2825,7 +2825,7 @@ describe('Assistant Workbench Dual-Viewport UI Contract (TS4.2)', () => {
 
         expect(runtimeB.sessions.length).toBe(0);
         expect(shellB.shadowRoot.querySelector('.ag-empty-title')?.textContent).toContain(
-            '独立线外助手工作台',
+            '今天要做点什么呢？',
         );
         expect(
             (
