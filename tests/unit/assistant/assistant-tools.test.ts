@@ -24,7 +24,7 @@ import {
 } from '@/core/assistant';
 import { DEFAULT_MAIN_AGENT_ID, createDefaultSettings } from '@/core/config';
 import { TrajectoryStore } from '@/core/context';
-import { TraceLogger } from '@/core/logger';
+import { HostErrorLog, TraceLogger } from '@/core/logger';
 import { LoreReadEvaluator } from '@/core/lore';
 import { ChatDataStore, DATA_NAMESPACES, MESSAGE_OVERRIDE_KEY, worldInfoKey } from '@/core/store';
 import { canonicalStringify } from '@/core/utils';
@@ -183,6 +183,39 @@ describe('Assistant 4-Tier Toolsets (TS2.1)', () => {
             expect(statusRes.ok).toBe(true);
             expect(statusRes.output).not.toContain('sk-proj-super-secret-connection-key');
             expect((statusRes.data as any).runMode).toBe('companion');
+        });
+
+        it('surfaces recent host template errors through agentic_read_status for workbench reads', async () => {
+            const hostErrorLog = new HostErrorLog();
+            hostErrorLog.record({
+                source: 'st_prompt_template',
+                phase: 'evaluate',
+                where: 'lore book W/Entry/1',
+                chatId: 'chat-1',
+                mode: 'takeover',
+                name: 'SyntaxError',
+                message: 'unexpected token in template',
+                stack: 'SyntaxError: unexpected token in template',
+            });
+            const { ctx, allTools } = setupToolEnv({
+                getStatusSnapshot: () => ({
+                    recentHostErrors: hostErrorLog.list({ chatId: 'chat-1', limit: 10 }),
+                }),
+            });
+
+            const statusRes = await executeAssistantTool(allTools.get('agentic_read_status')!, {}, ctx);
+            expect(statusRes.ok).toBe(true);
+            const recent = (statusRes.data as any).recentHostErrors;
+            expect(recent).toHaveLength(1);
+            expect(recent[0]).toMatchObject({
+                source: 'st_prompt_template',
+                phase: 'evaluate',
+                where: 'lore book W/Entry/1',
+                mode: 'takeover',
+                name: 'SyntaxError',
+                message: 'unexpected token in template',
+            });
+            expect(statusRes.output).toContain('unexpected token in template');
         });
 
         it('redacts secrets in agentic_read_traces while preserving numeric token metrics', async () => {

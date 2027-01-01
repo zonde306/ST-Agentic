@@ -746,6 +746,52 @@ describe('VirtualFileSystem', () => {
         expect(await vfs.readFile('/side/notes/clue.md', { target, staged: false })).toContain('线外：{{user}} <% raw %>');
     });
 
+    it('evaluates macros and optional EJS for non-editable /state/last_* reads while keeping raw/editable reads verbatim', async () => {
+        const bridge = new MemoryHostBridge({
+            identity: {
+                userName: '铃木丸太',
+                charName: '爱丽丝',
+            },
+        });
+        bridge.pushMessage({
+            name: 'User',
+            isUser: true,
+            mes: '用户说 {{user}} 与 <%= vars.mood %>',
+        });
+        bridge.pushMessage({
+            name: 'Alice',
+            isUser: false,
+            mes: '回复 {{char}}：<% if (Number(vars.mood) === 1) { %>高兴<% } else { %>平静<% } %>',
+        });
+        bridge.setEjsEvaluator(async (text, vars) => {
+            let out = text.replace(
+                /<% if \(Number\(vars\.mood\) === 1\) \{ %>([\s\S]*?)<% \} else \{ %>([\s\S]*?)<% \} %>/g,
+                (_m, truthy: string, falsy: string) => (Number(vars.mood) === 1 ? truthy : falsy),
+            );
+            out = out.replace(/<%=\s*vars\.mood\s*%>/g, String(vars.mood ?? ''));
+            return out;
+        });
+
+        const vfs = new VirtualFileSystem({ bridge });
+        const target = { messageId: 1, swipeId: 0 };
+        await vfs.writeVariables({ mood: 1 }, { target, staged: true });
+
+        expect(await vfs.readFile('/state/last_user.md', { target, staged: true })).toBe(
+            '用户说 铃木丸太 与 1',
+        );
+        expect(await vfs.readFile('/state/last_assistant.md', { target, staged: true })).toBe(
+            '回复 爱丽丝：高兴',
+        );
+
+        // Editable/raw reads keep the stored template source verbatim (including line slicing after eval).
+        expect(
+            await vfs.readFile('/state/last_user.md', { target, staged: true, editable: true }),
+        ).toBe('用户说 {{user}} 与 <%= vars.mood %>');
+        expect(
+            await vfs.readFile('/state/last_assistant.md', { target, staged: true, raw: true }),
+        ).toBe('回复 {{char}}：<% if (Number(vars.mood) === 1) { %>高兴<% } else { %>平静<% } %>');
+    });
+
     it('restricts /lorebooks/* worldinfo overrides to genuine modifications and preserves macros/regex on editable reads', async () => {
         const bridge = new MemoryHostBridge({
             identity: {

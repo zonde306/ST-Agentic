@@ -291,6 +291,8 @@ export interface EjsPromptTransformListenerOptions {
     includeHistoryRead?: boolean;
     includeVariablesRead?: boolean;
     extId?: string;
+    /** Best-effort diagnostic hook invoked before the error is recorded on the payload. */
+    onError?: (error: Error, payload: PromptTransformPayload) => void;
 }
 
 /**
@@ -354,6 +356,14 @@ export function createEjsPromptTransformListener(
                         || (err as { code?: unknown }).code === 'ABORT_ERR'))
             ) {
                 throw err;
+            }
+            const normalized = toError(err);
+            if (options.onError) {
+                try {
+                    options.onError(normalized, payload);
+                } catch (hookError) {
+                    console.warn('[ST-Agentic] prompt transform error hook failed:', hookError);
+                }
             }
             payload.reportError(err, extId);
         }

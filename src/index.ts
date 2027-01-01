@@ -38,7 +38,7 @@ import {
     type ExternalDocRegistration,
 } from '@/core/docs';
 import { FetchLLMTransport, LLMTransportError } from '@/core/llm';
-import { TraceLogger } from '@/core/logger';
+import { HostErrorLog, TraceLogger, describeHostError, type HostErrorInput } from '@/core/logger';
 import {
     buildLoreVfsPath,
     LoreReadEvaluator,
@@ -133,6 +133,7 @@ import {
     createAgenticInterceptor,
     type STGenerateInterceptor,
 } from '@/host/interceptor';
+import { bindPromptTemplateErrorEvents } from '@/host/prompt-template-error-bridge';
 import { registerSideGenSlashCommands } from '@/host/sidegen-slash';
 import { executeStSlashCommand } from '@/host/slash-bridge';
 import {
@@ -3028,6 +3029,9 @@ jQuery(async () => {
             rehydrateCapsules?: (explicitMessageId?: number) => void;
         } = {};
 
+        const hostErrorLog = new HostErrorLog();
+        let recordHostError: (input: HostErrorInput) => void = () => {};
+
         const reportedCompatWarnings = new Set<string>();
         const reportCompatWarning = (code: string, message: string): void => {
             if (reportedCompatWarnings.has(code)) {
@@ -3044,20 +3048,35 @@ jQuery(async () => {
             createPromptInjectionSession: createHostPromptInjectionSession,
             getEjsFeatures: getEjsTemplateFeatures,
             reportCompatWarning,
-            evaluateOptionalEjs: async (text: string, vars?: Record<string, unknown>, options?) =>
-                await evaluateOptionalEjs(
-                    text,
-                    vars,
-                    createEjsVfsHelpers(
-                        () => runtimeRefs.vfs,
-                        () => runtimeRefs.store,
-                        () => resolveValidTarget(runtimeRefs.appStore?.getSnapshot().activeTarget),
-                    ),
-                    {
-                        ...options,
-                        onCompatWarning: reportCompatWarning,
-                    },
-                ),
+            evaluateOptionalEjs: async (text: string, vars?: Record<string, unknown>, options?) => {
+                try {
+                    return await evaluateOptionalEjs(
+                        text,
+                        vars,
+                        createEjsVfsHelpers(
+                            () => runtimeRefs.vfs,
+                            () => runtimeRefs.store,
+                            () => resolveValidTarget(runtimeRefs.appStore?.getSnapshot().activeTarget),
+                        ),
+                        {
+                            ...options,
+                            onCompatWarning: reportCompatWarning,
+                        },
+                    );
+                } catch (error) {
+                    if (!isAbortError(error)) {
+                        const described = describeHostError(error);
+                        recordHostError({
+                            source: 'agentic_ejs_eval',
+                            phase: 'bridge_evaluate',
+                            message: described.message,
+                            name: described.name,
+                            ...(described.stack ? { stack: described.stack } : {}),
+                        });
+                    }
+                    throw error;
+                }
+            },
         });
 
         registerBuiltinEjsPromptTransformHook({
@@ -3071,6 +3090,43 @@ jQuery(async () => {
                     () => resolveValidTarget(runtimeRefs.appStore?.getSnapshot().activeTarget),
                 ),
             onCompatWarning: reportCompatWarning,
+            onEvalError: (error, payload) => {
+                const described = describeHostError(error);
+                const where = payload.meta.path
+                    ?? payload.meta.blockName
+                    ?? (payload.meta.lore ? `${payload.meta.lore.world}.${payload.meta.lore.comment}` : undefined)
+                    ?? payload.meta.toolName
+                    ?? payload.source;
+                const meta: Record<string, unknown> = {
+                    transformSource: payload.source,
+                    layer: payload.layer,
+                    ...(payload.meta.phase ? { phase: payload.meta.phase } : {}),
+                    ...(payload.meta.agentId ? { agentId: payload.meta.agentId } : {}),
+                    ...(payload.meta.blockId ? { blockId: payload.meta.blockId } : {}),
+                    ...(payload.meta.blockName ? { blockName: payload.meta.blockName } : {}),
+                    ...(payload.meta.path ? { path: payload.meta.path } : {}),
+                    ...(payload.meta.toolName ? { toolName: payload.meta.toolName } : {}),
+                    ...(payload.meta.lore
+                        ? {
+                            lore: {
+                                world: payload.meta.lore.world,
+                                uid: payload.meta.lore.uid,
+                                comment: payload.meta.lore.comment,
+                            },
+                        }
+                        : {}),
+                };
+                recordHostError({
+                    source: 'agentic_ejs_transform',
+                    phase: payload.meta.phase ?? 'prompt_transform',
+                    where,
+                    target: payload.meta.target,
+                    message: described.message,
+                    name: described.name,
+                    ...(described.stack ? { stack: described.stack } : {}),
+                    meta,
+                });
+            },
         });
 
         const initial = loadOrMigrateSettings();
@@ -3108,6 +3164,60 @@ jQuery(async () => {
 
         const traceLogger = new TraceLogger();
         traceLogger.setActiveChat(bridge.getChatId?.());
+
+        const sanitizeHostErrorMeta = (raw: unknown): Record<string, unknown> | undefined => {
+            if (!isPlainObject(raw)) {
+                return undefined;
+            }
+            const sanitized: Record<string, unknown> = {};
+            for (const [key, value] of Object.entries(raw)) {
+                if (
+                    value === null
+                    || typeof value === 'string'
+                    || typeof value === 'number'
+                    || typeof value === 'boolean'
+                ) {
+                    sanitized[key] = value;
+                }
+            }
+            return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+        };
+
+        recordHostError = (input: HostErrorInput): void => {
+            hostErrorLog.record({
+                ...input,
+                chatId: input.chatId ?? traceLogger.getActiveChat(),
+                mode: input.mode ?? currentSettings.runMode,
+                target: input.target ?? resolveValidTarget(runtimeRefs.appStore?.getSnapshot().activeTarget),
+            });
+        };
+
+        let unbindPromptTemplateErrors: (() => void) | undefined = bindPromptTemplateErrorEvents({
+            onError: (detail) => {
+                const described = detail.error !== undefined
+                    ? describeHostError(detail.error)
+                    : undefined;
+                const message = typeof detail.message === 'string' && detail.message
+                    ? detail.message
+                    : described?.message ?? 'Unknown template error';
+                const name = typeof detail.name === 'string' && detail.name
+                    ? detail.name
+                    : described?.name ?? 'Error';
+                const stack = typeof detail.stack === 'string'
+                    ? detail.stack
+                    : described?.stack;
+                const meta = sanitizeHostErrorMeta(detail.meta);
+                recordHostError({
+                    source: 'st_prompt_template',
+                    phase: typeof detail.phase === 'string' && detail.phase ? detail.phase : 'unknown',
+                    where: typeof detail.where === 'string' && detail.where ? detail.where : undefined,
+                    message,
+                    name,
+                    ...(stack ? { stack } : {}),
+                    ...(meta ? { meta } : {}),
+                });
+            },
+        });
         const sandboxLifecycle = new SandboxLifecycleManager();
         const sandbox = new IframeJsSandbox({ lifecycle: sandboxLifecycle });
         const mainlineSpillStore = new TransientToolSpillStore();
@@ -3365,6 +3475,10 @@ jQuery(async () => {
                     archivedChunks: trajectoryStore.getArchivedUpToChunk(mainAgentId),
                     traceCount: traceLogger.listTraces().length,
                     sideSessionCount: sideGenService.sessionStore.listSessions().length,
+                    recentHostErrors: hostErrorLog.list({
+                        chatId: traceLogger.getActiveChat(),
+                        limit: 10,
+                    }),
                 };
             },
         });
@@ -3989,6 +4103,8 @@ jQuery(async () => {
                     // Ignore listener teardown errors on unload.
                 }
             }
+            unbindPromptTemplateErrors?.();
+            unbindPromptTemplateErrors = undefined;
             assistantRunner.abort();
             assistantRunner.clearSpillStore();
             toolRegistry.clearSpillStore();
@@ -4112,6 +4228,7 @@ jQuery(async () => {
             vfs,
             store,
             traces: traceLogger,
+            hostErrors: hostErrorLog,
             orchestrator,
             sandbox,
             uiStore: appStore,

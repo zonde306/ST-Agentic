@@ -1207,6 +1207,7 @@ export class VirtualFileSystem {
             || mount === this.presetMount
             || mount === this.workspaceMount
             || mount === this.globalMount
+            || mount === this.stateProjectionMount
         );
     }
 

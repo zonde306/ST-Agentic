@@ -985,7 +985,7 @@ export function createChatReadOnlyTools(): AssistantToolDefinition[] {
     const agenticReadStatusTool: AssistantToolDefinition<typeof AGENTIC_READ_STATUS_SCHEMA> = {
         name: 'agentic_read_status',
         description:
-            'Inspect ST-Agentic runtime status: runMode, active preset, connection model, mainline watermark, cache hit rate, and causal branch coordinate. Read-only.',
+            'Inspect ST-Agentic runtime status: runMode, active preset, connection model, mainline watermark, cache hit rate, causal branch coordinate, and recent ST-Prompt-Template/EJS host errors (recentHostErrors). Read-only.',
         parameters: AGENTIC_READ_STATUS_SCHEMA,
         tier: 'chat',
         readOnly: true,

@@ -12,7 +12,7 @@ import type {
 } from '@/core/assistant';
 import type { PROMPT_TRANSFORM_EVENTS, ToolSideGenApi } from '@/core/bridge';
 import type { AgenticDocsPublicApi, ExternalDocRegistration } from '@/core/docs';
-import type { TraceLogger } from '@/core/logger';
+import type { HostErrorLog, TraceLogger } from '@/core/logger';
 import type { ChatDataStore } from '@/core/store';
 import type { PipelineOrchestrator, RunTurnInput, RunTurnResult } from '@/core/triggers';
 import type {
@@ -79,6 +79,7 @@ export interface AgenticPublicApi {
     readonly vfs: VirtualFileSystem;
     readonly store: ChatDataStore;
     readonly traces: TraceLogger;
+    readonly hostErrors: HostErrorLog;
     readonly orchestrator: PipelineOrchestrator;
     readonly sandbox: IframeJsSandbox;
     readonly uiStore: AppStore;

@@ -3,6 +3,7 @@ import {
     type EjsFeaturesSnapshot,
     PROMPT_TRANSFORM_EVENTS,
     type PromptTransformListener,
+    type PromptTransformPayload,
     createEjsPromptTransformListener,
 } from '@/core/bridge';
 import {
@@ -314,6 +315,7 @@ export interface RegisterBuiltinEjsPromptTransformOptions {
     eventSource: PromptTransformEventSourceLike;
     getExtraHelpers?: () => Record<string, unknown> | undefined;
     onCompatWarning?: (code: string, message: string) => void;
+    onEvalError?: (error: Error, payload: PromptTransformPayload) => void;
     includeUserInput?: boolean;
 }
 
@@ -343,6 +345,7 @@ export function registerBuiltinEjsPromptTransformHook(
         {
             includeUserInput: options.includeUserInput,
             extId: 'builtin-ejs',
+            ...(options.onEvalError ? { onError: options.onEvalError } : {}),
         },
     );
 
