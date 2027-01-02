@@ -187,6 +187,8 @@
 }
 ```
 > **何时选 `prompt_script` vs `presetPatch`**：改写或评审具体 JS 代码时优先使用 `agentic_preset_component_upsert({ kind: 'prompt_script', ... })`，可向用户展示清晰的代码行级 Diff；仅做开关切换、清空或与其他设置联动修改时可用 `presetPatch`。
+>
+> **预设变量（`presetVariables`）**：目前不在 `agentic_settings_patch` / `agentic_preset_component_*` 的管理范围内，需通过「预设与提示词 → 预设变量」面板或预设导入/导出编辑，详见 `/docs/preset-variables.md`。
 
 ---
 

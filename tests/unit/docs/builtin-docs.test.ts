@@ -33,7 +33,7 @@ describe('Built-in /docs/ VFS mount & authoring docs', () => {
     afterEach(() => {
         clearExternalDocs();
     });
-    it('mounts all 10 built-in reference docs read-only at /docs/ and isolates them from default root search', async () => {
+    it('mounts all 16 built-in reference docs read-only at /docs/ and isolates them from default root search', async () => {
         const bridge = new MemoryHostBridge();
         const vfs = new VirtualFileSystem({ bridge });
 
@@ -48,7 +48,7 @@ describe('Built-in /docs/ VFS mount & authoring docs', () => {
         });
 
         const docEntries = await vfs.listDir('/docs');
-        expect(docEntries).toHaveLength(10);
+        expect(docEntries).toHaveLength(16);
         expect(docEntries.every((entry) => entry.writable === false && entry.size > 0)).toBe(true);
         expect(docEntries.map((entry) => entry.name)).toEqual(
             BUILTIN_DOCS.map((doc) => doc.fileName).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
@@ -89,7 +89,7 @@ describe('Built-in /docs/ VFS mount & authoring docs', () => {
         expect(scopedGrepHits.some((hit) => hit.path === '/docs/status-ui.md')).toBe(true);
 
         const globbed = await vfs.globFiles('/docs/*.md');
-        expect(globbed).toHaveLength(10);
+        expect(globbed).toHaveLength(16);
         expect(globbed).toContain('/docs/status-ui.md');
         expect(globbed).toContain('/docs/event-hooks.md');
         expect(globbed).toContain('/docs/sidegen.md');
@@ -119,16 +119,161 @@ describe('Built-in /docs/ VFS mount & authoring docs', () => {
         for (const toolName of [
             'wi_upsert_primary_entry',
             'wi_upsert_enabled_entry',
+            'wi_bind_chat_book',
+            'wi_read_chat_book',
+            'wi_upsert_chat_entry',
+            'wi_delete_chat_entry',
+            'wi_bind_primary_book',
+            'chat_read_authors_note',
+            'chat_update_authors_note',
+            'chat_read_character_overrides',
+            'chat_update_character_overrides',
+            'persona_read',
+            'persona_update',
             'card_patch_active',
             'regex_upsert_scoped',
             'tavern_helper_scripts_upsert',
             'st_settings_read',
+            'st_settings_patch',
+            'st_preset_list',
+            'st_preset_select',
+            'st_preset_patch',
+            'st_slash_exec',
+            'st_import_url',
             'chat_reload_messages',
             'st_sync_runtime',
+            'append_reply_view',
+            'replace_reply_view',
+            'attach_media',
+            'glob_files',
             'read_variables',
             'patch_variables',
+            'context_plan',
+            'compress_context',
+            'decompress_context',
+            'search_context',
         ]) {
             expect(stNativeDoc).toContain(toolName);
+        }
+
+        const ejsMacrosDoc = getBuiltinDoc('ejs-macros.md')?.content ?? '';
+        for (const token of [
+            '/chat/authors_note.md',
+            '/chat/character/',
+            '/state/last_user.md',
+            '/state/last_assistant.md',
+            '{{agenticBlocks}}',
+            '{{agenticBlockCount}}',
+            '{{agenticBlocksTail}}',
+            '{{agenticLastBlock}}',
+            '{{agenticPlan}}',
+            '{{agenticTokensSaved}}',
+        ]) {
+            expect(ejsMacrosDoc).toContain(token);
+        }
+
+        const contextCompressionDoc = getBuiltinDoc('context-compression.md')?.content ?? '';
+        for (const token of [
+            'compress_context',
+            'decompress_context',
+            'search_context',
+            'context_plan',
+            'next generation chain start',
+            'ECONTEXTCOMPRESSION',
+            '<context-block>',
+            '/history/blocks/',
+            '36000',
+            '18000',
+            '24000',
+            '12000',
+        ]) {
+            expect(contextCompressionDoc).toContain(token);
+        }
+
+        const workbenchDoc = getBuiltinDoc('workbench.md')?.content ?? '';
+        for (const token of [
+            'stAdminEnabled',
+            'mandatoryConfirm',
+            'UndoRecord',
+            'Agentic.assistant',
+            'globalThis.Agentic',
+            'decideApproval',
+            'retryApproval',
+            'listUndoHistory',
+        ]) {
+            expect(workbenchDoc).toContain(token);
+        }
+
+        const runModesDoc = getBuiltinDoc('run-modes.md')?.content ?? '';
+        for (const token of [
+            'companion',
+            'takeover',
+            'off',
+            'persistent',
+            'ephemeral',
+            'agentic',
+            '<agentic-capsule>',
+        ]) {
+            expect(runModesDoc).toContain(token);
+        }
+
+        const presetVariablesDoc = getBuiltinDoc('preset-variables.md')?.content ?? '';
+        for (const token of [
+            'presetVariables',
+            'presetVariableValues',
+            'extensions.presetVariables',
+            'managed by preset variables',
+            'multiselect',
+        ]) {
+            expect(presetVariablesDoc).toContain(token);
+        }
+
+        const jsSlashRunnerDoc = getBuiltinDoc('js-slash-runner.md')?.content ?? '';
+        for (const token of [
+            'getScriptTrees',
+            'eventOn',
+            'tavern_events',
+            'iframe_events',
+            'getCurrentMessageId',
+            'getVariables',
+            'getChatMessages',
+            'getWorldbook',
+            'generateRaw',
+            'triggerSlash',
+            'registerMacroLike',
+            'replaceScriptButtons',
+        ]) {
+            expect(jsSlashRunnerDoc).toContain(token);
+        }
+
+        const ejsReferenceDoc = getBuiltinDoc('ejs-reference.md')?.content ?? '';
+        for (const token of ['defines', 'initialVariables', 'EvalTemplateOptions', 'EjsOptions', 'basic: true', 'generate: true', 'message: true']) {
+            expect(ejsReferenceDoc).toContain(token);
+        }
+
+        const stContextDoc = getBuiltinDoc('st-context.md')?.content ?? '';
+        for (const token of [
+            'SillyTavern.getContext()',
+            'HostBridge',
+            'getRequestHeaders',
+            'getPresetManager',
+            'SlashCommandParser',
+            'customProviders',
+            'providerRequests',
+            'variables.local',
+            'chatInput',
+            'characterCards',
+            'actions.register',
+            'swipe',
+            'eventSource',
+            'executeSlashCommandsWithOptions',
+            'callGenericPopup',
+            'writeExtensionField',
+            'getWorldInfoPrompt',
+            'saveMetadataDebounced',
+            'updateMessageBlock',
+        ]) {
+            expect(stContextDoc).toContain(token);
         }
 
         const agenticConfigDoc = getBuiltinDoc('agentic-config.md')?.content ?? '';
@@ -223,11 +368,17 @@ describe('Built-in /docs/ VFS mount & authoring docs', () => {
         const sysMsg = transport.requests[0].messages.find((m) => m.role === 'system');
         const sysText = typeof sysMsg?.content === 'string' ? sysMsg.content : '';
         expect(sysText).toContain('/docs/st-native.md');
+        expect(sysText).toContain('/docs/st-context.md');
         expect(sysText).toContain('/docs/triggers.md');
         expect(sysText).toContain('/docs/ejs-reference.md');
+        expect(sysText).toContain('/docs/js-slash-runner.md');
         expect(sysText).toContain('/docs/status-ui.md');
         expect(sysText).toContain('/docs/event-hooks.md');
         expect(sysText).toContain('/docs/sidegen.md');
+        expect(sysText).toContain('/docs/workbench.md');
+        expect(sysText).toContain('/docs/run-modes.md');
+        expect(sysText).toContain('/docs/context-compression.md');
+        expect(sysText).toContain('/docs/preset-variables.md');
         expect(sysText).not.toContain('External Extension Docs');
     });
 

@@ -680,6 +680,7 @@ function buildAssistantSystemPrompt(
     lines.push(
         'Built-in Reference Docs (/docs/, read-only): Before authoring triggers/scripts/tools or routing SillyTavern native assets, read the relevant guide directly with read_file instead of guessing:',
         `- /docs/st-native.md — SillyTavern native asset tools (cards, World Info, regex, ${hasThScripts ? 'TavernHelper scripts, ' : ''}settings/presets, chat messages, slash), mode gates, VFS overlay vs permanent writes, and unified 3-scope variables`,
+        '- /docs/st-context.md — SillyTavern.getContext() API groups, where it is available, and when to use ST-Agentic tools instead (do not bypass tools/VFS in agent mode)',
         '- /docs/triggers.md — TriggerRule phases/barriers/conditions, @@trigger, and all @@ decorators',
         '- /docs/scripts.md — @@script deterministic JS scripts and sandbox APIs',
         '- /docs/js-tools.md — defineTool / @@tool / ctx.* full API and slash_bridge',
@@ -688,6 +689,11 @@ function buildAssistantSystemPrompt(
     if (hasEjs) {
         lines.push(
             '- /docs/ejs-reference.md — ST-Prompt-Template full functions/constants/16 decorators/[GENERATE]/[RENDER]/@INJECT reference',
+        );
+    }
+    if (hasThScripts) {
+        lines.push(
+            '- /docs/js-slash-runner.md — JS-Slash-Runner script scopes/buttons, event system, TavernHelper API groups (variables/chat_message/worldbook/preset/generate/tavern_regex/...), iframe globals',
         );
     }
     if (hasThScripts || hasEjs) {
@@ -706,6 +712,10 @@ function buildAssistantSystemPrompt(
         `- /docs/event-hooks.md — agentic_prompt_transform & agentic_output_process eventSource hooks (${hasThScripts ? 'JS-Slash-Runner & ' : ''}extensions), cache control, messageId/swipeId/target, retry & requestFix`,
         '- /docs/agentic-config.md — agentic_config_read / agentic_settings_patch / agentic_preset_component_* / agentic_connection_upsert',
         '- /docs/sidegen.md — SideGen off-mainline runOnce / persistent SideSession / clues API, /side/* 4-level delivery, /sidegen-* slash commands, and triggers: ["sidegen"]',
+        '- /docs/workbench.md — workbench tabs, 4 assistant modes + stAdmin, approvals & mandatoryConfirm, UndoRecord kinds, session persistence, and globalThis.Agentic public API',
+        '- /docs/run-modes.md — runMode off/companion/takeover semantics, sessionMode persistent/ephemeral/agentic, and <agentic-capsule> UI',
+        '- /docs/context-compression.md — compress_context/decompress_context/search_context/context_plan, two-phase commit, <context-block> & /history archive, watermark compaction',
+        '- /docs/preset-variables.md — presetVariables declarations, local overrides, runtime injection, hidden-from-tools rules, panel import/export',
     );
     if (externalDocs.length > 0) {
         const MAX_INDEXED_EXTERNAL_DOCS = 24;

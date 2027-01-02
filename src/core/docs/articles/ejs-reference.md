@@ -91,25 +91,31 @@ await evalTemplate(content: string, data = {}, options = {}): Promise<string>
 // 在 ST-Prompt-Template 管线内临时注入正则或提示词分组
 activateRegex(pattern: string | RegExp, replace: string | ((m, ...args) => string), opts?: {
   uuid?: string, minDepth?: number, maxDepth?: number,
-  user?: boolean, assistant?: boolean, worldinfo?: boolean, reasoning?: boolean,
+  user?: boolean, assistant?: boolean, system?: boolean, worldinfo?: boolean, reasoning?: boolean,
   message?: boolean, generate?: boolean, basic?: boolean,
-  order?: number, before?: boolean, html?: boolean, sticky?: number
+  order?: number, before?: boolean, after?: boolean, html?: boolean, sticky?: number
 })
 injectPrompt(key: string, prompt: string, order = 100, sticky = 0, uid = ''): void
 getPromptsInjected(key: string, postprocess?: { search: string | RegExp, replace: string }[]): string
 hasPromptsInjected(key: string): boolean
 ```
 
+**`activateRegex` 三类正则**：
+- **酒馆正则**（`basic: true`，或未指定 `message` / `generate` 时的默认模式）：临时注入酒馆正则框架，`promptOnly: true`，对**发给 LLM 的提示词**生效，仅支持字符串替换；先于提示词模板处理执行。
+- **预处理正则**（`generate: true`）：在模板计算前先应用，**生成与渲染都生效**（可实现自定义宏，如把 `{{getvars::x}}` 展开为 `this.getvar(x)`）。
+- **楼层正则**（`message: true`）：修改收到的消息内容；`before` 默认 true（除非指定 `after` 或 `html`），`after: true` 在模板处理后执行，`html: true` 作用于渲染后的 HTML；`sticky` 控制自动失效前可使用次数。
+
 ---
 
 ## 2. 内置常量与阶段字段
 
-- **通用常量**：`variables`（按 `global → local → message` 合并，渲染某楼层时不计入当前及后续楼层）、`SillyTavern`（`SillyTavern.getContext()`）、`faker`（`faker.fakerCN` / `faker.fakerEN`）、`_`（Lodash）、`$`（jQuery）、`toastr`
+- **通用常量**：`variables`（按 `global → local → message` 合并，渲染某楼层时不计入当前及后续楼层）、`SillyTavern`（`SillyTavern.getContext()`，成员分组见 `/docs/st-context.md`）、`faker`（`faker.fakerCN` / `faker.fakerEN`）、`_`（Lodash）、`$`（jQuery）、`toastr`
+- **`define()` 与初始变量**：`defines`（通过 `define(name, value)` 全局注册的变量/函数，返回引用）、`initialVariables`（通过 `[InitialVariables]` / `@@initial_variables` 创建的初始变量树，返回引用）
 - **会话与环境**：`runType`（`'generate' | 'preparation' | 'render' | 'render_permanent'`）、`charLoreBook`、`userLoreBook`、`chatLoreBook`、`userName`、`charName`、`chatId`、`characterId`、`groupId`、`groups`、`charAvatar`、`userAvatar`、`lastUserMessageId`、`lastCharMessageId`、`model`、`generateType`、`lastUserMessage`、`lastCharMessage`、`lastMessageId`
 - **仅 `runType === 'render'` 可用**：`message_id`、`swipe_id`、`name`、`is_last`、`is_user`、`is_system`
 - **仅 `@@generate_*` / `[GENERATE:*]` 可用**：`world_info`、`generateBuffer`、`generateData`
 - **Regex 标题匹配可用**：`matched_message`、`matched_message_index`、`matched_message_role`
-- **统计变量（只读）**：`LAST_SEND_TOKENS`、`LAST_SEND_CHARS`、`LAST_RECEIVE_TOKENS`、`LAST_RECEIVE_CHARS`
+- **统计变量（只读）**：`LAST_SEND_TOKENS`、`LAST_SEND_CHARS`、`LAST_RECEIVE_TOKENS`、`LAST_RECEIVE_CHARS`（每次生成开始与收到响应后更新；扩展改变实际 token 数，ST 内置词符计数/上下文预算可能与实际不同）
 
 ---
 
@@ -154,6 +160,7 @@ hasPromptsInjected(key: string): boolean
 - **扩展全局 API (`globalThis.EjsTemplate`)**：
   - `await prepareContext(context = {}, last_message_id = 65535)` / `await evalTemplate(code, context = {}, options = {})` / `await compileTemplate(code, options = {})`
   - 修改 `prepareContext()` 返回对象时**必须原地修改**（如 `_.merge(env, { a: 1 })`），不要 `{ ...env, a: 1 }` 浅拷贝，否则内置函数 `this` 上下文会丢失。
-  - 辅助方法：`getSyntaxErrorInfo(code, max_lines = 4)`、`allVariables(end = Infinity)`、`await saveVariables()`、`await refreshWorldInfo()`、`getFeatures()` / `setFeatures(patch)` / `resetFeatures()`。
+  - `EvalTemplateOptions`：`{ escaper?, includer?, logging?, when?, options?: EjsOptions, disableMarkup?, sandbox? }`；`EjsOptions` 即 EJS 编译选项（`cache`, `filename`, `root`, `views`, `context`, `compileDebug`, `delimiter`, `client`, `openDelimiter`, `closeDelimiter`, `debug`, `strict`, `_with`, `destructuredLocals`, `localsName`, `rmWhitespace`, `escape`, `outputFunctionName`, `async`, `includer`）。
+  - 辅助方法：`getSyntaxErrorInfo(code, max_lines = 4)`、`allVariables(end = Infinity)`、`await saveVariables()`（调用过 `setvar` 后必须保存）、`await refreshWorldInfo()`、`getFeatures()` / `setFeatures(patch)` / `resetFeatures()`。
 - **`extension_settings.EjsTemplate` 主要配置键**（可用 `st_settings_read({ scope: 'EjsTemplate' })` 查看）：
   `enabled`, `generate_enabled`, `generate_loader_enabled`, `render_enabled`, `render_loader_enabled`, `with_context_disabled`, `debug_enabled`, `autosave_enabled`, `preload_worldinfo_enabled`, `code_blocks_enabled`, `raw_message_evaluation_enabled`, `filter_message_enabled`, `cache_enabled` (`0|1|2`), `cache_size`, `cache_hasher`, `inject_loader_enabled`, `invert_enabled`, `compile_workers`, `sandbox`。

@@ -59,6 +59,8 @@ ST-Agentic 通过 `evaluateOptionalEjs()` 集成可选插件 **`ST-Prompt-Templa
 | `{{lastUserMessage}}` / `{{lastCharMessage}}` / `{{lastMessage}}` | 当前表面会话的最近一条用户/角色/任意消息（助手工作台与 SideGen 中隔离为各自会话） | 全表面 |
 | `{{stLastUserMessage}}` / `{{stLastCharMessage}}` / `{{stLastMessage}}` / `{{stLastMessageId}}` | **始终指向 SillyTavern 主聊天**的最近消息与楼层 ID | 助手工作台 / SideGen / 主流程 |
 | `{{agenticSurface}}` | `'main'` \| `'assistant'` \| `'sidegen'` | 全表面 |
+| `{{agenticBlocks}}` / `{{agenticBlockCount}}` / `{{agenticBlocksTail}}` / `{{agenticLastBlock}}` | 当前 `agentic` 会话的折叠块列表 / 数量 / 尾部块 / 最后一个块（无折叠时为空） | 全表面 |
+| `{{agenticPlan}}` / `{{agenticTokensSaved}}` | 最近一次 `context_plan` 规划摘要 / 已节省的估算 token 数 | 全表面 |
 | `{{triggerPrompt}}` | 当前触发器 / `@@agent` 子智能体对应的世界书条目指令正文（已渲染宏与 EJS，不含 `Target VFS Path` / `Latest User Input` 等外围包装；非触发场景为空字符串） | 触发器 / `@@agent` 子智能体 |
 | `{{triggerLabel}}` / `{{triggerId}}` / `{{triggerPhase}}` / `{{triggerTargetPath}}` | 当前触发器标题、规则 ID、阶段（`before_turn`/`after_turn`/`maintenance`）与目标 VFS 路径 | 触发器 / `@@agent` 子智能体 |
 
@@ -91,6 +93,11 @@ ST-Agentic 通过 `evaluateOptionalEjs()` 集成可选插件 **`ST-Prompt-Templa
 | `/state/variables.json` | `rw` | `message` 作用域变量（`chat[id].variables[swipe_id]` + `[InitVar]` 回退） |
 | `/state/chat_variables.json` | `rw` | `chat` 作用域变量（`chat_metadata.variables`） |
 | `/state/global_variables.json` | `rw` | `global` 作用域变量（`extension_settings.variables.global`） |
+| `/state/last_user.md` | `ro` | 宿主当前目标之前最近一条用户消息的纯文本投影 |
+| `/state/last_assistant.md` | `ro` | 宿主当前目标之前最近一条已完成的助手消息纯文本投影 |
+| `/chat/variables.json` | `rw` | 同 `/state/chat_variables.json`（chat 作用域变量别名） |
+| `/chat/authors_note.md` | `rw` | 当前聊天的 Author's Note |
+| `/chat/character/{system_prompt,scenario,example_dialogue}.md` | `rw` | 当前聊天的临时角色覆盖（对应 `chat_*_character_overrides` 工具） |
 | `/workspace/**` | `rw` | 当前聊天工作区；`/workspace/AGENTS.md` 与 `/workspace/docs/**` 跨 Swipe 持久，`/workspace/shared/**` 跟随分支 |
 | `/memory/**`、`/scratch/**` | `rw` | 根目录工作区存储（跟随当前分支） |
 | `/lorebooks/<book>/<slug>-<uid>.md` | `ro` 基底 + `rw` 分支覆写 | 世界书设定视图（写入只影响当前聊天分支，不改原书） |
@@ -102,3 +109,5 @@ ST-Agentic 通过 `evaluateOptionalEjs()` 集成可选插件 **`ST-Prompt-Templa
 | `/history/*` | `ro` | 分块压缩归档与摘要 |
 | `/side/*` | `rw` | 线外探索线索（`comms/*` / `rumors/*` / `notes/*`） |
 | `/docs/*` | `ro` | 扩展内置只读文档（默认 `/` 搜索不混入，需显式读或 `pathPrefix: '/docs'`） |
+
+> 预设变量（`presetVariables`）也会在运行时并入 `vars` 并临时写入 ST 本地变量，详见 `/docs/preset-variables.md`。
