@@ -458,6 +458,7 @@ describe('policy.ts — 4-Mode Permission Matrix & Mandatory Confirm', () => {
             'wi_read_raw_book',
             'regex_list_scoped',
             'chat_reload_messages',
+            'ui_screenshot',
             'persona_read',
         ]) {
             const res = evaluateToolPolicy(roTool, { bookName: '雾港侦探录' }, { mode: 'author' });

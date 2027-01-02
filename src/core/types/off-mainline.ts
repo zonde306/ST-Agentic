@@ -92,6 +92,15 @@ export interface UndoRecord {
     reverted: boolean;
 }
 
+export interface AssistantToolScreenshot {
+    name: string;
+    mimeType: string;
+    dataUrl: string;
+    width?: number;
+    height?: number;
+    size?: number;
+}
+
 export interface AssistantToolCallRecord {
     id: string;
     name: string;
@@ -102,6 +111,38 @@ export interface AssistantToolCallRecord {
     resultSummary: string;
     hasSecretRedaction?: boolean;
     undoId?: string;
+    /** Small preview thumbnails captured by `ui_screenshot` (never the full model payload). */
+    screenshots?: AssistantToolScreenshot[];
+}
+
+/** Target of a workbench UI screenshot capture. */
+export type UiScreenshotTarget = 'preview' | 'message' | 'selector';
+
+export interface UiScreenshotRequest {
+    target: UiScreenshotTarget;
+    /** HTML source rendered in an isolated preview iframe (`target: 'preview'`). */
+    html?: string;
+    /** Chat message index (`target: 'message'`). */
+    messageId?: number;
+    /** CSS selector resolved in the host document (`target: 'selector'`). */
+    selector?: string;
+    width?: number;
+    height?: number;
+    fullPage?: boolean;
+    waitMs?: number;
+    theme?: 'dark' | 'light' | 'auto';
+}
+
+export interface UiScreenshotResult {
+    ok: boolean;
+    dataUrl?: string;
+    thumbnailDataUrl?: string;
+    mimeType?: string;
+    width?: number;
+    height?: number;
+    capturedSelector?: string;
+    warnings?: string[];
+    error?: string;
 }
 
 /**

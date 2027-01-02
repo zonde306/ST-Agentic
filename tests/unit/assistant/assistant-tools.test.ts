@@ -1374,6 +1374,109 @@ describe('Assistant 4-Tier Toolsets (TS2.1)', () => {
             ).toEqual(['generation_error', 'turn_interrupted']);
         });
 
+        it('captures ui_screenshot as a read-only attachment with thumbnail and metadata-only text output', async () => {
+            const { bridge, ctx, allTools } = setupToolEnv({
+                mode: 'author',
+                stAdminEnabled: false,
+            });
+            const pngDataUrl = `data:image/png;base64,${'A'.repeat(400)}`;
+            const thumbDataUrl = `data:image/jpeg;base64,${'B'.repeat(80)}`;
+            bridge.screenshotHandler = (request) => ({
+                ok: true,
+                dataUrl: pngDataUrl,
+                thumbnailDataUrl: thumbDataUrl,
+                mimeType: 'image/png',
+                width: 400,
+                height: 300,
+                ...(request.target === 'preview'
+                    ? { warnings: ['A background image could not be inlined into the screenshot.'] }
+                    : {}),
+            });
+
+            const res = await executeAssistantTool(
+                allTools.get('ui_screenshot')!,
+                { target: 'preview', html: '<div class="bar">HP 100</div>', width: 400, height: 300, theme: 'dark' },
+                ctx,
+            );
+
+            expect(res.ok).toBe(true);
+            expect(bridge.screenshotRequests[0]).toMatchObject({
+                target: 'preview',
+                html: '<div class="bar">HP 100</div>',
+                width: 400,
+                height: 300,
+                theme: 'dark',
+            });
+            expect(res.output).not.toContain('base64');
+            expect(res.attachments).toHaveLength(1);
+            expect(res.attachments![0]).toMatchObject({
+                id: 'ui-shot-call_test_1',
+                kind: 'image',
+                name: 'ui-screenshot-preview.png',
+                mimeType: 'image/png',
+                dataUrl: pngDataUrl,
+            });
+            expect(res.attachments![0].size).toBeGreaterThan(0);
+            expect(res.screenshots).toHaveLength(1);
+            expect(res.screenshots![0]).toMatchObject({
+                name: 'ui-screenshot-preview.png',
+                dataUrl: thumbDataUrl,
+                width: 400,
+                height: 300,
+            });
+            expect(res.warnings).toEqual([
+                'A background image could not be inlined into the screenshot.',
+            ]);
+
+            const messageRes = await executeAssistantTool(
+                allTools.get('ui_screenshot')!,
+                { target: 'message', messageId: 2 },
+                ctx,
+            );
+            expect(messageRes.ok).toBe(true);
+            expect(bridge.screenshotRequests[1]).toMatchObject({ target: 'message', messageId: 2 });
+            expect(messageRes.attachments![0].name).toBe('ui-screenshot-message-2.png');
+        });
+
+        it('validates ui_screenshot arguments and surfaces bridge failures', async () => {
+            const { bridge, ctx, allTools } = setupToolEnv({
+                mode: 'author',
+                stAdminEnabled: false,
+            });
+            const tool = allTools.get('ui_screenshot')!;
+
+            const emptyHtml = await executeAssistantTool(tool, { target: 'preview', html: '   ' }, ctx);
+            expect(emptyHtml.ok).toBe(false);
+            expect(emptyHtml.error).toContain('requires a non-empty html');
+
+            const missingMessageId = await executeAssistantTool(tool, { target: 'message' }, ctx);
+            expect(missingMessageId.ok).toBe(false);
+            expect(missingMessageId.error).toContain('requires messageId');
+
+            const emptySelector = await executeAssistantTool(tool, { target: 'selector', selector: ' ' }, ctx);
+            expect(emptySelector.ok).toBe(false);
+            expect(emptySelector.error).toContain('requires a CSS selector');
+
+            bridge.screenshotHandler = () => ({
+                ok: false,
+                error: 'Message #9 is not rendered in the chat DOM.',
+                warnings: ['A cross-origin iframe was replaced.'],
+            });
+            const failed = await executeAssistantTool(tool, { target: 'message', messageId: 9 }, ctx);
+            expect(failed.ok).toBe(false);
+            expect(failed.error).toBe('Message #9 is not rendered in the chat DOM.');
+            expect(failed.output).toContain('A cross-origin iframe was replaced.');
+            expect(failed.attachments).toBeUndefined();
+
+            const unavailableBridge = { ...ctx.bridge, captureUiScreenshot: undefined };
+            const unavailable = await executeAssistantTool(tool, { target: 'preview', html: '<p>x</p>' }, {
+                ...ctx,
+                bridge: unavailableBridge as typeof ctx.bridge,
+            });
+            expect(unavailable.ok).toBe(false);
+            expect(unavailable.error).toContain('not available');
+        });
+
         it('reloads displayed messages, manages JS-Slash-Runner scripts, and triggers st_sync_runtime with undo', async () => {
             const { bridge, undoStore, undoExecutor, ctx, allTools } = setupToolEnv({
                 mode: 'full',

@@ -86,6 +86,8 @@ import type {
     ReloadDisplayedMessagesResult,
     Settings,
     SwipeDataSnapshot,
+    UiScreenshotRequest,
+    UiScreenshotResult,
 } from '@/core/types';
 import { hashText } from '@/core/utils';
 import { detectHostLuminanceFromCssVars } from '@/ui/store';
@@ -97,6 +99,7 @@ import {
 } from './render-events';
 import { STAdminBridge } from './st-admin-bridge';
 import { STAuthorBridge, convertRawStLoreEntry } from './st-author-bridge';
+import { captureUiScreenshot as captureHostUiScreenshot } from './ui-screenshot';
 
 export const DEFAULT_EXTENSION_SETTINGS_KEY = 'Agentic';
 export {
@@ -1851,6 +1854,23 @@ export class STHostBridge implements HostBridge {
         if (typeof eventSource?.emit === 'function' && event_types.MESSAGE_UPDATED) {
             await eventSource.emit(event_types.MESSAGE_UPDATED, target.messageId);
         }
+    }
+
+    async captureUiScreenshot(request: UiScreenshotRequest): Promise<UiScreenshotResult> {
+        if (request.target === 'message' && typeof request.messageId === 'number') {
+            const msg = Array.isArray(chat) ? chat[request.messageId] : undefined;
+            if (!msg) {
+                return { ok: false, error: `Message #${request.messageId} not found in the active chat.` };
+            }
+            const hasRenderedElement = typeof document !== 'undefined'
+                && document.querySelector(`#chat .mes[mesid="${request.messageId}"] .mes_text`) !== null;
+            if (!hasRenderedElement) {
+                const swipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+                await this.refreshMessageView({ messageId: request.messageId, swipeId });
+                await new Promise((resolve) => setTimeout(resolve, 80));
+            }
+        }
+        return captureHostUiScreenshot(request, { luminance: this.getHostLuminance() });
     }
 
     async reloadDisplayedMessages(

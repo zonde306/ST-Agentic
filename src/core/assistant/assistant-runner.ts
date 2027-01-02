@@ -74,6 +74,7 @@ import type {
     AssistantSession,
     AssistantSessionTokenStatus,
     AssistantToolCallRecord,
+    AssistantToolScreenshot,
     CanonicalContentPart,
     CanonicalMessage,
     CanonicalToolCall,
@@ -228,6 +229,8 @@ interface SuspendedApprovalRound {
     resolvedTools: Map<string, CanonicalMessage>;
     /** Per-approval metadata needed by decideApproval / retryApproval. */
     perApproval: Map<string, { toolCall: CanonicalToolCall; policy: ToolPolicyResult }>;
+    /** Screenshot attachments from completed siblings, delivered after all tool results resolve. */
+    deferredAttachments?: AssistantAttachment[];
 }
 
 interface TurnLLMOutput {
@@ -650,7 +653,7 @@ function buildAssistantSystemPrompt(
         );
     } else if (mode === 'author') {
         lines.push(
-            `Mode rule: Authoring mode enabled (inherits ALL adjust-mode current-chat tools & scopes). You may permanently edit the active character card (card_read_full, card_patch_active, card_embed_agentic), bind/edit the active character primary World Info (wi_bind_primary_book, wi_read_raw_book, wi_upsert_primary_entry, wi_delete_primary_entry; ${decoratorNote}), read/edit the active player persona (persona_read, persona_update), manage character-scoped regex (regex_list_scoped, regex_upsert_scoped, regex_delete_scoped), and call chat_reload_messages for immediate UI re-rendering. NEVER assume a primary or chat lorebook already exists: explicitly call wi_bind_primary_book({ bookName, createIfMissing? }) or wi_bind_chat_book({ bookName, createIfMissing? }) (both ALWAYS require mandatory manual user confirmation). Permanent mutations require user diff approval.`,
+            `Mode rule: Authoring mode enabled (inherits ALL adjust-mode current-chat tools & scopes). You may permanently edit the active character card (card_read_full, card_patch_active, card_embed_agentic), bind/edit the active character primary World Info (wi_bind_primary_book, wi_read_raw_book, wi_upsert_primary_entry, wi_delete_primary_entry; ${decoratorNote}), read/edit the active player persona (persona_read, persona_update), manage character-scoped regex (regex_list_scoped, regex_upsert_scoped, regex_delete_scoped), call chat_reload_messages for immediate UI re-rendering, and call ui_screenshot (target preview/message/selector) to visually inspect rendered status bars and custom HTML UI. NEVER assume a primary or chat lorebook already exists: explicitly call wi_bind_primary_book({ bookName, createIfMissing? }) or wi_bind_chat_book({ bookName, createIfMissing? }) (both ALWAYS require mandatory manual user confirmation). Permanent mutations require user diff approval.`,
         );
     } else if (mode === 'full') {
         if (stAdminEnabled) {
@@ -664,11 +667,11 @@ function buildAssistantSystemPrompt(
             const extClause =
                 installedExtParts.length > 0 ? `${installedExtParts.join(', ')}, ` : '';
             lines.push(
-                `Mode rule: Full control + ST Admin enabled (inherits ALL adjust & author tools including chat scope, wi_bind_chat_book, wi_bind_primary_book, and persona_read/persona_update). You can edit enabled World Info books, ST-Agentic own settings/presets/prompts/agents/triggers/custom_tools/regex/connections (agentic_*), ${extClause}runtime sync (st_sync_runtime), displayed message reload (chat_reload_messages), and SillyTavern global assets/settings/presets/regex/slash/import. Lorebook bindings (wi_bind_chat_book / wi_bind_primary_book), high-risk destructive deletes, connection, settings, preset, global regex${hasThScripts ? ', TavernHelper script' : ''}, slash, and import operations always require mandatory manual confirmation.`,
+                `Mode rule: Full control + ST Admin enabled (inherits ALL adjust & author tools including chat scope, wi_bind_chat_book, wi_bind_primary_book, and persona_read/persona_update). You can edit enabled World Info books, ST-Agentic own settings/presets/prompts/agents/triggers/custom_tools/regex/connections (agentic_*), ${extClause}runtime sync (st_sync_runtime), displayed message reload (chat_reload_messages), UI screenshot capture (ui_screenshot), and SillyTavern global assets/settings/presets/regex/slash/import. Lorebook bindings (wi_bind_chat_book / wi_bind_primary_book), high-risk destructive deletes, connection, settings, preset, global regex${hasThScripts ? ', TavernHelper script' : ''}, slash, and import operations always require mandatory manual confirmation.`,
             );
         } else {
             lines.push(
-                `Mode rule: Full control over all enabled World Info books (${decoratorNote}), all adjust & author capabilities (chat scope, wi_bind_chat_book, wi_bind_primary_book, persona_read/persona_update), and ST-Agentic own settings/presets/prompts/agents/triggers/custom_tools/regex/connections (agentic_config_read, agentic_settings_patch, agentic_preset_component_upsert/delete, agentic_connection_upsert) plus chat_reload_messages. Lorebook bindings and destructive deletes always require mandatory manual confirmation; other permanent writes require user approval.`,
+                `Mode rule: Full control over all enabled World Info books (${decoratorNote}), all adjust & author capabilities (chat scope, wi_bind_chat_book, wi_bind_primary_book, persona_read/persona_update), and ST-Agentic own settings/presets/prompts/agents/triggers/custom_tools/regex/connections (agentic_config_read, agentic_settings_patch, agentic_preset_component_upsert/delete, agentic_connection_upsert) plus chat_reload_messages and ui_screenshot. Lorebook bindings and destructive deletes always require mandatory manual confirmation; other permanent writes require user approval.`,
             );
         }
     }
@@ -3614,6 +3617,7 @@ export class AssistantRunner {
                     toolCalls: canonicalClone(turnOutput.toolCalls),
                 };
                 const roundExecutedTools: CanonicalMessage[] = [];
+                const roundToolAttachments: AssistantAttachment[] = [];
                 const roundToolTransformStates: Array<TrajectoryMessageTransformState | undefined> = [];
                 const roundPendingApprovalIds: string[] = [];
                 const roundPendingMeta = new Map<
@@ -3811,7 +3815,13 @@ export class AssistantRunner {
                         ),
                         ...(execResult.hasSecretRedaction ? { hasSecretRedaction: true } : {}),
                         ...(execResult.undoId ? { undoId: execResult.undoId } : {}),
+                        ...(execResult.screenshots?.length
+                            ? { screenshots: execResult.screenshots as AssistantToolScreenshot[] }
+                            : {}),
                     });
+                    if (execResult.ok && execResult.attachments?.length) {
+                        roundToolAttachments.push(...execResult.attachments);
+                    }
 
                     const preSendTool = await transformToolResultBeforeSend({
                         bridge: this.bridge,
@@ -3857,6 +3867,9 @@ export class AssistantRunner {
                         approvalIds: [...roundPendingApprovalIds],
                         resolvedTools: new Map(),
                         perApproval: roundPendingMeta,
+                        ...(roundToolAttachments.length > 0
+                            ? { deferredAttachments: [...roundToolAttachments] }
+                            : {}),
                     };
                     for (const pendingId of roundPendingApprovalIds) {
                         this.suspendedApprovals.set(pendingId, suspendedRound);
@@ -3865,6 +3878,19 @@ export class AssistantRunner {
 
                 inFlightMessages.push(assistantToolMessage, ...roundExecutedTools);
                 inFlightTransformStates.push({ cached: true }, ...roundToolTransformStates);
+                if (roundToolAttachments.length > 0) {
+                    // Tool results must stay contiguous right after their assistant tool_calls.
+                    // Append screenshots as a following user message so both OpenAI and Anthropic
+                    // payloads keep valid tool_call_id / tool_use_id pairing.
+                    inFlightMessages.push({
+                        role: 'user',
+                        content: buildAssistantUserContent(
+                            'Screenshot(s) captured by ui_screenshot for visual inspection:',
+                            roundToolAttachments,
+                        ),
+                    });
+                    inFlightTransformStates.push({ cached: true });
+                }
                 committedContentPrefixLen = contentBuffer.length;
                 currentRoundThinkBuffer = '';
 
@@ -3978,6 +4004,15 @@ export class AssistantRunner {
             } else {
                 resumed.push(canonicalClone(toolMsg));
             }
+        }
+        if (round.deferredAttachments?.length) {
+            resumed.push({
+                role: 'user',
+                content: buildAssistantUserContent(
+                    'Screenshot(s) captured by ui_screenshot for visual inspection:',
+                    round.deferredAttachments,
+                ),
+            });
         }
         return resumed;
     }

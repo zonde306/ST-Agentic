@@ -9,6 +9,8 @@ import type {
     ReloadDisplayedMessagesOptions,
     ReloadDisplayedMessagesResult,
     SwipeDataSnapshot,
+    UiScreenshotRequest,
+    UiScreenshotResult,
 } from '../types';
 export type { ChatAuthorsNote, ChatCharacterOverrides, HostWorldInfoSettings };
 import type {
@@ -242,6 +244,11 @@ export interface HostBridge {
     reloadDisplayedMessages?(
         options?: ReloadDisplayedMessagesOptions,
     ): Promise<ReloadDisplayedMessagesResult>;
+    /**
+     * Capture a PNG screenshot of a preview iframe, a rendered chat message, or a CSS selector
+     * for UI debugging. Returns a full data URL for the model and an optional small thumbnail.
+     */
+    captureUiScreenshot?(request: UiScreenshotRequest): Promise<UiScreenshotResult>;
 
     // 5. Persistence & hashing primitives
     loadExtensionData<T>(key: string, fallback: T): Promise<T>;

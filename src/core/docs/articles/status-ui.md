@@ -153,3 +153,25 @@ deleteVariable('a.b', option)
 ```
 ````
 - `placement`: `[2]`，`markdownOnly: true`，`promptOnly: false`，`runOnEdit: true`。
+
+---
+
+## 6. 用 `ui_screenshot` 调试状态栏 UI（`author` / `full` 模式）
+
+写卡模式内置只读工具 **`ui_screenshot`**，用于把状态栏 / 自定义 HTML UI 的真实渲染结果作为图片回传给模型，形成「改 → 刷新 → 看 → 再改」的闭环：
+
+| `target` | 用途 | 关键参数 |
+| :--- | :--- | :--- |
+| `preview` | 把候选 HTML 放进离屏 iframe 渲染并截图（不写入聊天/正则），已注入 `getVariables` / `updateVariablesWith` / `getCurrentMessageId` / `eventOn` / `triggerSlash` 等酒馆助手 API 的模拟实现，变量初始为 `{ hp: 100, favorability: 50 }` | `html`（必填）、`width`、`height`、`theme`、`waitMs` |
+| `message` | 截取真实聊天楼层的 `.mes_text`（自动包含 `JS-Slash-Runner` 渲染的 `.TH-render > iframe` 内容） | `messageId`（必填）、`fullPage`、`waitMs` |
+| `selector` | 截取宿主页面中任意 CSS 选择器匹配的元素 | `selector`（必填） |
+
+推荐调试流程：
+1. 先用 `ui_screenshot({ target: 'preview', html })` 快速验证 HTML/CSS/脚本，不污染聊天与正则；
+2. 写入展示正则（`regex_upsert_scoped`）或世界书条目后，调用 `chat_reload_messages` 重渲染；
+3. 再用 `ui_screenshot({ target: 'message', messageId })` 截图核对真实楼层效果。
+
+注意：
+- 截图 PNG 会作为**下一条 user 图片消息**附加到模型上下文（需要视觉模型），工具文本结果只包含宽高与警告；工作台工具卡片会保留一张缩略图供点击放大。
+- 外链图片/跨域资源会尝试同源抓取并内联；失败时会在 `warnings` 中提示，截图中可能缺失对应图片。
+- 单张截图上限 `1200 × 4000` CSS 像素、约 400 万像素，超出会按比例缩小或裁剪。

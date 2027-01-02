@@ -61,6 +61,8 @@ import type {
     TavernHelperScriptScope,
     TavernHelperScriptsReadResult,
     TavernHelperScriptsWriteResult,
+    UiScreenshotRequest,
+    UiScreenshotResult,
     UpsertWorldInfoEntryOptions,
     WorldInfoBookSnapshot,
     WorldInfoEntryUpsert,
@@ -187,6 +189,10 @@ export class MemoryHostBridge implements HostBridge {
     public tavernHelperLiveApiAvailable = true;
     public extensionCapabilities: HostExtensionCapabilities;
     public runtimeSyncCalls: HostRuntimeSyncOptions[] = [];
+    public screenshotRequests: UiScreenshotRequest[] = [];
+    public screenshotHandler:
+        | ((request: UiScreenshotRequest) => Promise<UiScreenshotResult> | UiScreenshotResult)
+        | null = null;
     public characterPatchHistory: Array<{
         chid: number;
         fields: HostCharacterPatch;
@@ -966,6 +972,17 @@ export class MemoryHostBridge implements HostBridge {
                 }
             }
         }
+    }
+
+    async captureUiScreenshot(request: UiScreenshotRequest): Promise<UiScreenshotResult> {
+        this.screenshotRequests.push(request);
+        if (this.screenshotHandler) {
+            return await this.screenshotHandler(request);
+        }
+        return {
+            ok: false,
+            error: 'UI screenshot capture is not configured in the in-memory test host.',
+        };
     }
 
     async reloadDisplayedMessages(

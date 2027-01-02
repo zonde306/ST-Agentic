@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import type { AssistantMessage, UndoRecord } from '@/core/types';
+import type { AssistantAttachment, AssistantMessage, UndoRecord } from '@/core/types';
 import {
     type ContextMenuDescriptor,
     MarkdownContent,
@@ -110,9 +110,10 @@ interface ToolRowProps {
     undoRecord: UndoRecord | null;
     busyUndoId: string | null;
     onApplyUndo: (undoId: string) => void | Promise<void>;
+    onPreviewImage?: (attachment: AssistantAttachment) => void;
 }
 
-function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApplyUndo }: ToolRowProps) {
+function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApplyUndo, onPreviewImage }: ToolRowProps) {
     const { t } = useI18n();
     const store = useAppStoreInstance();
     const record = call.record;
@@ -301,6 +302,35 @@ function ToolRow({ call, nested, open, onToggle, undoRecord, busyUndoId, onApply
                     >
                         {renderRedactedText(record.resultSummary)}
                     </pre>
+                    {record.screenshots?.length ? (
+                        <div class="ag-ast-msg-attachments ag-ast-tl-tool-screenshots">
+                            {record.screenshots.map((shot, idx) => (
+                                <button
+                                    key={`${record.id}-shot-${idx}`}
+                                    type="button"
+                                    class="ag-ast-att-image-btn"
+                                    title={t('预览截图：{name}', { name: shot.name })}
+                                    aria-label={t('预览截图 {name}', { name: shot.name })}
+                                    onClick={() =>
+                                        onPreviewImage?.({
+                                            id: `${record.id}-shot-${idx}`,
+                                            kind: 'image',
+                                            name: shot.name,
+                                            mimeType: shot.mimeType,
+                                            size: shot.size ?? 0,
+                                            dataUrl: shot.dataUrl,
+                                        })
+                                    }
+                                >
+                                    <img
+                                        src={shot.dataUrl}
+                                        alt={shot.name}
+                                        class="ag-ast-att-image"
+                                    />
+                                </button>
+                            ))}
+                        </div>
+                    ) : null}
                 </div>
             ) : null}
         </div>
@@ -390,6 +420,7 @@ export interface ActivityTimelineProps {
     undoById: ReadonlyMap<string, UndoRecord>;
     busyUndoId: string | null;
     onApplyUndo: (undoId: string) => void | Promise<void>;
+    onPreviewImage?: (attachment: AssistantAttachment) => void;
 }
 
 /**
@@ -404,6 +435,7 @@ export function ActivityTimeline({
     undoById,
     busyUndoId,
     onApplyUndo,
+    onPreviewImage,
 }: ActivityTimelineProps) {
     const { t } = useI18n();
     const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
@@ -490,6 +522,7 @@ export function ActivityTimeline({
             undoRecord={call.record?.undoId ? (undoById.get(call.record.undoId) ?? null) : null}
             busyUndoId={busyUndoId}
             onApplyUndo={onApplyUndo}
+            onPreviewImage={onPreviewImage}
         />
     );
 

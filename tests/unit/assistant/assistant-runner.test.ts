@@ -92,6 +92,73 @@ describe('AssistantRunner & AssistantSessionStore (TS2.1)', () => {
         appStore.dispose();
     });
 
+    it('delivers ui_screenshot images as a synthetic user message after tool results', async () => {
+        const { bridge, transport, trajectoryStore, runner } = createRunnerHarness([
+            {
+                toolCalls: [
+                    {
+                        id: 'call_shot_1',
+                        name: 'ui_screenshot',
+                        arguments: JSON.stringify({
+                            target: 'preview',
+                            html: '<div class="status">HP 100</div>',
+                            width: 320,
+                            height: 200,
+                        }),
+                    },
+                ],
+            },
+            {
+                content: '已看到状态栏渲染效果，布局正常。',
+            },
+        ]);
+        const fullDataUrl = `data:image/png;base64,${'C'.repeat(512)}`;
+        const thumbDataUrl = `data:image/jpeg;base64,${'D'.repeat(96)}`;
+        bridge.screenshotHandler = () => ({
+            ok: true,
+            dataUrl: fullDataUrl,
+            thumbnailDataUrl: thumbDataUrl,
+            mimeType: 'image/png',
+            width: 320,
+            height: 200,
+        });
+
+        const session = await runner.createSession({
+            title: '状态栏截图调试',
+            mode: 'author',
+            autoApproveAuthor: false,
+        });
+        const reply = await runner.sendPrompt(session.id, '帮我看看当前状态栏的渲染效果');
+
+        expect(reply.content).toBe('已看到状态栏渲染效果，布局正常。');
+        expect(reply.toolCalls).toHaveLength(1);
+        expect(reply.toolCalls![0].name).toBe('ui_screenshot');
+        expect(reply.toolCalls![0].status).toBe('ok');
+        expect(reply.toolCalls![0].screenshots).toHaveLength(1);
+        expect(reply.toolCalls![0].screenshots![0].dataUrl).toBe(thumbDataUrl);
+        expect(reply.toolCalls![0].resultSummary).not.toContain('base64');
+
+        // Second model round must keep tool results contiguous, then append the screenshot user message.
+        const round2Messages = transport.requests[1]!.messages;
+        const assistantIdx = round2Messages.findIndex(
+            (m) => m.role === 'assistant' && m.toolCalls?.some((c) => c.id === 'call_shot_1'),
+        );
+        expect(assistantIdx).toBeGreaterThanOrEqual(0);
+        expect(round2Messages[assistantIdx + 1].role).toBe('tool');
+        expect(round2Messages[assistantIdx + 1].toolCallId).toBe('call_shot_1');
+        const screenshotMsg = round2Messages[assistantIdx + 2];
+        expect(screenshotMsg.role).toBe('user');
+        const parts = Array.isArray(screenshotMsg.content) ? screenshotMsg.content : [];
+        const imagePart = parts.find((part) => part.type === 'image_url');
+        expect(imagePart).toBeDefined();
+        expect(imagePart && imagePart.type === 'image_url' ? imagePart.imageUrl : '').toBe(fullDataUrl);
+        expect(parts.some((part) => part.type === 'text' && part.text.includes('ui_screenshot'))).toBe(true);
+
+        // Trajectory keeps the same ordering for future rounds / persistence.
+        const trajectory = trajectoryStore.getMessages(toAssistantThreadId(session.id));
+        expect(trajectory.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user', 'assistant']);
+    });
+
     it('enforces 4-tier tool allowlists, independent connectionId, and KV cache prefix invariance across turns', async () => {
         const { transport, trajectoryStore, runner } = createRunnerHarness([
             // Turn 1: model in chat mode tries to call write tool -> policy denies -> model responds

@@ -28,6 +28,7 @@
 | **全部/未启用世界书与绑定** | — | — | — | — | `wi_read_raw_book`（含未启用书） / `wi_admin_list_all` / `wi_admin_create_book` / `wi_admin_bind_book` / `wi_admin_upsert_entry` / `wi_admin_delete_entry` |
 | **ST 原生正则** | — | — | `regex_list_scoped` / `regex_upsert_scoped` / `regex_delete_scoped` | 同 `author` | 同左 + `regex_admin_global_upsert` / `regex_admin_global_delete` |
 | **刷新前端消息显示** | — | — | `chat_reload_messages` | `chat_reload_messages` | `chat_reload_messages` |
+| **界面截图调试** | — | — | `ui_screenshot` | `ui_screenshot` | `ui_screenshot` |
 | **聊天消息楼层** | `search_history` / `read_history` | `chat_create_message` / `chat_edit_message` / `chat_delete_message` / `chat_toggle_hide_message` / `message_override_display` | 同 `adjust` | 同 `adjust` | 同 `adjust` |
 | **作者注释 / 角色临时覆盖** | — | `chat_read_authors_note` / `chat_update_authors_note` / `chat_read_character_overrides` / `chat_update_character_overrides` | 同 `adjust` | 同 `adjust` | 同 `adjust` |
 | **当前人设** | — | — | `persona_read` / `persona_update` | 同 `author` | 同左 + `persona_admin_list` / `persona_admin_upsert` / `persona_admin_select` |
@@ -73,7 +74,7 @@ ST-Agentic 的三层变量已与 SillyTavern 原生存储完全打通，不存�
 1. **ST 原生正则**（作用于酒馆聊天渲染或原生提示词）：
    - 角色局部正则：`regex_list_scoped` / `regex_upsert_scoped` / `regex_delete_scoped`（`author`）。
    - 全局正则：`regex_admin_global_upsert` / `regex_admin_global_delete`（`full + stAdmin`）。
-   - 修改展示正则（如状态栏 HTML 替换）后，调用 **`chat_reload_messages`** 立即重渲染当前聊天界面。
+   - 修改展示正则（如状态栏 HTML 替换）后，调用 **`chat_reload_messages`** 立即重渲染当前聊天界面；再用 **`ui_screenshot`** 截图确认实际渲染效果。
 2. **ST-Agentic 三阶段正则**（`display` / `ingest` / `lore_read`）：
    - 使用 `agentic_preset_component_upsert`（`kind: 'regex_rule'`），详见 `/docs/agentic-config.md`。
 

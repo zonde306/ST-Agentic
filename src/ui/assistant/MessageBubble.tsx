@@ -1090,6 +1090,7 @@ export function MessageBubble({
                             undoById={undoById}
                             busyUndoId={busyUndoId}
                             onApplyUndo={onApplyUndo}
+                            onPreviewImage={onPreviewImage}
                         />
                     ) : null}
 

@@ -25,7 +25,9 @@ import {
     type DynamicVariableSchema,
 } from '@/core/tools';
 import type {
+    AssistantAttachment,
     AssistantMode,
+    AssistantToolScreenshot,
     CanonicalToolSchema,
     DiffLine,
     MessageTarget,
@@ -101,6 +103,10 @@ export interface AssistantToolResult {
     fileRefs?: string[];
     truncated?: boolean;
     spillPath?: string;
+    /** Multimodal attachments (e.g. `ui_screenshot` images) delivered to the model separately from text output. */
+    attachments?: AssistantAttachment[];
+    /** UI-only preview thumbnails recorded on the tool call card (never sent to the model). */
+    screenshots?: AssistantToolScreenshot[];
 }
 
 export interface AssistantToolDefinition<TParams extends z.ZodTypeAny = z.ZodTypeAny> {
@@ -151,6 +157,8 @@ export function finalizeReadToolResult(
     extras?: {
         fileRefs?: string[];
         warnings?: string[];
+        attachments?: AssistantAttachment[];
+        screenshots?: AssistantToolScreenshot[];
         gate?: AssistantToolOutputGateConfig;
     },
 ): AssistantToolResult {
@@ -174,6 +182,8 @@ export function finalizeReadToolResult(
             redactionCount: report.redactionCount,
             ...(extras?.fileRefs?.length ? { fileRefs: [...extras.fileRefs] } : {}),
             ...(extras?.warnings?.length ? { warnings: [...extras.warnings] } : {}),
+            ...(extras?.attachments?.length ? { attachments: [...extras.attachments] } : {}),
+            ...(extras?.screenshots?.length ? { screenshots: [...extras.screenshots] } : {}),
             ...(gated?.truncated ? { truncated: true } : {}),
             ...(gated?.spillPath ? { spillPath: gated.spillPath } : {}),
         };
@@ -199,6 +209,8 @@ export function finalizeReadToolResult(
         redactionCount: report.redactionCount,
         ...(extras?.fileRefs?.length ? { fileRefs: [...extras.fileRefs] } : {}),
         ...(extras?.warnings?.length ? { warnings: [...extras.warnings] } : {}),
+        ...(extras?.attachments?.length ? { attachments: [...extras.attachments] } : {}),
+        ...(extras?.screenshots?.length ? { screenshots: [...extras.screenshots] } : {}),
         ...(gated?.truncated ? { truncated: true } : {}),
         ...(gated?.spillPath ? { spillPath: gated.spillPath } : {}),
     };

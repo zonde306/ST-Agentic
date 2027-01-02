@@ -80,6 +80,7 @@ export const AUTHOR_TOOLS = [
     'regex_delete_scoped',
     'card_embed_agentic',
     'chat_reload_messages',
+    'ui_screenshot',
 ] as const;
 
 export const FULL_ENABLED_WI_TOOLS = [
@@ -532,6 +533,15 @@ const TOOL_CATALOG: Record<string, ToolPolicySpec> = {
         baseMandatoryConfirm: false,
         baseRiskLevel: 'low',
         defaultScopeLabel: 'Chat Reload',
+    },
+    ui_screenshot: {
+        requiredMode: 'author',
+        requiresAdmin: false,
+        mutating: false,
+        baseRequiresApproval: false,
+        baseMandatoryConfirm: false,
+        baseRiskLevel: 'low',
+        defaultScopeLabel: 'UI Screenshot',
     },
 
     // 4. full mode (default stAdminEnabled: false) — enabled World Info books & ST-Agentic config
@@ -1203,6 +1213,15 @@ function buildScopeLabel(
             .map((t) => t.trim());
         if (targets.length > 0) {
             return `Runtime Sync: ${targets.join(', ')}`;
+        }
+    }
+
+    if (toolName === 'ui_screenshot') {
+        if (typeof args.messageId === 'number' && Number.isInteger(args.messageId) && args.messageId >= 0) {
+            return `UI Screenshot: #${args.messageId}`;
+        }
+        if (typeof args.target === 'string' && args.target.trim()) {
+            return `UI Screenshot: ${args.target.trim()}`;
         }
     }
 

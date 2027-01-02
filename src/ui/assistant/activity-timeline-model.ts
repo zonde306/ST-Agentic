@@ -53,6 +53,7 @@ const TOOL_DISPLAY: Readonly<Record<string, ToolDisplayDef>> = {
     chat_delete_message: { verb: () => t('删除消息'), icon: 'chat' },
     chat_edit_message: { verb: () => t('编辑消息'), icon: 'chat' },
     chat_reload_messages: { verb: () => t('重载聊天'), icon: 'chat' },
+    ui_screenshot: { verb: () => t('截取界面'), icon: 'tool' },
     chat_toggle_hide_message: { verb: () => t('切换消息隐藏'), icon: 'chat' },
     card_read_active: { verb: () => t('读取当前角色卡'), icon: 'card' },
     card_read_full: { verb: () => t('读取完整角色卡'), icon: 'card' },

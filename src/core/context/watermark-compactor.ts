@@ -777,7 +777,7 @@ function contentToText(content: string | CanonicalContentPart[]): string {
                 return part.text;
             }
             if (part.type === 'image_url') {
-                return `[image:${part.imageUrl}]`;
+                return '[image]';
             }
             if (part.type === 'input_audio') {
                 return `[audio:${part.filename ?? part.format}]`;

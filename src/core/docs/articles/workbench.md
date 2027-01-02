@@ -33,7 +33,7 @@
 | :--- | :--- | :--- |
 | `chat` | 只读 | 只能读取 VFS、变量、聊天历史、状态/追踪、当前角色卡与已启用世界书；**禁止任何写操作**。 |
 | `adjust` | 调整当前聊天 | 继承 `chat`；可改当前分支变量、`/workspace/**`、`/state/**`、`/chat/**`、`/lorebooks/**`、`/side/**` 分支覆写、聊天消息（增改删/隐藏/显示覆写）、作者注释、角色临时覆盖、聊天世界书绑定与条目。 |
-| `author` | 写卡 | 继承 `adjust`；可改当前角色卡（`card_read_full` / `card_patch_active` / `card_embed_agentic`）、角色主世界书（`wi_bind_primary_book` / `wi_read_raw_book` / `wi_upsert_primary_entry` / `wi_delete_primary_entry`）、当前人设（`persona_read` / `persona_update`）、角色局部正则（`regex_*_scoped`）、`chat_reload_messages`。 |
+| `author` | 写卡 | 继承 `adjust`；可改当前角色卡（`card_read_full` / `card_patch_active` / `card_embed_agentic`）、角色主世界书（`wi_bind_primary_book` / `wi_read_raw_book` / `wi_upsert_primary_entry` / `wi_delete_primary_entry`）、当前人设（`persona_read` / `persona_update`）、角色局部正则（`regex_*_scoped`）、`chat_reload_messages`、`ui_screenshot`。 |
 | `full` | 完全控制 | 继承 `author`；可改任意已启用世界书（`wi_list_enabled_books` / `wi_upsert_enabled_entry` / `wi_delete_enabled_entry`）与 ST-Agentic 自身配置（`agentic_config_read` / `agentic_settings_patch` / `agentic_preset_component_*` / `agentic_connection_upsert`）。 |
 
 ### `stAdminEnabled`（ST 全权管家）
@@ -125,3 +125,9 @@
 `open(sessionId?)`、`listSessions()`、`getSession(id)`、`createSession(opts?)`、`updateSession(id, patch)`、`deleteSession(id)`、`send(sessionId, prompt, opts?)`、`editMessage(sessionId, messageId, content)`、`editAndResendMessage(sessionId, messageId, content, opts?)`、`retractMessage(sessionId, messageId)`、`regenerateLastMessage(sessionId, opts?)`、`continueLastMessage(sessionId, opts?)`、`decideApproval(approvalId, decision, feedback?)`、`retryApproval(approvalId, feedback?)`、`undo(undoId)`、`listPendingApprovals(sessionId?)`、`listUndoHistory(sessionId?)`、`abort(sessionId?)`。
 
 `createSession(opts)` 支持 `{ title?, mode?, stAdminEnabled?, autoApproveAuthor?, autoApproveChatDelete?, connectionId? }`；`updateSession(id, patch)` 支持同名字段。
+
+---
+
+## 7. 界面截图（`ui_screenshot`）
+
+`author` / `full` 模式提供只读工具 `ui_screenshot`，支持 `preview`（离屏渲染候选 HTML）、`message`（截取真实楼层渲染，含状态栏 iframe）与 `selector` 三种目标。截图图片会在本轮工具结果之后作为独立的 user 图片消息回传给模型（不破坏 tool_call_id 配对），工具卡片会展示可点击放大的缩略图。详见 `/docs/status-ui.md` 第 6 节。

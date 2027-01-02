@@ -2,6 +2,8 @@ import { z } from 'zod';
 import type { HostAuthorBridge } from '@/core/bridge';
 import { DecoratorParser, parseDecoratorLine } from '@/core/lore';
 import type {
+    AssistantAttachment,
+    AssistantToolScreenshot,
     HostCharacterFull,
     HostCharacterPatch,
     HostPersonaEntry,
@@ -651,6 +653,60 @@ const CARD_EMBED_AGENTIC_SCHEMA = z.object({
     includeFiles: z.boolean().optional().default(false),
     filePaths: z.array(z.string()).optional(),
     files: z.record(z.string(), z.string()).optional(),
+});
+
+const UI_SCREENSHOT_SCHEMA = z.object({
+    target: z
+        .enum(['preview', 'message', 'selector'])
+        .describe(
+            'What to capture: "preview" renders supplied html in an offscreen iframe; "message" captures rendered chat message .mes_text (including embedded status-bar iframes); "selector" captures a CSS selector in the host page.',
+        ),
+    html: z
+        .string()
+        .optional()
+        .describe('HTML document or fragment for target "preview". JS-Slash-Runner variable/event APIs are shimmed.'),
+    messageId: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('0-based chat message ID for target "message".'),
+    selector: z
+        .string()
+        .optional()
+        .describe('CSS selector for target "selector", e.g. "#chat .mes[mesid=\\"3\\"] .mes_text".'),
+    width: z
+        .number()
+        .int()
+        .min(120)
+        .max(1200)
+        .optional()
+        .describe('Viewport/capture width in CSS pixels (default 800 for preview, element width otherwise).'),
+    height: z
+        .number()
+        .int()
+        .min(120)
+        .max(4000)
+        .optional()
+        .describe('Viewport/capture height in CSS pixels (default 600 for preview, element height otherwise).'),
+    fullPage: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe('For element captures, expand height to the element scrollHeight (clamped to 4000px).'),
+    waitMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(5000)
+        .optional()
+        .default(400)
+        .describe('Extra delay after load/fonts settle before rasterizing (default 400ms).'),
+    theme: z
+        .enum(['dark', 'light', 'auto'])
+        .optional()
+        .default('auto')
+        .describe('Preview background/theme fallback; "auto" follows the SillyTavern theme.'),
 });
 
 const CHAT_RELOAD_MESSAGES_SCHEMA = z.object({
@@ -1496,6 +1552,109 @@ export function createAuthorTools(): AssistantToolDefinition[] {
         },
     };
 
+    const uiScreenshotTool: AssistantToolDefinition<typeof UI_SCREENSHOT_SCHEMA> = {
+        name: 'ui_screenshot',
+        description:
+            'Capture a PNG screenshot for UI debugging and return it to the model as an image attachment. Read-only. Use target "preview" to render candidate status-bar/custom HTML with mocked JS-Slash-Runner variables, or target "message"/"selector" to capture the actual rendered chat UI after chat_reload_messages. The screenshot is delivered on the next model round; text output contains only metadata.',
+        parameters: UI_SCREENSHOT_SCHEMA,
+        tier: 'author',
+        readOnly: true,
+        async execute(args, ctx) {
+            throwIfAssistantAborted(ctx.signal);
+            const capture = ctx.bridge.captureUiScreenshot;
+            if (!capture) {
+                return finalizeToolError(
+                    'UI screenshot capture is not available on this host.',
+                    ctx.signal,
+                );
+            }
+            if (args.target === 'preview' && (!args.html || !args.html.trim())) {
+                return finalizeToolError(
+                    'ui_screenshot target "preview" requires a non-empty html string.',
+                    ctx.signal,
+                );
+            }
+            if (args.target === 'message' && args.messageId === undefined) {
+                return finalizeToolError(
+                    'ui_screenshot target "message" requires messageId.',
+                    ctx.signal,
+                );
+            }
+            if (args.target === 'selector' && (!args.selector || !args.selector.trim())) {
+                return finalizeToolError(
+                    'ui_screenshot target "selector" requires a CSS selector.',
+                    ctx.signal,
+                );
+            }
+
+            const result = await capture.call(ctx.bridge, {
+                target: args.target,
+                ...(args.html !== undefined ? { html: args.html } : {}),
+                ...(args.messageId !== undefined ? { messageId: args.messageId } : {}),
+                ...(args.selector !== undefined ? { selector: args.selector } : {}),
+                ...(args.width !== undefined ? { width: args.width } : {}),
+                ...(args.height !== undefined ? { height: args.height } : {}),
+                fullPage: args.fullPage,
+                waitMs: args.waitMs,
+                theme: args.theme,
+            });
+
+            if (!result.ok || !result.dataUrl) {
+                return finalizeToolError(
+                    result.error ?? 'UI screenshot capture failed.',
+                    ctx.signal,
+                    result.warnings?.length ? { warnings: result.warnings } : undefined,
+                );
+            }
+
+            const mimeType = result.mimeType ?? 'image/png';
+            const commaIdx = result.dataUrl.indexOf(',');
+            const base64Length = commaIdx >= 0 ? result.dataUrl.length - commaIdx - 1 : result.dataUrl.length;
+            const size = Math.max(1, Math.ceil(base64Length * 0.75));
+            const label =
+                args.target === 'message' && args.messageId !== undefined
+                    ? `ui-screenshot-message-${args.messageId}.png`
+                    : args.target === 'selector'
+                        ? 'ui-screenshot-selector.png'
+                        : 'ui-screenshot-preview.png';
+            const attachment: AssistantAttachment = {
+                id: `ui-shot-${ctx.toolCallId}`,
+                kind: 'image',
+                name: label,
+                mimeType,
+                size,
+                dataUrl: result.dataUrl,
+            };
+            const screenshot: AssistantToolScreenshot = {
+                name: label,
+                mimeType,
+                dataUrl: result.thumbnailDataUrl ?? result.dataUrl,
+                width: result.width,
+                height: result.height,
+                size,
+            };
+
+            return finalizeReadToolResult(
+                {
+                    ok: true,
+                    target: args.target,
+                    ...(args.messageId !== undefined ? { messageId: args.messageId } : {}),
+                    ...(args.selector !== undefined ? { selector: args.selector } : {}),
+                    ...(result.capturedSelector ? { capturedSelector: result.capturedSelector } : {}),
+                    width: result.width,
+                    height: result.height,
+                    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+                    note: 'Screenshot image is attached to the next model round as a user image message.',
+                },
+                {
+                    attachments: [attachment],
+                    screenshots: [screenshot],
+                    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+                },
+            );
+        },
+    };
+
     const chatReloadMessagesTool: AssistantToolDefinition<typeof CHAT_RELOAD_MESSAGES_SCHEMA> = {
         name: 'chat_reload_messages',
         description:
@@ -1567,5 +1726,6 @@ export function createAuthorTools(): AssistantToolDefinition[] {
         regexDeleteScopedTool,
         cardEmbedAgenticTool,
         chatReloadMessagesTool,
+        uiScreenshotTool,
     ];
 }
